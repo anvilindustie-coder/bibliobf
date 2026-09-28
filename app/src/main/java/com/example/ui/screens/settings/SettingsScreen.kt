@@ -1,0 +1,2315 @@
+package com.example.ui.screens.settings
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.model.EducationTaxonomy
+import com.example.data.model.SchoolDirectory
+import com.example.data.model.UserSettingsEntity
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.BibliobfRepository
+import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.LanguageState
+import com.example.ui.theme.*
+import com.example.util.SmartNotificationManager
+import com.example.util.TtsHelper
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    repository: BibliobfRepository,
+    authRepository: AuthRepository,
+    onNavigateBack: () -> Unit,
+    onNavigateToAbout: () -> Unit,
+    onNavigateToAdmin: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
+    val isDark = ThemeState.isDarkMode
+
+    val userId = currentUser?.id ?: "student_mohamed_1"
+    val userSettingsFlow = remember(userId) { repository.getUserSettings(userId) }
+    val currentSettings by userSettingsFlow.collectAsStateWithLifecycle(initialValue = null)
+
+    // Local mutable state copy for settings
+    var settingsState by remember {
+        mutableStateOf(UserSettingsEntity(userId = userId))
+    }
+
+    LaunchedEffect(currentSettings) {
+        currentSettings?.let {
+            settingsState = it
+            // Sync with global ThemeState and LanguageState
+            ThemeState.applyThemeMode(it.themeMode, isDark)
+            ThemeState.applyTextSize(it.textSize)
+            ThemeState.highContrast = it.highContrast
+            ThemeState.reduceAnimations = it.reduceAnimations
+            ThemeState.largeTouchTargets = it.largeTouchTargets
+            ThemeState.ttsEnabled = true
+            LanguageState.setLanguage(it.language, context)
+        }
+    }
+
+    fun saveSettings(newSettings: UserSettingsEntity) {
+        settingsState = newSettings
+        LanguageState.setLanguage(newSettings.language, context)
+        coroutineScope.launch {
+            repository.saveUserSettings(newSettings)
+            ThemeState.applyThemeMode(newSettings.themeMode, isDark)
+            ThemeState.applyTextSize(newSettings.textSize)
+            ThemeState.highContrast = newSettings.highContrast
+            ThemeState.reduceAnimations = newSettings.reduceAnimations
+            ThemeState.largeTouchTargets = newSettings.largeTouchTargets
+        }
+    }
+
+    // Dialog & Modal states
+    var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showGradePickerDialog by remember { mutableStateOf(false) }
+    var showSmartNotificationsDialog by remember { mutableStateOf(false) }
+    var showAccessibilityDialog by remember { mutableStateOf(false) }
+    var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var showStudyGoalsDialog by remember { mutableStateOf(false) }
+    var showStorageDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showConfirmLogoutDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
+
+    // Edit profile temp fields
+    var editFullName by remember { mutableStateOf("") }
+    var editSchoolName by remember { mutableStateOf("") }
+    var editCity by remember { mutableStateOf("") }
+    var editSeries by remember { mutableStateOf("") }
+    var editGrade by remember { mutableStateOf("") }
+    var editSubjects by remember { mutableStateOf("") }
+
+    // Image Picker for profile photo
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            coroutineScope.launch {
+                authRepository.updateProfilePhoto(uri.toString())
+                snackbarHostState.showSnackbar("Photo de profil mise à jour avec succès !")
+            }
+        }
+    }
+
+    LiquidGlassBackground {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (isDark) Color(0x221E293B) else Color(0x22FFFFFF))
+                                .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
+                                .testTag("btn_settings_back")
+                                .semantics { contentDescription = AppStrings.t("action_back") }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ArrowBack,
+                                contentDescription = AppStrings.t("action_back"),
+                                tint = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = AppStrings.t("nav_settings"),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            )
+                            Text(
+                                text = AppStrings.t("settings_subtitle"),
+                                fontSize = 11.5.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        ) { paddingValues ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .padding(horizontal = 16.dp)
+                    .testTag("screen_settings"),
+                contentPadding = PaddingValues(bottom = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // 1. HERO USER PROFILE CARD
+                item {
+                    LiquidGlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable {
+                                editFullName = currentUser?.fullName ?: ""
+                                editSchoolName = currentUser?.schoolName ?: ""
+                                editCity = currentUser?.city ?: "Ouagadougou"
+                                editSeries = currentUser?.seriesOrOption ?: "Enseignement Général"
+                                editGrade = currentUser?.gradeLevel ?: "3e"
+                                editSubjects = currentUser?.preferredSubjects ?: ""
+                                showEditProfileDialog = true
+                            },
+                        cornerRadius = 24.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Avatar with camera indicator and cloud sync
+                            com.example.ui.components.StudentAvatar(
+                                photoUri = currentUser?.profilePhotoUri,
+                                fullName = currentUser?.fullName,
+                                size = 68.dp,
+                                borderWidth = 2.dp,
+                                showEditBadge = true,
+                                onEditClick = { imagePickerLauncher.launch("image/*") },
+                                onClick = { imagePickerLauncher.launch("image/*") }
+                            )
+
+                            Spacer(modifier = Modifier.width(14.dp))
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                // Nom complet sur sa propre ligne sans compression
+                                Text(
+                                    text = currentUser?.fullName?.ifBlank { AppStrings.t("profile_student_default") } ?: AppStrings.t("profile_student_default"),
+                                    fontSize = 16.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(2.dp))
+
+                                // Établissement
+                                Text(
+                                    text = currentUser?.schoolName?.ifBlank { AppStrings.t("profile_school_placeholder") } ?: AppStrings.t("profile_school_placeholder"),
+                                    fontSize = 12.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(5.dp))
+
+                                // Classe & Ville alignées proprement
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = ElectricBluePrimary.copy(alpha = 0.15f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(0.8.dp, ElectricBlueGlow.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = currentUser?.gradeLevel?.ifBlank { "3e" } ?: "3e",
+                                            color = ElectricBlueGlow,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    Text(
+                                        text = "${currentUser?.city ?: "Burkina Faso"} • ${AppStrings.t("action_filter_all").replace("Tous", "Modifier").let { AppStrings.t("profile_menu_edit") }}",
+                                        fontSize = 11.sp,
+                                        color = ElectricBlueGlow,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDark) Color(0xFF1E293B) else Color(0xFFEFF6FF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = AppStrings.t("profile_menu_edit"),
+                                    tint = ElectricBlueGlow,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // SECTION 1: MON COMPTE & SCOLARITÉ
+                // =========================================================
+                item {
+                    SettingsSectionHeader(title = AppStrings.t("settings_sec_account"), isDark = isDark)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGroupCard {
+                        SettingsRowItem(
+                            icon = Icons.Filled.School,
+                            iconTint = SkyBlueLight,
+                            iconBg = SkyBlueContainer,
+                            title = AppStrings.t("settings_row_change_grade"),
+                            isDark = isDark,
+                            testTag = "btn_settings_change_grade",
+                            showDivider = true,
+                            onClick = { showGradePickerDialog = true }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.Person,
+                            iconTint = ElectricBlueGlow,
+                            iconBg = ElectricBluePrimary.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_personal_info"),
+                            isDark = isDark,
+                            testTag = "btn_settings_account",
+                            showDivider = true,
+                            onClick = {
+                                editFullName = currentUser?.fullName ?: ""
+                                editSchoolName = currentUser?.schoolName ?: ""
+                                editCity = currentUser?.city ?: "Ouagadougou"
+                                editSeries = currentUser?.seriesOrOption ?: "Enseignement Général"
+                                editGrade = currentUser?.gradeLevel ?: "3e"
+                                editSubjects = currentUser?.preferredSubjects ?: ""
+                                showEditProfileDialog = true
+                            }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.MenuBook,
+                            iconTint = BibliobfGreen,
+                            iconBg = BibliobfGreen.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_study_goals"),
+                            isDark = isDark,
+                            testTag = "btn_settings_study_goals",
+                            showDivider = false,
+                            onClick = { showStudyGoalsDialog = true }
+                        )
+                    }
+                }
+
+                // =========================================================
+                // SECTION 2: PRÉFÉRENCES & CONFORT
+                // =========================================================
+                item {
+                    SettingsSectionHeader(title = AppStrings.t("settings_sec_preferences"), isDark = isDark)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGroupCard {
+                        SettingsRowItem(
+                            icon = if (settingsState.notificationsEnabled) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsOff,
+                            iconTint = if (settingsState.notificationsEnabled) BibliobfYellow else Color.Gray,
+                            iconBg = (if (settingsState.notificationsEnabled) BibliobfYellow else Color.Gray).copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_notifications"),
+                            isDark = isDark,
+                            testTag = "btn_settings_notifications",
+                            showDivider = true,
+                            onClick = { showSmartNotificationsDialog = true }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.Palette,
+                            iconTint = BibliobfPurple,
+                            iconBg = BibliobfPurple.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_theme"),
+                            isDark = isDark,
+                            testTag = "btn_settings_appearance",
+                            showDivider = true,
+                            onClick = { showAppearanceDialog = true }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.Language,
+                            iconTint = BibliobfCyan,
+                            iconBg = BibliobfCyan.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_category_language"),
+                            statusText = "${LanguageState.getLanguageItem().flagEmoji} ${LanguageState.getLanguageItem().nativeName}",
+                            isDark = isDark,
+                            testTag = "btn_settings_language",
+                            showDivider = true,
+                            onClick = { showLanguageDialog = true }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.AccessibilityNew,
+                            iconTint = Color(0xFFEC4899),
+                            iconBg = Color(0xFFEC4899).copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_accessibility"),
+                            isDark = isDark,
+                            testTag = "btn_settings_accessibility",
+                            showDivider = false,
+                            onClick = { showAccessibilityDialog = true }
+                        )
+                    }
+                }
+
+                // =========================================================
+                // SECTION 3: DONNÉES & SYSTÈME
+                // =========================================================
+                item {
+                    SettingsSectionHeader(title = AppStrings.t("settings_sec_data"), isDark = isDark)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGroupCard {
+                        SettingsRowItem(
+                            icon = Icons.Filled.Storage,
+                            iconTint = ElectricBlueGlow,
+                            iconBg = ElectricBluePrimary.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_storage"),
+                            isDark = isDark,
+                            testTag = "btn_settings_storage",
+                            showDivider = true,
+                            onClick = { showStorageDialog = true }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.Security,
+                            iconTint = MidnightCobalt,
+                            iconBg = MidnightCobalt.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_privacy"),
+                            isDark = isDark,
+                            testTag = "btn_settings_privacy",
+                            showDivider = false,
+                            onClick = { showPrivacyDialog = true }
+                        )
+                    }
+                }
+
+                // =========================================================
+                // SECTION 4: APPLICATION & INFORMATIONS
+                // =========================================================
+                item {
+                    SettingsSectionHeader(title = AppStrings.t("settings_sec_about"), isDark = isDark)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsGroupCard {
+                        if (currentUser?.role == "ADMIN") {
+                            SettingsRowItem(
+                                icon = Icons.Filled.AdminPanelSettings,
+                                iconTint = BibliobfPurple,
+                                iconBg = BibliobfPurple.copy(alpha = 0.2f),
+                                title = AppStrings.t("settings_row_admin"),
+                                isDark = isDark,
+                                testTag = "btn_settings_admin",
+                                showDivider = true,
+                                onClick = onNavigateToAdmin
+                            )
+                        }
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.Info,
+                            iconTint = BibliobfYellow,
+                            iconBg = BibliobfYellow.copy(alpha = 0.15f),
+                            title = AppStrings.t("settings_row_about"),
+                            isDark = isDark,
+                            testTag = "btn_settings_about",
+                            showDivider = false,
+                            onClick = onNavigateToAbout
+                        )
+                    }
+                }
+
+                // =========================================================
+                // LOGOUT BUTTON
+                // =========================================================
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { showConfirmLogoutDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("btn_settings_logout")
+                            .semantics { contentDescription = AppStrings.t("settings_btn_logout") },
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, BibliobfRed.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = BibliobfRed.copy(alpha = 0.06f)
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Logout,
+                            contentDescription = null,
+                            tint = BibliobfRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = AppStrings.t("settings_btn_logout"),
+                            color = BibliobfRed,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // GOOGLE PLAY ACCOUNT DELETION COMPLIANT BUTTON
+                    TextButton(
+                        onClick = { showDeleteAccountDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("btn_settings_delete_account"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = null,
+                            tint = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626),
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = AppStrings.t("settings_btn_delete_account"),
+                            color = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------
+    // MODAL DIALOGS
+    // -------------------------------------------------------------
+
+    // 0. QUICK GRADE PICKER DIALOG (Changer de classe scolaire)
+    if (showGradePickerDialog) {
+        com.example.ui.components.GradePickerDialog(
+            currentGrade = currentUser?.gradeLevel ?: "3e",
+            onGradeSelected = { newGrade ->
+                showGradePickerDialog = false
+                coroutineScope.launch {
+                    authRepository.updateGradeLevel(newGrade)
+                    snackbarHostState.showSnackbar("Classe mise à jour : $newGrade")
+                }
+            },
+            onDismiss = { showGradePickerDialog = false }
+        )
+    }
+
+    // 1. SMART NOTIFICATIONS COMPREHENSIVE DIALOG
+    if (showSmartNotificationsDialog) {
+        SmartNotificationsSettingsDialog(
+            settings = settingsState,
+            isDark = isDark,
+            onSave = { updated ->
+                saveSettings(updated)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Préférences de notifications enregistrées !")
+                }
+            },
+            onTestNotification = { category ->
+                coroutineScope.launch {
+                    val result = SmartNotificationManager.evaluateAndSendSmartNotification(
+                        context = context,
+                        userId = userId,
+                        forceTest = true,
+                        forcedCategory = category
+                    )
+                    if (result.sent) {
+                        snackbarHostState.showSnackbar("Notification test envoyée : « ${result.title} »")
+                    } else {
+                        snackbarHostState.showSnackbar("Évaluation : ${result.reason}")
+                    }
+                }
+            },
+            onDismiss = { showSmartNotificationsDialog = false }
+        )
+    }
+
+    // 2. ACCESSIBILITY DIALOG
+    if (showAccessibilityDialog) {
+        AccessibilitySettingsDialog(
+            settings = settingsState,
+            isDark = isDark,
+            onSave = { updated ->
+                saveSettings(updated)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Paramètres d'accessibilité appliqués !")
+                }
+            },
+            onDismiss = { showAccessibilityDialog = false }
+        )
+    }
+
+    // 3. APPEARANCE DIALOG
+    if (showAppearanceDialog) {
+        AppearanceSettingsDialog(
+            currentMode = settingsState.themeMode,
+            isDark = isDark,
+            onSelectMode = { mode ->
+                val updated = settingsState.copy(themeMode = mode)
+                saveSettings(updated)
+                showAppearanceDialog = false
+            },
+            onDismiss = { showAppearanceDialog = false }
+        )
+    }
+
+    // LANGUAGE DIALOG
+    if (showLanguageDialog) {
+        LanguageSettingsDialog(
+            currentLang = settingsState.language,
+            isDark = isDark,
+            onSelectLang = { lang ->
+                val updated = settingsState.copy(language = lang)
+                saveSettings(updated)
+                showLanguageDialog = false
+            },
+            onDismiss = { showLanguageDialog = false }
+        )
+    }
+
+    // 4. STUDY GOALS DIALOG
+    if (showStudyGoalsDialog) {
+        StudyGoalsSettingsDialog(
+            currentGoal = currentUser?.readingGoalPagesPerWeek ?: 30,
+            preferredSubjects = currentUser?.preferredSubjects ?: "",
+            isDark = isDark,
+            onSave = { newGoal, newSubjects ->
+                showStudyGoalsDialog = false
+                coroutineScope.launch {
+                    authRepository.updateStudyGoals(
+                        goalPagesPerWeek = newGoal,
+                        subjects = newSubjects
+                    )
+                    snackbarHostState.showSnackbar("Objectif d'études mis à jour !")
+                }
+            },
+            onDismiss = { showStudyGoalsDialog = false }
+        )
+    }
+
+    // 5. STORAGE & CACHE DIALOG
+    if (showStorageDialog) {
+        StorageSettingsDialog(
+            repository = repository,
+            settings = settingsState,
+            isDark = isDark,
+            onSave = { updated ->
+                saveSettings(updated)
+            },
+            onClearCache = {
+                coroutineScope.launch {
+                    val success = repository.clearCache(context)
+                    if (success) {
+                        snackbarHostState.showSnackbar("Cache de l'application vidé avec succès !")
+                    } else {
+                        snackbarHostState.showSnackbar("Échec du vidage du cache.")
+                    }
+                }
+            },
+            onDismiss = { showStorageDialog = false }
+        )
+    }
+
+    // 6. PRIVACY & PERMISSIONS DIALOG
+    if (showPrivacyDialog) {
+        PrivacySettingsDialog(
+            context = context,
+            isDark = isDark,
+            onDismiss = { showPrivacyDialog = false }
+        )
+    }
+
+    // 7. EDIT PROFILE DIALOG
+    if (showEditProfileDialog) {
+        val gradeLevels = EducationTaxonomy.GRADE_LEVELS
+        val cities = listOf("Ouagadougou", "Bobo-Dioulasso", "Koudougou", "Ouahigouya", "Banfora", "Kaya", "Fada N'Gourma", "Dédougou", "Tenkodogo")
+        val seriesOptions = listOf("Enseignement Général", "Série A (Littéraire)", "Série D (Scientifique)", "Série C (Maths)", "Série G (Tertiaire)", "BEP / Technique")
+        val availableSubjectsList = listOf(
+            "Mathématiques", "Français", "SVT", "Physique-Chimie", "Histoire-Géographie",
+            "Philosophie", "Anglais", "Allemand", "Économie", "Informatique", "Éducation Civique"
+        )
+
+        var selectedSubjectsSet by remember(editSubjects) {
+            mutableStateOf(
+                editSubjects.split(",", ";").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            )
+        }
+
+        var isGradeExpanded by remember { mutableStateOf(false) }
+        var isCityExpanded by remember { mutableStateOf(false) }
+        var isSeriesExpanded by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showEditProfileDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(AppStrings.t("profile_menu_edit"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+            },
+            text = {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                ) {
+                    item {
+                        OutlinedTextField(
+                            value = editFullName,
+                            onValueChange = { editFullName = it },
+                            label = { Text(AppStrings.t("field_fullname")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // Classe / Niveau
+                    item {
+                        ExposedDropdownMenuBox(
+                            expanded = isGradeExpanded,
+                            onExpandedChange = { isGradeExpanded = !isGradeExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = editGrade,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text(AppStrings.t("field_grade")) },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isGradeExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = isGradeExpanded,
+                                onDismissRequest = { isGradeExpanded = false }
+                            ) {
+                                gradeLevels.forEach { g ->
+                                    DropdownMenuItem(
+                                        text = { Text(g, fontWeight = if (g == editGrade) FontWeight.Bold else FontWeight.Normal) },
+                                        onClick = {
+                                            editGrade = g
+                                            isGradeExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Établissement
+                    item {
+                        OutlinedTextField(
+                            value = editSchoolName,
+                            onValueChange = { editSchoolName = it },
+                            label = { Text(AppStrings.t("field_school")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    item {
+                        Text("Suggestions d'établissements (appuyez pour choisir) :", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(SchoolDirectory.KAYA_SCHOOLS) { school ->
+                                val isChosen = editSchoolName.trim().equals(school.trim(), ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isChosen) ElectricBluePrimary else ElectricBluePrimary.copy(alpha = 0.15f),
+                                    border = BorderStroke(0.8.dp, if (isChosen) ElectricBlueGlow else ElectricBlueGlow.copy(alpha = 0.35f)),
+                                    modifier = Modifier.clickable { editSchoolName = school }
+                                ) {
+                                    Text(
+                                        text = school,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        color = if (isChosen) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Ville
+                    item {
+                        ExposedDropdownMenuBox(
+                            expanded = isCityExpanded,
+                            onExpandedChange = { isCityExpanded = !isCityExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = editCity,
+                                onValueChange = { editCity = it },
+                                label = { Text(AppStrings.t("field_city")) },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isCityExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = isCityExpanded,
+                                onDismissRequest = { isCityExpanded = false }
+                            ) {
+                                cities.forEach { c ->
+                                    DropdownMenuItem(
+                                        text = { Text(c, fontWeight = if (c == editCity) FontWeight.Bold else FontWeight.Normal) },
+                                        onClick = {
+                                            editCity = c
+                                            isCityExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Série / Option
+                    item {
+                        ExposedDropdownMenuBox(
+                            expanded = isSeriesExpanded,
+                            onExpandedChange = { isSeriesExpanded = !isSeriesExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = editSeries,
+                                onValueChange = { editSeries = it },
+                                label = { Text(AppStrings.t("field_series")) },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSeriesExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = isSeriesExpanded,
+                                onDismissRequest = { isSeriesExpanded = false }
+                            ) {
+                                seriesOptions.forEach { s ->
+                                    DropdownMenuItem(
+                                        text = { Text(s, fontWeight = if (s == editSeries) FontWeight.Bold else FontWeight.Normal) },
+                                        onClick = {
+                                            editSeries = s
+                                            isSeriesExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Matières préférées (Sélection directe par appui/clic)
+                    item {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Matières d'intérêt :",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = ElectricBluePrimary.copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, ElectricBlueGlow.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = "${selectedSubjectsSet.size} choisie(s)",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ElectricBlueGlow,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Appuyez sur les matières pour les sélectionner ou les désélectionner :",
+                            fontSize = 11.sp,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+
+                        // Chips cliquables pour chaque matière
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            availableSubjectsList.chunked(2).forEach { rowSubjects ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    rowSubjects.forEach { sub ->
+                                        val isSelected = selectedSubjectsSet.contains(sub)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isSelected) ElectricBluePrimary else (if (isDark) Color(0x221E293B) else Color(0x15000000)),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    selectedSubjectsSet = if (isSelected) {
+                                                        selectedSubjectsSet - sub
+                                                    } else {
+                                                        selectedSubjectsSet + sub
+                                                    }
+                                                    editSubjects = selectedSubjectsSet.joinToString(", ")
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.AddCircleOutline,
+                                                    contentDescription = null,
+                                                    tint = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = sub,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isSelected) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (rowSubjects.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEditProfileDialog = false
+                        val finalSubjects = if (selectedSubjectsSet.isNotEmpty()) {
+                            selectedSubjectsSet.joinToString(", ")
+                        } else {
+                            editSubjects.trim()
+                        }
+                        coroutineScope.launch {
+                            authRepository.updateProfile(
+                                fullName = editFullName,
+                                gradeLevel = editGrade,
+                                schoolName = editSchoolName,
+                                city = editCity,
+                                seriesOrOption = editSeries,
+                                preferredSubjects = finalSubjects
+                            )
+                            snackbarHostState.showSnackbar(AppStrings.t("profile_updated_toast"))
+                        }
+                    }
+                ) {
+                    Text(AppStrings.t("action_save"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfileDialog = false }) {
+                    Text(AppStrings.t("action_cancel"))
+                }
+            }
+        )
+    }
+
+    // 8. CONFIRM LOGOUT DIALOG
+    if (showConfirmLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmLogoutDialog = false },
+            title = { Text(AppStrings.t("settings_logout_confirm_title"), fontWeight = FontWeight.Bold) },
+            text = { Text(AppStrings.t("settings_logout_confirm_msg")) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmLogoutDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BibliobfRed)
+                ) {
+                    Text(AppStrings.t("action_logout"), color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmLogoutDialog = false }) {
+                    Text(AppStrings.t("action_cancel"))
+                }
+            }
+        )
+    }
+
+    // 9. GOOGLE PLAY MANDATORY ACCOUNT DELETION DIALOG
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showDeleteAccountDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = BibliobfRed,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = AppStrings.t("settings_delete_account_dialog_title"),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = BibliobfRed
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = AppStrings.t("settings_delete_account_dialog_desc"),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                    if (isDeletingAccount) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = BibliobfRed,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Suppression définitive des données...",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = BibliobfRed
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!isDeletingAccount) {
+                            isDeletingAccount = true
+                            coroutineScope.launch {
+                                val result = authRepository.deleteAccount()
+                                isDeletingAccount = false
+                                showDeleteAccountDialog = false
+                                if (result.isSuccess) {
+                                    Toast.makeText(
+                                        context,
+                                        "Votre compte et vos données ont été définitivement supprimés.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    onSignOut()
+                                } else {
+                                    snackbarHostState.showSnackbar(
+                                        "Erreur lors de la suppression : ${result.exceptionOrNull()?.message}"
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BibliobfRed),
+                    enabled = !isDeletingAccount
+                ) {
+                    Text("Supprimer définitivement", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    enabled = !isDeletingAccount
+                ) {
+                    Text(AppStrings.t("action_cancel"))
+                }
+            }
+        )
+    }
+}
+
+// -------------------------------------------------------------
+// HELPER UI COMPOSABLES (REDESIGNED SECTIONED SETTINGS)
+// -------------------------------------------------------------
+
+@Composable
+fun SettingsSectionHeader(title: String, isDark: Boolean) {
+    Text(
+        text = title.uppercase(),
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        color = if (isDark) ElectricBlueGlow.copy(alpha = 0.85f) else SlateBluePrimary,
+        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+fun SettingsGroupCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    LiquidGlassCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 20.dp
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+fun SettingsRowItem(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    statusText: String? = null,
+    isDark: Boolean,
+    testTag: String,
+    showDivider: Boolean = true,
+    onClick: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onClick() }
+                .padding(vertical = 10.dp, horizontal = 2.dp)
+                .testTag(testTag)
+                .semantics { contentDescription = "$title: ${statusText ?: ""}" },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(13.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                )
+                if (!statusText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = statusText,
+                        fontSize = 12.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = if (isDark) DarkTextSecondary.copy(alpha = 0.45f) else LightTextSecondary.copy(alpha = 0.45f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 51.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                thickness = 0.6.dp,
+                color = if (isDark) Color(0x1FFFFFFF) else Color(0x14000000)
+            )
+        }
+    }
+}
+
+// -------------------------------------------------------------
+// SMART NOTIFICATIONS DIALOG
+// -------------------------------------------------------------
+
+@Composable
+fun SmartNotificationsSettingsDialog(
+    settings: UserSettingsEntity,
+    isDark: Boolean,
+    onSave: (UserSettingsEntity) -> Unit,
+    onTestNotification: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var notifsEnabled by remember { mutableStateOf(settings.notificationsEnabled) }
+    var studyReminders by remember { mutableStateOf(settings.studyRemindersEnabled) }
+    var motivation by remember { mutableStateOf(settings.motivationEnabled) }
+    var recommendations by remember { mutableStateOf(settings.recommendationsEnabled) }
+    var community by remember { mutableStateOf(settings.communityEnabled) }
+    var goals by remember { mutableStateOf(settings.goalsEnabled) }
+    var important by remember { mutableStateOf(settings.importantEnabled) }
+
+    var freqMode by remember { mutableStateOf(settings.frequencyMode) }
+    var maxPerDay by remember { mutableFloatStateOf(settings.maxNotificationsPerDay.toFloat()) }
+    var minInterval by remember { mutableFloatStateOf(settings.minIntervalHours.toFloat()) }
+
+    var morning by remember { mutableStateOf(settings.morningEnabled) }
+    var afternoon by remember { mutableStateOf(settings.afternoonEnabled) }
+    var evening by remember { mutableStateOf(settings.eveningEnabled) }
+
+    var quietHours by remember { mutableStateOf(settings.quietHoursEnabled) }
+    var tone by remember { mutableStateOf(settings.messageTone) }
+
+    // Days list: 1=Lun, 2=Mar, 3=Mer, 4=Jeu, 5=Ven, 6=Sam, 7=Dim
+    var allowedDaysSet by remember {
+        mutableStateOf(
+            settings.allowedDays.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+        )
+    }
+
+    val daysMap = listOf(
+        1 to "Lun",
+        2 to "Mar",
+        3 to "Mer",
+        4 to "Jeu",
+        5 to "Ven",
+        6 to "Sam",
+        7 to "Dim"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = ElectricBlueGlow)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.t("settings_row_notifications"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // MASTER SWITCH
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (notifsEnabled) ElectricBluePrimary.copy(alpha = 0.12f) else Color.Gray.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, if (notifsEnabled) ElectricBlueGlow.copy(alpha = 0.4f) else Color.Transparent)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Activer les notifications",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "Rappels discrets, non intrusifs et motivants",
+                                    fontSize = 11.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = notifsEnabled,
+                                onCheckedChange = { notifsEnabled = it }
+                            )
+                        }
+                    }
+                }
+
+                if (notifsEnabled) {
+                    // CATEGORIES
+                    item {
+                        Text("Catégories autorisées :", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ElectricBlueGlow)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SettingCheckboxRow("📚 Rappels d'étude (selon vos cours)", studyReminders) { studyReminders = it }
+                            SettingCheckboxRow("💪 Motivation & Encouragements", motivation) { motivation = it }
+                            SettingCheckboxRow("📖 Recommandations personnalisées", recommendations) { recommendations = it }
+                            SettingCheckboxRow("🎯 Rappel d'objectifs hebdomadaires", goals) { goals = it }
+                            SettingCheckboxRow("👥 Activités & Communauté", community) { community = it }
+                            SettingCheckboxRow("📢 Informations importantes & examens", important) { important = it }
+                        }
+                    }
+
+                    // PERIODES DE LA JOURNEE
+                    item {
+                        Text("Moments de réception :", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ElectricBlueGlow)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = morning,
+                                onClick = { morning = !morning },
+                                label = { Text("Matin (6h-9h)", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = afternoon,
+                                onClick = { afternoon = !afternoon },
+                                label = { Text("Midi (13h-16h)", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = evening,
+                                onClick = { evening = !evening },
+                                label = { Text("Soir (18h-21h30)", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // JOURS AUTORISES
+                    item {
+                        Text("Jours autorisés :", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ElectricBlueGlow)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            daysMap.forEach { (id, label) ->
+                                val isSelected = allowedDaysSet.contains(id)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isSelected) ElectricBluePrimary else (if (isDark) Color(0x331E293B) else Color(0x22000000)),
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clickable {
+                                            allowedDaysSet = if (isSelected) {
+                                                if (allowedDaysSet.size > 1) allowedDaysSet - id else allowedDaysSet
+                                            } else {
+                                                allowedDaysSet + id
+                                            }
+                                        },
+                                    border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else Color.Transparent)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // FREQUENCE
+                    item {
+                        Text("Fréquence globale :", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ElectricBlueGlow)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("MINIMAL" to "Minimale", "LOW" to "Faible", "NORMAL" to "Normale", "FREQUENT" to "Fréquente").forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = freqMode == mode,
+                                    onClick = { freqMode = mode },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    // MODE SILENCIEUX
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Mode silencieux de nuit", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Ne pas déranger entre 22h00 et 06h00", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                                }
+                                Switch(checked = quietHours, onCheckedChange = { quietHours = it })
+                            }
+                        }
+                    }
+
+                    // BOUTON TEST DIRECT
+                    item {
+                        Button(
+                            onClick = { onTestNotification(null) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(AppStrings.t("settings_btn_test_notif"), fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val updated = settings.copy(
+                        notificationsEnabled = notifsEnabled,
+                        studyRemindersEnabled = studyReminders,
+                        motivationEnabled = motivation,
+                        recommendationsEnabled = recommendations,
+                        communityEnabled = community,
+                        goalsEnabled = goals,
+                        importantEnabled = important,
+                        frequencyMode = freqMode,
+                        morningEnabled = morning,
+                        afternoonEnabled = afternoon,
+                        eveningEnabled = evening,
+                        quietHoursEnabled = quietHours,
+                        allowedDays = allowedDaysSet.sorted().joinToString(","),
+                        messageTone = tone
+                    )
+                    onSave(updated)
+                    onDismiss()
+                }
+            ) {
+                Text(AppStrings.t("action_save"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.t("action_close"))
+            }
+        }
+    )
+}
+
+@Composable
+fun SettingCheckboxRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(text = title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+// -------------------------------------------------------------
+// ACCESSIBILITY DIALOG
+// -------------------------------------------------------------
+
+@Composable
+fun AccessibilitySettingsDialog(
+    settings: UserSettingsEntity,
+    isDark: Boolean,
+    onSave: (UserSettingsEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedTextSize by remember { mutableStateOf(settings.textSize) }
+    var highContrast by remember { mutableStateOf(settings.highContrast) }
+    var reduceAnimations by remember { mutableStateOf(settings.reduceAnimations) }
+    var largeTouchTargets by remember { mutableStateOf(settings.largeTouchTargets) }
+    var ttsSpeed by remember { mutableFloatStateOf(settings.ttsVoiceSpeed) }
+    var isTtsPlaying by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.AccessibilityNew, contentDescription = null, tint = BibliobfPurple)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.t("settings_row_accessibility"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // TAILLE DU TEXTE
+                item {
+                    Text("Taille de police :", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = BibliobfPurple)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(
+                            "SMALL" to "Petite (85%)",
+                            "NORMAL" to "Normale",
+                            "LARGE" to "Grande (120%)",
+                            "EXTRA_LARGE" to "Très grande (135%)"
+                        ).forEach { (size, label) ->
+                            FilterChip(
+                                selected = selectedTextSize == size,
+                                onClick = { selectedTextSize = size },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Dynamic text preview
+                    val previewFontSize = when (selectedTextSize) {
+                        "SMALL" -> 12.sp
+                        "LARGE" -> 17.sp
+                        "EXTRA_LARGE" -> 19.sp
+                        else -> 14.sp
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BibliobfPurple.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) {
+                        Text(
+                            text = "Aperçu du texte : « BiblioBF facilite l'apprentissage pour tous les élèves du Burkina Faso. »",
+                            fontSize = previewFontSize,
+                            modifier = Modifier.padding(10.dp),
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                    }
+                }
+
+                // HAUT CONTRASTE
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Mode Contraste Élevé", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Renforce les bordures et la netteté du texte", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                            }
+                            Switch(checked = highContrast, onCheckedChange = { highContrast = it })
+                        }
+                    }
+                }
+
+                // RÉDUCTION DES ANIMATIONS
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Réduire les animations", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Transitions instantanées pour soulager la vue", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                            }
+                            Switch(checked = reduceAnimations, onCheckedChange = { reduceAnimations = it })
+                        }
+                    }
+                }
+
+                // CIBLES TACTILES AGRANDIES
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Boutons et cibles tactiles agrandis", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Facilite le toucher et l'interaction avec l'écran", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                            }
+                            Switch(checked = largeTouchTargets, onCheckedChange = { largeTouchTargets = it })
+                        }
+                    }
+                }
+
+                // SYNTHÈSE VOCALE TTS
+                item {
+                    Text("Synthèse vocale (Lecture audio) :", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = BibliobfPurple)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Vitesse de lecture : ${String.format(java.util.Locale.US, "%.1f", ttsSpeed)}x",
+                        fontSize = 12.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                    Slider(
+                        value = ttsSpeed,
+                        onValueChange = { ttsSpeed = it },
+                        valueRange = 0.7f..1.5f,
+                        steps = 7
+                    )
+                    Button(
+                        onClick = {
+                            if (isTtsPlaying) {
+                                TtsHelper.stop()
+                                isTtsPlaying = false
+                            } else {
+                                isTtsPlaying = true
+                                TtsHelper.speak("Bienvenue sur BiblioBF. La lecture audio fonctionne parfaitement pour vos études.", rate = ttsSpeed)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BibliobfPurple),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(if (isTtsPlaying) Icons.Filled.Stop else Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isTtsPlaying) AppStrings.t("settings_btn_stop_tts") else AppStrings.t("settings_btn_test_tts"), fontSize = 13.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val updated = settings.copy(
+                        textSize = selectedTextSize,
+                        highContrast = highContrast,
+                        reduceAnimations = reduceAnimations,
+                        largeTouchTargets = largeTouchTargets,
+                        ttsVoiceSpeed = ttsSpeed
+                    )
+                    onSave(updated)
+                    onDismiss()
+                }
+            ) {
+                Text(AppStrings.t("action_apply"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.t("action_cancel"))
+            }
+        }
+    )
+}
+
+// -------------------------------------------------------------
+// APPEARANCE DIALOG
+// -------------------------------------------------------------
+
+@Composable
+fun AppearanceSettingsDialog(
+    currentMode: String,
+    isDark: Boolean,
+    onSelectMode: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Palette, contentDescription = null, tint = BibliobfYellow)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.t("settings_row_theme"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeOptionItem(
+                    title = AppStrings.t("settings_theme_system_opt"),
+                    isSelected = currentMode == "SYSTEM",
+                    onClick = { onSelectMode("SYSTEM") }
+                )
+                ThemeOptionItem(
+                    title = AppStrings.t("settings_theme_light_opt"),
+                    isSelected = currentMode == "LIGHT",
+                    onClick = { onSelectMode("LIGHT") }
+                )
+                ThemeOptionItem(
+                    title = AppStrings.t("settings_theme_dark_opt"),
+                    isSelected = currentMode == "DARK",
+                    onClick = { onSelectMode("DARK") }
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.t("action_close"))
+            }
+        }
+    )
+}
+
+@Composable
+fun ThemeOptionItem(
+    title: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected) ElectricBluePrimary.copy(alpha = 0.15f) else Color.Transparent,
+        border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else Color.Gray.copy(alpha = 0.2f)),
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (isSelected) {
+                Icon(Icons.Filled.Check, contentDescription = null, tint = ElectricBlueGlow)
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------
+// STUDY GOALS DIALOG
+// -------------------------------------------------------------
+
+@Composable
+fun StudyGoalsSettingsDialog(
+    currentGoal: Int,
+    preferredSubjects: String,
+    isDark: Boolean,
+    onSave: (Int, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var goalPages by remember { mutableFloatStateOf(currentGoal.toFloat()) }
+    val availableSubjectsList = listOf(
+        "Mathématiques", "Français", "SVT", "Physique-Chimie", "Histoire-Géographie",
+        "Philosophie", "Anglais", "Allemand", "Économie", "Informatique", "Éducation Civique"
+    )
+
+    var selectedSubjectsSet by remember(preferredSubjects) {
+        mutableStateOf(
+            preferredSubjects.split(",", ";").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.MenuBook, contentDescription = null, tint = BibliobfGreen)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.t("settings_row_study_goals"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 450.dp)
+            ) {
+                item {
+                    Text(
+                        text = "Objectif hebdomadaire : ${goalPages.toInt()} pages / semaine",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = BibliobfGreen
+                    )
+                    Slider(
+                        value = goalPages,
+                        onValueChange = { goalPages = it },
+                        valueRange = 10f..150f,
+                        steps = 13
+                    )
+                    Text(
+                        text = "Les rappels et notifications s'adapteront pour vous aider à atteindre ce quota.",
+                        fontSize = 11.5.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Matières prioritaires :",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = BibliobfGreen.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "${selectedSubjectsSet.size} choisie(s)",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BibliobfGreen,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Appuyez sur une matière pour l'ajouter ou la retirer :",
+                        fontSize = 11.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        availableSubjectsList.chunked(2).forEach { rowSubjects ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowSubjects.forEach { sub ->
+                                    val isSelected = selectedSubjectsSet.contains(sub)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSelected) BibliobfGreen else (if (isDark) Color(0x221E293B) else Color(0x15000000)),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isSelected) BibliobfGreen else (if (isDark) DarkGlassBorder else LightGlassBorder)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                selectedSubjectsSet = if (isSelected) {
+                                                    selectedSubjectsSet - sub
+                                                } else {
+                                                    selectedSubjectsSet + sub
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.AddCircleOutline,
+                                                contentDescription = null,
+                                                tint = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = sub,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                if (rowSubjects.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val finalSubjects = selectedSubjectsSet.joinToString(", ")
+                    onSave(goalPages.toInt(), finalSubjects)
+                }
+            ) {
+                Text(AppStrings.t("action_save"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.t("action_cancel"))
+            }
+        }
+    )
+}
+
+// -------------------------------------------------------------
+// STORAGE DIALOG
+// -------------------------------------------------------------
+
+@Composable
+fun StorageSettingsDialog(
+    repository: BibliobfRepository,
+    settings: UserSettingsEntity,
+    isDark: Boolean,
+    onSave: (UserSettingsEntity) -> Unit,
+    onClearCache: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var cacheSizeMb by remember { mutableStateOf("Calcul...") }
+    var downloadedDocsSizeMb by remember { mutableStateOf("Calcul...") }
+    var wifiOnly by remember { mutableStateOf(settings.wifiOnlyDownload) }
+    var dataSavings by remember { mutableStateOf(settings.dataSavingsMode) }
+
+    LaunchedEffect(Unit) {
+        val cacheBytes = repository.calculateCacheSizeBytes(context)
+        val docsBytes = repository.calculateDownloadedDocsSizeBytes(context)
+        cacheSizeMb = String.format(java.util.Locale.US, "%.1f Mo", cacheBytes / (1024f * 1024f))
+        downloadedDocsSizeMb = String.format(java.util.Locale.US, "%.1f Mo", docsBytes / (1024f * 1024f))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Storage, contentDescription = null, tint = ElectricBlueGlow)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.t("settings_storage_title"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ElectricBluePrimary.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(AppStrings.t("settings_storage_offline_docs"), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(downloadedDocsSizeMb, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(AppStrings.t("settings_storage_cache_thumbs"), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(cacheSizeMb, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
+                        }
+                    }
+                }
+
+                SettingCheckboxRow(AppStrings.t("settings_storage_wifi_only"), wifiOnly) {
+                    wifiOnly = it
+                    onSave(settings.copy(wifiOnlyDownload = it))
+                }
+
+                SettingCheckboxRow(AppStrings.t("settings_storage_data_saver"), dataSavings) {
+                    dataSavings = it
+                    onSave(settings.copy(dataSavingsMode = it))
+                }
+
+                Button(
+                    onClick = onClearCache,
+                    colors = ButtonDefaults.buttonColors(containerColor = BibliobfRed.copy(alpha = 0.85f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(AppStrings.t("settings_storage_clear_cache"), fontSize = 13.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text(AppStrings.t("action_close"))
+            }
+        }
+    )
+}
+
+// -------------------------------------------------------------
+// PRIVACY & PERMISSIONS DIALOG
+// -------------------------------------------------------------
+
+@Composable
+fun PrivacySettingsDialog(
+    context: Context,
+    isDark: Boolean,
+    onDismiss: () -> Unit
+) {
+    val scrollState = rememberScrollState()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(ElectricBluePrimary.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Security,
+                    contentDescription = null,
+                    tint = ElectricBluePrimary,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        },
+        title = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = AppStrings.t("settings_privacy_title"),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    textAlign = TextAlign.Center,
+                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "Protection des données & Transparence scolaire",
+                    fontSize = 11.5.sp,
+                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "BiblioBF applique une politique stricte de confidentialité pour protéger les élèves et enseignants du Burkina Faso conformément aux normes internationales et aux exigences Google Play.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                )
+
+                // 1. Données collectées
+                PrivacyDetailSection(
+                    icon = Icons.Filled.School,
+                    title = "1. Données scolaires collectées",
+                    description = "• Profil d'étude : Nom, classe actuelle (ex: 3e, Terminale), série, établissement et ville pour adapter automatiquement les devoirs et annales.\n• Compte & Favoris : Adresse e-mail facultative et mot de passe chiffré pour sauvegarder vos révisions.\n• Zéro coordonnée bancaire : Aucun numéro de carte bancaire ni paiement n'est collecté.",
+                    iconTint = ElectricBluePrimary,
+                    isDark = isDark
+                )
+
+                // 2. Engagement de non-revente & Sécurité
+                PrivacyDetailSection(
+                    icon = Icons.Filled.Lock,
+                    title = "2. Confidentialité & Zéro Revente",
+                    description = "• Aucune vente de données : Vos informations ne sont jamais vendues, louées ni transmises à des tiers.\n• Zéro publicité ciblée : Aucune régie publicitaire tierce n'a accès à vos habitudes de révision.\n• Chiffrement SSL/TLS : Vos données sont chiffrées lors de toute transmission en ligne.",
+                    iconTint = Color(0xFF10B981),
+                    isDark = isDark
+                )
+
+                // 3. Autorisations requises
+                PrivacyDetailSection(
+                    icon = Icons.Filled.CameraAlt,
+                    title = "3. Autorisations sur votre appareil",
+                    description = "• Caméra : Utilisée uniquement avec votre accord pour scanner vos devoirs et numériser le texte (OCR). Aucune photo n'est prise sans votre action.\n• Notifications : Pour vous alerter des nouveaux cours de votre classe et vous encourager dans vos objectifs.\n• Stockage : Pour enregistrer vos PDF et réviser 100% hors-ligne sans connexion internet.",
+                    iconTint = Color(0xFFF59E0B),
+                    isDark = isDark
+                )
+
+                // 4. Suppression de compte
+                PrivacyDetailSection(
+                    icon = Icons.Filled.DeleteForever,
+                    title = "4. Contrôle total & Suppression de compte",
+                    description = "Vous conservez le contrôle total. Vous pouvez supprimer définitivement votre compte et effacer l'intégralité de vos données à tout moment depuis les Paramètres (« Supprimer mon compte et mes données ») ou par e-mail.",
+                    iconTint = BibliobfRed,
+                    isDark = isDark
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Bouton Politique complète en ligne
+                Button(
+                    onClick = {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://bibliobf.netlify.app/privacy")).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Politique de confidentialité : https://bibliobf.netlify.app/privacy", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary)
+                ) {
+                    Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(AppStrings.t("settings_privacy_online_policy"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+
+                // Bouton Paramètres Système
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(AppStrings.t("settings_btn_open_permissions"), fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(AppStrings.t("action_understood"), fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun PrivacyDetailSection(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    iconTint: Color,
+    isDark: Boolean
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDark) iconTint.copy(alpha = 0.08f) else iconTint.copy(alpha = 0.05f),
+        border = BorderStroke(0.8.dp, iconTint.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(iconTint.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = description,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LanguageSettingsDialog(
+    currentLang: String,
+    isDark: Boolean,
+    onSelectLang: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selected by remember { mutableStateOf(currentLang) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Language, contentDescription = null, tint = BibliobfCyan)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.t("settings_language_dialog_title"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LanguageState.supportedLanguages.forEach { item ->
+                    val isChosen = selected == item.code
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { selected = item.code },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isChosen) (if (isDark) Color(0xFF1E2E42) else Color(0xFFE0F2FE)) else Color.Transparent,
+                        border = if (isChosen) BorderStroke(1.5.dp, BibliobfCyan) else null
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(item.flagEmoji, fontSize = 20.sp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = item.nativeName,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    )
+                                    Text(
+                                        text = "${item.name} • ${item.region}",
+                                        fontSize = 11.sp,
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                    )
+                                }
+                            }
+                            RadioButton(
+                                selected = isChosen,
+                                onClick = { selected = item.code },
+                                colors = RadioButtonDefaults.colors(selectedColor = BibliobfCyan)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSelectLang(selected) },
+                colors = ButtonDefaults.buttonColors(containerColor = BibliobfCyan),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(AppStrings.t("action_apply"), fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.t("action_cancel"), color = if (isDark) DarkTextPrimary else LightTextPrimary)
+            }
+        },
+        shape = RoundedCornerShape(18.dp),
+        containerColor = if (isDark) DarkGlassSurface else LightGlassSurface
+    )
+}

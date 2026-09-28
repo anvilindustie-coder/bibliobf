@@ -1,0 +1,475 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.data.model.DocumentEntity
+import com.example.ui.theme.*
+import com.example.util.PdfThumbnailHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+fun PdfCoverView(
+    document: DocumentEntity,
+    modifier: Modifier = Modifier,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    
+    val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
+    var currentBitmap by remember(document.id) { mutableStateOf<Bitmap?>(memoryBitmap) }
+    var thumbFile by remember(document.id) {
+        mutableStateOf<File?>(PdfThumbnailHelper.getLocalCoverFile(context, document.id))
+    }
+
+    // Déclencher le rendu ou le téléchargement local si pas encore en cache
+    LaunchedEffect(document.id, document.coverUrl) {
+        val fileExist = thumbFile?.exists() == true
+        if (currentBitmap == null && !fileExist) {
+            withContext(Dispatchers.IO) {
+                val file = PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
+                if (file != null && file.exists()) {
+                    withContext(Dispatchers.Main) {
+                        thumbFile = file
+                        val mem = PdfThumbnailHelper.getFromMemory(document.id)
+                        if (mem != null) currentBitmap = mem
+                    }
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .background(Color.White),
+        contentAlignment = Alignment.Center
+    ) {
+        // Priorité absolue au fichier local/mémoire pour fonctionner 100% hors ligne
+        val activeThumb = thumbFile
+        val activeBmp = currentBitmap
+        when {
+            activeThumb != null && activeThumb.exists() && activeThumb.length() > 50 -> {
+                AsyncImage(
+                    model = activeThumb,
+                    contentDescription = "Page 1 du document ${document.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            activeBmp != null -> {
+                Image(
+                    bitmap = activeBmp.asImageBitmap(),
+                    contentDescription = "Page 1 du document ${document.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            !document.coverUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = document.coverUrl,
+                    contentDescription = "Page 1 du document ${document.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onError = {
+                        // En cas d'échec (hors ligne), tenter de régénérer la vignette locale
+                        val fallbackFile = PdfThumbnailHelper.getLocalCoverFile(context, document.id)
+                        if (fallbackFile != null && fallbackFile.exists()) {
+                            thumbFile = fallbackFile
+                        }
+                    }
+                )
+            }
+            else -> {
+                // Fond neutre sobre pendant le chargement initial
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color(0xFFF8FAFC)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Filled.PictureAsPdf,
+                            contentDescription = null,
+                            tint = SlateBluePrimary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text("Page 1", fontSize = 10.sp, color = SlateBluePrimary.copy(alpha = 0.8f), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Dégradé sombre pour les badges
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.40f)),
+                        startY = 60f
+                    )
+                )
+        )
+
+        // Bouton favori
+        if (onToggleFavorite != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(onClick = onToggleFavorite),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = "Favori",
+                    tint = if (isFavorite) BibliobfRed else Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // Badge Note Étoile (en haut à gauche) - Uniquement si le document a été évalué
+        if (document.rating > 0f) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.65f)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = "Note",
+                        tint = BibliobfYellow,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Spacer(modifier = Modifier.width(2.5.dp))
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f", document.rating),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        // Badge rouge PDF
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 8.dp, bottom = 8.dp),
+            shape = RoundedCornerShape(4.dp),
+            color = Color(0xFFDC2626)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PictureAsPdf,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(10.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text("PDF", fontSize = 8.5.sp, fontWeight = FontWeight.Black, color = Color.White)
+            }
+        }
+
+        // Badge nombre de pages
+        if (document.pageCount > 0) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 8.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(4.dp),
+                color = Color.Black.copy(alpha = 0.65f)
+            ) {
+                Text(
+                    text = "${document.pageCount} p.",
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BookCoverCard(
+    document: DocumentEntity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null
+) {
+    val isDark = ThemeState.isDarkMode
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .border(
+                BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
+                RoundedCornerShape(16.dp)
+            )
+            .testTag("book_cover_card_${document.id}"),
+        shape = RoundedCornerShape(16.dp),
+        color = if (isDark) DarkGlassSurface else LightGlassSurface,
+        shadowElevation = if (isDark) 0.dp else 2.5.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(150.dp)
+            ) {
+                PdfCoverView(
+                    document = document,
+                    modifier = Modifier.fillMaxSize(),
+                    isFavorite = isFavorite,
+                    onToggleFavorite = onToggleFavorite
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = document.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 16.sp
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "${document.gradeLevel} • ${document.subject}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                // Ligne de statistiques : Note et Téléchargements
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (document.rating > 0f) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = "Note",
+                                tint = BibliobfYellow,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f/5", document.rating),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) Color(0xFFFDE047) else Color(0xFFB45309)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Non noté",
+                            fontSize = 10.sp,
+                            color = if (isDark) DarkTextTertiary else LightTextTertiary
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.FileDownload,
+                            contentDescription = "Téléchargements",
+                            tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "${document.downloadCount} téléch.",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "${document.fileSizeFormatted} • ${document.year}",
+                    fontSize = 10.sp,
+                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CompactBookRowItem(
+    document: DocumentEntity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null
+) {
+    val isDark = ThemeState.isDarkMode
+
+    Surface(
+        modifier = modifier
+            .width(135.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .border(
+                BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
+                RoundedCornerShape(14.dp)
+            )
+            .testTag("compact_book_${document.id}"),
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDark) DarkGlassSurface else LightGlassSurface,
+        shadowElevation = if (isDark) 0.dp else 2.5.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+            ) {
+                PdfCoverView(
+                    document = document,
+                    modifier = Modifier.fillMaxSize(),
+                    isFavorite = isFavorite,
+                    onToggleFavorite = onToggleFavorite
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = document.title,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${document.gradeLevel} • ${document.subject}",
+                    fontSize = 9.5.sp,
+                    color = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                // Ligne de statistiques : Note et Téléchargements
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (document.rating > 0f) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = "Note",
+                                tint = BibliobfYellow,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f", document.rating),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) Color(0xFFFDE047) else Color(0xFFB45309)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Non noté",
+                            fontSize = 9.sp,
+                            color = if (isDark) DarkTextTertiary else LightTextTertiary
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.FileDownload,
+                            contentDescription = "Téléchargements",
+                            tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = "${document.downloadCount}",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${document.fileSizeFormatted} • ${document.year}",
+                    fontSize = 8.5.sp,
+                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}

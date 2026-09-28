@@ -1,0 +1,540 @@
+package com.example.ui.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.BibliobfRepository
+import com.example.ui.components.BibliobfBottomBar
+import com.example.ui.components.GradePickerDialog
+import com.example.ui.screens.about.AboutScreen
+import com.example.ui.screens.admin.AdminDashboardScreen
+import com.example.ui.screens.assistant.AiAssistantScreen
+import com.example.ui.screens.auth.AuthScreen
+import com.example.ui.screens.detail.DocumentDetailScreen
+import com.example.ui.screens.home.HomeScreen
+import com.example.ui.screens.library.LibraryScreen
+import com.example.ui.screens.notifications.NotificationsScreen
+import com.example.ui.screens.novels.NovelsScreen
+import com.example.ui.screens.onboarding.ProfileSetupScreen
+import com.example.ui.screens.onboarding.WelcomeScreen
+import com.example.ui.screens.profile.ProfileScreen
+import com.example.ui.screens.reader.PdfReaderScreen
+import com.example.ui.screens.search.SearchScreen
+import com.example.ui.screens.splash.SplashScreen
+import com.example.ui.screens.upload.UploadScreen
+import kotlinx.coroutines.launch
+
+@Composable
+fun BibliobfNavGraph(
+    repository: BibliobfRepository,
+    authRepository: AuthRepository,
+    navController: NavHostController = rememberNavController()
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
+
+    var showGradePicker by remember { mutableStateOf(false) }
+    val currentUser by authRepository.getCurrentUserFlow().collectAsState(initial = null)
+
+    // Start destination is the animated Splash Screen
+    val startDestination = Screen.Splash.route
+
+    // Show Bottom Bar only on standard main screens
+    val bottomBarRoutes = listOf(
+        Screen.Home.route,
+        Screen.Search.route,
+        Screen.Upload.route,
+        Screen.Library.route,
+        Screen.Profile.route
+    )
+    val shouldShowBottomBar = currentRoute in bottomBarRoutes
+
+    Scaffold(
+        bottomBar = {
+            if (shouldShowBottomBar) {
+                BibliobfBottomBar(
+                    currentRoute = currentRoute,
+                    onNavigate = { route ->
+                        navController.navigate(route) {
+                            popUpTo(Screen.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = if (shouldShowBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
+        ) {
+            NavHost(
+                navController = navController,
+                startDestination = startDestination
+            ) {
+                // -------------------------------------------------------------
+                // 0. ANIMATED SPLASH SCREEN
+                // -------------------------------------------------------------
+                composable(Screen.Splash.route) {
+                    SplashScreen(
+                        onAnimationFinished = {
+                            val targetRoute = if (!authRepository.isLoggedIn()) {
+                                Screen.Welcome.route
+                            } else {
+                                val user = authRepository.getCurrentUserSync()
+                                if (user == null) {
+                                    Screen.Welcome.route
+                                } else if (!user.isProfileCompleted) {
+                                    Screen.ProfileSetup.route
+                                } else {
+                                    Screen.Home.route
+                                }
+                            }
+                            navController.navigate(targetRoute) {
+                                popUpTo(Screen.Splash.route) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 1. WELCOME SCREEN
+                // -------------------------------------------------------------
+                composable(Screen.Welcome.route) {
+                    WelcomeScreen(
+                        onNavigateToAuth = { isSignUp ->
+                            navController.navigate(Screen.Auth.createRoute(isSignUp))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 2. AUTHENTICATION SCREEN (LOGIN & SIGN UP)
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.Auth.route,
+                    arguments = listOf(
+                        navArgument("isSignUp") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { backStackEntry ->
+                    val isSignUpParam = backStackEntry.arguments?.getBoolean("isSignUp") ?: false
+                    AuthScreen(
+                        authRepository = authRepository,
+                        initialIsSignUp = isSignUpParam,
+                        onAuthSuccess = { isProfileCompleted, isAdmin ->
+                            if (isAdmin) {
+                                navController.navigate(Screen.AdminDashboard.route) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            } else if (!isProfileCompleted) {
+                                navController.navigate(Screen.ProfileSetup.route) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            } else {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        },
+                        onNavigateBack = {
+                            if (!navController.popBackStack()) {
+                                navController.navigate(Screen.Welcome.route)
+                            }
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 3. PROFILE SETUP SCREEN (MANDATORY INFORMATION COLLECTION)
+                // -------------------------------------------------------------
+                composable(Screen.ProfileSetup.route) {
+                    ProfileSetupScreen(
+                        authRepository = authRepository,
+                        onComplete = {
+                            navController.navigate(Screen.Home.route) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 4. MAIN HOME DASHBOARD
+                // -------------------------------------------------------------
+                composable(Screen.Home.route) {
+                    HomeScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateToSearch = { query, grade, subject, docType, category ->
+                            navController.navigate(
+                                Screen.Search.createRoute(
+                                    query = query,
+                                    grade = grade,
+                                    subject = subject,
+                                    docType = docType,
+                                    category = category
+                                )
+                            )
+                        },
+                        onNavigateToDetail = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        },
+                        onNavigateToReader = { docId, page ->
+                            navController.navigate(Screen.PdfReader.createRoute(docId, page))
+                        },
+                        onNavigateToAiAssistant = { docId, q ->
+                            navController.navigate(Screen.AiAssistant.createRoute(docId, q))
+                        },
+                        onNavigateToUpload = {
+                            navController.navigate(Screen.Upload.route)
+                        },
+                        onNavigateToScan = {
+                            navController.navigate(Screen.Upload.createRoute(isRoman = false, scanMode = true))
+                        },
+                        onNavigateToNotifications = {
+                            navController.navigate(Screen.Notifications.route)
+                        },
+                        onNavigateToNovels = { genre ->
+                            navController.navigate(Screen.Novels.createRoute(genre))
+                        },
+                        onOpenGradePicker = {
+                            showGradePicker = true
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 5. SEARCH & FILTERS
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.Search.route,
+                    arguments = listOf(
+                        navArgument("query") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("grade") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("subject") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("docType") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("category") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        }
+                    )
+                ) { backStackEntry ->
+                    val q = backStackEntry.arguments?.getString("query")?.ifBlank { null }
+                    val g = backStackEntry.arguments?.getString("grade")?.ifBlank { null }
+                    val s = backStackEntry.arguments?.getString("subject")?.ifBlank { null }
+                    val d = backStackEntry.arguments?.getString("docType")?.ifBlank { null }
+                    val c = backStackEntry.arguments?.getString("category")?.ifBlank { null }
+
+                    SearchScreen(
+                        repository = repository,
+                        initialQuery = q,
+                        initialGrade = g,
+                        initialSubject = s,
+                        initialDocType = d,
+                        initialCategory = c,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDetail = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        },
+                        onNavigateToReader = { docId, page ->
+                            navController.navigate(Screen.PdfReader.createRoute(docId, page))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 6. UPLOAD / PUBLISH (SCOLAIRE OU ROMAN)
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.Upload.route,
+                    arguments = listOf(
+                        navArgument("isRoman") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        },
+                        navArgument("scanMode") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { backStackEntry ->
+                    val isRoman = backStackEntry.arguments?.getBoolean("isRoman") ?: false
+                    val scanMode = backStackEntry.arguments?.getBoolean("scanMode") ?: false
+                    UploadScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        defaultIsRoman = isRoman,
+                        initialScanMode = scanMode,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDetail = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 7. LIBRARY / DOWNLOADS (WITH PDF EXPORT)
+                // -------------------------------------------------------------
+                composable(Screen.Library.route) {
+                    LibraryScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateToDetail = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        },
+                        onNavigateToReader = { docId, page ->
+                            navController.navigate(Screen.PdfReader.createRoute(docId, page))
+                        },
+                        onNavigateToUpload = {
+                            navController.navigate(Screen.Upload.route)
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 8. PROFILE & STATS
+                // -------------------------------------------------------------
+                composable(Screen.Profile.route) {
+                    ProfileScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateToSettings = {
+                            navController.navigate(Screen.Settings.route)
+                        },
+                        onNavigateToAbout = {
+                            navController.navigate(Screen.About.route)
+                        },
+                        onOpenGradePicker = {
+                            showGradePicker = true
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 8A. SETTINGS (MODIFIER INFOS, NOTIFICATIONS, ACCESSIBILITÉ & LOGOUT)
+                // -------------------------------------------------------------
+                composable(Screen.Settings.route) {
+                    com.example.ui.screens.settings.SettingsScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToAbout = {
+                            navController.navigate(Screen.About.route)
+                        },
+                        onNavigateToAdmin = {
+                            navController.navigate(Screen.AdminDashboard.route)
+                        },
+                        onSignOut = {
+                            authRepository.signOut()
+                            navController.navigate(Screen.Welcome.route) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 8B. À PROPOS DE BIBLIOBF & DU CRÉATEUR
+                // -------------------------------------------------------------
+                composable(Screen.About.route) {
+                    AboutScreen(
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 9. DOCUMENT DETAIL
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.DocumentDetail.route,
+                    arguments = listOf(navArgument("docId") { type = NavType.StringType })
+                ) { backStackEntry ->
+                    val docId = backStackEntry.arguments?.getString("docId") ?: ""
+                    DocumentDetailScreen(
+                        docId = docId,
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToReader = { id, page ->
+                            navController.navigate(Screen.PdfReader.createRoute(id, page))
+                        },
+                        onNavigateToAiAssistant = { id, q ->
+                            navController.navigate(Screen.AiAssistant.createRoute(id, q))
+                        },
+                        onNavigateToDetail = { id ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(id))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 10. PDF READER
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.PdfReader.route,
+                    arguments = listOf(
+                        navArgument("docId") { type = NavType.StringType },
+                        navArgument("page") {
+                            type = NavType.IntType
+                            defaultValue = 1
+                        }
+                    )
+                ) { backStackEntry ->
+                    val docId = backStackEntry.arguments?.getString("docId") ?: ""
+                    val page = backStackEntry.arguments?.getInt("page") ?: 1
+                    PdfReaderScreen(
+                        docId = docId,
+                        initialPage = page,
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenAiAssistant = { id, q ->
+                            navController.navigate(Screen.AiAssistant.createRoute(id, q))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 11. AI ASSISTANT
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.AiAssistant.route,
+                    arguments = listOf(
+                        navArgument("docId") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("question") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        }
+                    )
+                ) { backStackEntry ->
+                    val rawDocId = backStackEntry.arguments?.getString("docId")?.ifBlank { null }
+                    val docId = rawDocId?.let { android.net.Uri.decode(it) }?.ifBlank { null }
+                    val rawQ = backStackEntry.arguments?.getString("question")?.ifBlank { null }
+                    val question = rawQ?.let { android.net.Uri.decode(it) }?.ifBlank { null }
+                    AiAssistantScreen(
+                        docId = docId,
+                        initialQuestion = question,
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 12. NOTIFICATIONS
+                // -------------------------------------------------------------
+                composable(Screen.Notifications.route) {
+                    NotificationsScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDoc = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 12B. SECTION DÉDIÉE ROMANS & LITTÉRATURE
+                // -------------------------------------------------------------
+                composable(
+                    route = Screen.Novels.route,
+                    arguments = listOf(
+                        navArgument("genre") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        }
+                    )
+                ) { backStackEntry ->
+                    val g = backStackEntry.arguments?.getString("genre")?.ifBlank { null }
+                    NovelsScreen(
+                        repository = repository,
+                        initialGenre = g,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDetail = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        },
+                        onNavigateToReader = { docId ->
+                            navController.navigate(Screen.PdfReader.createRoute(docId, 1))
+                        },
+                        onNavigateToUploadNovel = {
+                            navController.navigate(Screen.Upload.createRoute(isRoman = true))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
+                // 13. ADMIN DASHBOARD
+                // -------------------------------------------------------------
+                composable(Screen.AdminDashboard.route) {
+                    AdminDashboardScreen(
+                        repository = repository,
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDetail = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        },
+                        onNavigateToPersonalAccount = {
+                            navController.navigate(Screen.Home.route) {
+                                popUpTo(Screen.Home.route) { inclusive = true }
+                            }
+                        },
+                        onSignOut = {
+                            coroutineScope.launch {
+                                authRepository.signOut()
+                                navController.navigate(Screen.Welcome.route) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showGradePicker) {
+        GradePickerDialog(
+            currentGrade = currentUser?.gradeLevel ?: "3e",
+            onGradeSelected = { selected ->
+                coroutineScope.launch {
+                    authRepository.updateGradeLevel(selected)
+                }
+            },
+            onDismiss = { showGradePicker = false }
+        )
+    }
+}

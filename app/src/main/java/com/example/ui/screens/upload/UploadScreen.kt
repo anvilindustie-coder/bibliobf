@@ -1,0 +1,1168 @@
+package com.example.ui.screens.upload
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.example.util.DocumentEdgeCropper
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.data.ai.AiDocClassifier
+import com.example.data.model.EducationTaxonomy
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.BibliobfRepository
+import com.example.ui.i18n.AppStrings
+import com.example.ui.theme.*
+import com.example.util.OcrAnalysisResult
+import com.example.util.OcrScannerHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+private fun Context.findActivity(): Activity? {
+    var currentContext = this
+    while (currentContext is ContextWrapper) {
+        if (currentContext is Activity) {
+            return currentContext
+        }
+        currentContext = currentContext.baseContext
+    }
+    return null
+}
+
+enum class UploadSourceType {
+    PDF_FILE,
+    CAMERA_OCR_IMAGES
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UploadScreen(
+    repository: BibliobfRepository,
+    authRepository: AuthRepository,
+    onNavigateBack: () -> Unit,
+    onNavigateToDetail: (String) -> Unit,
+    defaultIsRoman: Boolean = false,
+    initialScanMode: Boolean = false
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val isDark = ThemeState.isDarkMode
+    val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
+    val userId = currentUser?.id ?: "student_mohamed_1"
+    val authorName = currentUser?.fullName ?: "Élève BiblioBF"
+
+    var isRomanMode by remember { mutableStateOf(defaultIsRoman) }
+    var uploadSourceType by remember {
+        mutableStateOf(if (initialScanMode) UploadSourceType.CAMERA_OCR_IMAGES else UploadSourceType.PDF_FILE)
+    }
+
+    var title by remember { mutableStateOf("") }
+    var novelAuthor by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var selectedGrade by remember { mutableStateOf("3e") }
+    var selectedSubject by remember { mutableStateOf("Mathématiques") }
+    var selectedDocType by remember { mutableStateOf("Sujet") }
+    var selectedCategory by remember { mutableStateOf("BEPC") }
+    var selectedNovelGenre by remember { mutableStateOf("Classique africain") }
+    var selectedNovelTarget by remember { mutableStateOf("Recommandé élèves littéraires (Série A)") }
+    var selectedYear by remember { mutableStateOf(2025) }
+
+    // PDF state
+    var selectedFileName by remember { mutableStateOf<String?>(null) }
+    var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedFileBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    // Scanned Images State
+    val scannedImageUris = remember { mutableStateListOf<Uri>() }
+    var isOcrAnalyzing by remember { mutableStateOf(false) }
+    var ocrAnalysisResult by remember { mutableStateOf<OcrAnalysisResult?>(null) }
+    var temporaryCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var isUploading by remember { mutableStateOf(false) }
+
+    val classifier = remember { AiDocClassifier() }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let {
+            selectedFileUri = it
+            
+            // Extract file name
+            var name = "Document.pdf"
+            context.contentResolver.query(it, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1 && cursor.moveToFirst()) {
+                    name = cursor.getString(nameIndex)
+                }
+            }
+            selectedFileName = name
+
+            // Read bytes securely with size and signature verification
+            try {
+                // Check size first from content resolver if available
+                var fileSize = 0L
+                context.contentResolver.query(it, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex != -1 && cursor.moveToFirst()) {
+                        fileSize = cursor.getLong(sizeIndex)
+                    }
+                }
+                if (fileSize > 35 * 1024 * 1024L) {
+                    throw Exception("Le fichier sélectionné dépasse la taille limite autorisée (35 Mo).")
+                }
+
+                val bytes = context.contentResolver.openInputStream(it)?.use { inputStream ->
+                    inputStream.readBytes()
+                }
+                if (bytes == null || bytes.size < 10) {
+                    throw Exception("Fichier vide ou inaccessible.")
+                }
+                // Verify standard PDF header magic bytes (%PDF)
+                val isValidPdfHeader = bytes.size >= 4 &&
+                        bytes[0] == '%'.code.toByte() &&
+                        bytes[1] == 'P'.code.toByte() &&
+                        bytes[2] == 'D'.code.toByte() &&
+                        bytes[3] == 'F'.code.toByte()
+                if (!isValidPdfHeader) {
+                    throw Exception("Le fichier sélectionné n'est pas un document PDF valide.")
+                }
+                selectedFileBytes = bytes
+            } catch (e: Exception) {
+                selectedFileName = null
+                selectedFileBytes = null
+                selectedFileUri = null
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(e.message ?: "Erreur lors de la lecture du fichier PDF.")
+                }
+                return@let
+            }
+
+            // If not in Roman mode, run AI analysis for auto-fill from file name and background PDF text extraction
+            if (!isRomanMode) {
+                val analysis = classifier.analyzeDocument(name)
+                if (title.isBlank()) title = analysis.title
+                if (analysis.gradeLevel.isNotBlank()) selectedGrade = analysis.gradeLevel
+                if (analysis.subject.isNotBlank()) selectedSubject = analysis.subject
+                if (analysis.docType.isNotBlank()) selectedDocType = analysis.docType
+                if (analysis.category.isNotBlank()) selectedCategory = analysis.category
+                selectedYear = analysis.year
+
+                // Run silent background OCR on the PDF pages to extract true text, topics, and description
+                coroutineScope.launch(Dispatchers.IO) {
+                    try {
+                        val pdfBytes = selectedFileBytes ?: return@launch
+                        val tempPdf = File(context.cacheDir, "temp_upload_${System.currentTimeMillis()}.pdf")
+                        FileOutputStream(tempPdf).use { it.write(pdfBytes) }
+                        val pdfOcrResult = OcrScannerHelper.processPdfFile(context, tempPdf)
+                        tempPdf.delete()
+
+                        ocrAnalysisResult = pdfOcrResult
+                        if (pdfOcrResult.suggestedTitle.isNotBlank()) {
+                            title = pdfOcrResult.suggestedTitle
+                        }
+                        if (pdfOcrResult.suggestedGrade.isNotBlank()) {
+                            selectedGrade = pdfOcrResult.suggestedGrade
+                        }
+                        if (pdfOcrResult.suggestedSubject.isNotBlank()) {
+                            selectedSubject = pdfOcrResult.suggestedSubject
+                        }
+                        if (description.isBlank() && pdfOcrResult.suggestedDescription.isNotBlank()) {
+                            description = pdfOcrResult.suggestedDescription
+                        }
+                    } catch (_: Exception) {}
+                }
+            } else {
+                if (title.isBlank()) {
+                    title = name.removeSuffix(".pdf").replace("_", " ").replace("-", " ")
+                }
+            }
+        }
+    }
+
+    // Helper function to create a temporary camera photo URI
+    fun createTempCameraUri(ctx: Context): Uri {
+        val tempDir = File(ctx.cacheDir, "camera_temp")
+        if (!tempDir.exists()) tempDir.mkdirs()
+        val tempFile = File(tempDir, "scan_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+        return FileProvider.getUriForFile(
+            ctx,
+            "${ctx.packageName}.fileprovider",
+            tempFile
+        )
+    }
+
+    // Function to run offline ML Kit OCR on all captured images silently in background
+    fun runOcrOnScannedImages() {
+        if (scannedImageUris.isEmpty()) return
+        isOcrAnalyzing = true
+        coroutineScope.launch {
+            try {
+                val tempId = "temp_${System.currentTimeMillis()}"
+                val (result, _) = OcrScannerHelper.processImages(
+                    context = context,
+                    imageUris = scannedImageUris.toList(),
+                    docId = tempId
+                )
+                ocrAnalysisResult = result
+
+                // Auto-fill form fields only when genuinely detected from text
+                if (result.suggestedTitle.isNotBlank()) {
+                    title = result.suggestedTitle
+                }
+                if (result.suggestedGrade.isNotBlank()) {
+                    selectedGrade = result.suggestedGrade
+                }
+                if (result.suggestedSubject.isNotBlank()) {
+                    selectedSubject = result.suggestedSubject
+                }
+                if (result.suggestedDocType.isNotBlank()) {
+                    selectedDocType = result.suggestedDocType
+                }
+                if (result.suggestedCategory.isNotBlank()) {
+                    selectedCategory = result.suggestedCategory
+                }
+                selectedYear = result.suggestedYear
+
+                // Use the intelligent, template-free summary derived from actual topics
+                if (description.isBlank() && result.suggestedDescription.isNotBlank()) {
+                    description = result.suggestedDescription
+                }
+            } catch (_: Exception) {
+            } finally {
+                isOcrAnalyzing = false
+            }
+        }
+    }
+
+    // ML Kit Document Scanner with real-time edge detection & automatic page cropping
+    val scannerOptions = remember {
+        GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(30)
+            .setResultFormats(
+                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+                GmsDocumentScannerOptions.RESULT_FORMAT_PDF
+            )
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+    }
+    val scannerClient = remember { GmsDocumentScanning.getClient(scannerOptions) }
+
+    val documentScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pages = scanResult?.pages?.map { it.imageUri } ?: emptyList()
+            if (pages.isNotEmpty()) {
+                uploadSourceType = UploadSourceType.CAMERA_OCR_IMAGES
+                scannedImageUris.addAll(pages)
+                runOcrOnScannedImages()
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("${pages.size} page(s) numérisée(s) avec détection des bordures !")
+                }
+            }
+            val pdfUri = scanResult?.pdf?.uri
+            if (pdfUri != null && selectedFileBytes == null) {
+                try {
+                    val bytes = context.contentResolver.openInputStream(pdfUri)?.use { it.readBytes() }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        selectedFileBytes = bytes
+                        selectedFileName = "Sujet_Numerise_${System.currentTimeMillis()}.pdf"
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // Direct camera launcher with auto-crop for paper document edges
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        if (success && temporaryCameraUri != null) {
+            coroutineScope.launch {
+                val croppedUri = DocumentEdgeCropper.autoDetectAndCrop(context, temporaryCameraUri!!)
+                scannedImageUris.add(croppedUri)
+                runOcrOnScannedImages()
+                snackbarHostState.showSnackbar("Document capturé et bordures ajustées !")
+            }
+        }
+    }
+
+    fun launchSmartDocumentScanner() {
+        val activity = context.findActivity()
+        if (activity != null) {
+            scannerClient.getStartScanIntent(activity)
+                .addOnSuccessListener { intentSender ->
+                    documentScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }
+                .addOnFailureListener {
+                    // Fallback to direct camera with auto-edge-cropping
+                    val uri = createTempCameraUri(context)
+                    temporaryCameraUri = uri
+                    cameraLauncher.launch(uri)
+                }
+        } else {
+            val uri = createTempCameraUri(context)
+            temporaryCameraUri = uri
+            cameraLauncher.launch(uri)
+        }
+    }
+
+    // Camera permission launcher
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        if (isGranted) {
+            launchSmartDocumentScanner()
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("L'autorisation caméra est nécessaire pour scanner automatiquement les documents.")
+            }
+        }
+    }
+
+    // Multi-image picker launcher
+    val multiImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            scannedImageUris.addAll(uris)
+            runOcrOnScannedImages()
+        }
+    }
+
+    // Trigger scanner on launch if initialScanMode requested and list is empty
+    LaunchedEffect(initialScanMode) {
+        if (initialScanMode && scannedImageUris.isEmpty()) {
+            val hasCameraPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.CAMERA
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (hasCameraPermission) {
+                launchSmartDocumentScanner()
+            } else {
+                cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+            }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { 
+                    Text(
+                        if (isRomanMode) "Publier un Roman / Œuvre" else "Publier un document scolaire", 
+                        fontWeight = FontWeight.ExtraBold
+                    ) 
+                },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("btn_upload_back")) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "Retour")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(paddingValues)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .testTag("screen_upload")
+        ) {
+            // Category selector toggle (Document Scolaire vs Roman / Œuvre Littéraire)
+            Text(
+                text = "Que souhaites-tu partager aujourd'hui ?",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (!isRomanMode) SlateBluePrimary else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { isRomanMode = false }
+                        .testTag("tab_upload_scolaire")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.School,
+                            contentDescription = null,
+                            tint = if (!isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Doc Scolaire",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (!isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isRomanMode) BibliobfGreenPrimary else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { isRomanMode = true }
+                        .testTag("tab_upload_roman")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoStories,
+                            contentDescription = null,
+                            tint = if (isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Roman",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // SOURCE SELECTION: SCANNER vs FICHIER PDF
+            Text(
+                text = "Méthode d'importation",
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Option A: Scanner
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { uploadSourceType = UploadSourceType.CAMERA_OCR_IMAGES }
+                        .testTag("tab_source_ocr_camera")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Filled.DocumentScanner,
+                            contentDescription = null,
+                            tint = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Scanner",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // Option B: Fichier PDF
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { uploadSourceType = UploadSourceType.PDF_FILE }
+                        .testTag("tab_source_pdf_file")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Filled.PictureAsPdf,
+                            contentDescription = null,
+                            tint = if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Fichier PDF",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // RENDER ACTIVE SOURCE PICKER
+            if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) {
+                // ==========================================
+                // SECTION SCANNER / GALERIE
+                // ==========================================
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("box_select_camera_ocr"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (scannedImageUris.isNotEmpty()) Color(0xFFEFF6FF) else MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Boutons d'action : Scanner et Galerie (mise en page équilibrée et épurée)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Bouton Scanner
+                            Button(
+                                onClick = {
+                                    val hasCameraPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                                        context,
+                                        android.Manifest.permission.CAMERA
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                    if (hasCameraPermission) {
+                                        launchSmartDocumentScanner()
+                                    } else {
+                                        cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AcademicBluePrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("btn_smart_scanner")
+                            ) {
+                                Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Scanner", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Bouton Galerie
+                            OutlinedButton(
+                                onClick = {
+                                    multiImagePickerLauncher.launch("image/*")
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("btn_pick_gallery_scan")
+                            ) {
+                                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Galerie", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (scannedImageUris.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "${scannedImageUris.size} page(s) numérisée(s) • La 1ère page servira de couverture",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AcademicBluePrimary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Preview list of scanned images
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                scannedImageUris.forEachIndexed { index, uri ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 84.dp, height = 110.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                    ) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(LocalContext.current)
+                                                .data(uri)
+                                                .crossfade(true)
+                                                .build(),
+                                            contentDescription = "Page ${index + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        // Badge page number
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(bottomEnd = 6.dp),
+                                            modifier = Modifier.align(Alignment.TopStart)
+                                        ) {
+                                            Text(
+                                                text = "P.${index + 1}",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        // Remove page button
+                                        IconButton(
+                                            onClick = {
+                                                scannedImageUris.removeAt(index)
+                                                runOcrOnScannedImages()
+                                            },
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .align(Alignment.TopEnd)
+                                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = "Supprimer",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+
+                                        // Recadrer / Auto-bordures button
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(topStart = 6.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .clickable {
+                                                    coroutineScope.launch {
+                                                        val cropped = DocumentEdgeCropper.autoDetectAndCrop(context, uri)
+                                                        if (cropped != uri) {
+                                                            scannedImageUris[index] = cropped
+                                                            runOcrOnScannedImages()
+                                                            snackbarHostState.showSnackbar("Page ${index + 1} recadrée aux contours du document !")
+                                                        } else {
+                                                            snackbarHostState.showSnackbar("Bordures de la page ${index + 1} déjà ajustées.")
+                                                        }
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Crop,
+                                                    contentDescription = "Recadrer",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(2.dp))
+                                                Text(
+                                                    "Bords",
+                                                    color = Color.White,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // ==========================================
+                // SECTION FICHIER PDF TRADITIONNEL
+                // ==========================================
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            pdfPickerLauncher.launch("application/pdf")
+                        }
+                        .testTag("box_select_pdf"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selectedFileName != null) {
+                            if (isRomanMode) Color(0xFFDCFCE7) else BibliobfGreenContainer
+                        } else MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = if (selectedFileName != null) Icons.Filled.CheckCircle else Icons.Filled.UploadFile,
+                            contentDescription = null,
+                            tint = if (isRomanMode) Color(0xFF166534) else BibliobfGreenPrimary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = selectedFileName ?: if (isRomanMode) "Sélectionner le PDF du roman / extrait" else "Appuie pour sélectionner un fichier PDF",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (selectedFileName != null) "Fichier prêt à être publié !" else "Formats supportés : PDF numérisé ou tapé (Max 25 Mo)",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (isRomanMode) {
+                // ==========================================
+                // SECTION ROMAN : SANS CLASSE NI MATIÈRE
+                // ==========================================
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFF0FDF4)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.MenuBook,
+                            contentDescription = null,
+                            tint = Color(0xFF15803D),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Section Romans : Proposé et recommandé par les élèves (séries A et littéraires). Les classes et matières scolaires ne sont pas requises pour les romans.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF166534),
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Titre du roman / Œuvre *") },
+                    placeholder = { Text("Ex: Une si longue lettre, Crépuscule des temps anciens...") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_novel_title"),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = novelAuthor,
+                    onValueChange = { novelAuthor = it },
+                    label = { Text("Auteur de l'œuvre / Écrivain *") },
+                    placeholder = { Text("Ex: Mariama Bâ, Nazi Boni, Amadou Kourouma, ou ton nom d'auteur") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_novel_author"),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text("Genre littéraire *", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EducationTaxonomy.NOVEL_GENRES.filter { it != "Tous genres" }.forEach { genre ->
+                        FilterChip(
+                            selected = selectedNovelGenre == genre,
+                            onClick = { selectedNovelGenre = genre },
+                            label = { Text(genre) },
+                            leadingIcon = if (selectedNovelGenre == genre) {
+                                { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text("Recommandation & Public visé", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "Recommandé Série A (Littéraire)",
+                        "Coup de cœur élèves",
+                        "Au programme officiel",
+                        "Pour tous les lecteurs",
+                        "Jeunesse & Collège"
+                    ).forEach { target ->
+                        FilterChip(
+                            selected = selectedNovelTarget == target,
+                            onClick = { selectedNovelTarget = target },
+                            label = { Text(target) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Avis littéraire & Résumé (Pourquoi tu le recommandes ?)") },
+                    placeholder = { Text("Donne envie à tes camarades de lire ce roman en décrivant l'histoire, les thèmes et ce qui t'a touché...") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_novel_desc"),
+                    minLines = 4,
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+            } else {
+                // ==========================================
+                // SECTION SCOLAIRE : AVEC CLASSE ET MATIÈRE
+                // ==========================================
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Titre du document *") },
+                    placeholder = { Text("Ex: Devoir de Mathématiques 3e 2025") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_doc_title"),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Grade Level Chips
+                Text("Classe / Niveau *", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EducationTaxonomy.GRADE_LEVELS.forEach { grade ->
+                        FilterChip(
+                            selected = selectedGrade == grade,
+                            onClick = { selectedGrade = grade },
+                            label = { Text(grade) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Subject Chips
+                Text("Matière *", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EducationTaxonomy.SUBJECTS.forEach { subject ->
+                        FilterChip(
+                            selected = selectedSubject == subject,
+                            onClick = { selectedSubject = subject },
+                            label = { Text(subject) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Doc Type Chips
+                Text("Type de document *", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EducationTaxonomy.DOC_TYPES.forEach { type ->
+                        FilterChip(
+                            selected = selectedDocType == type,
+                            onClick = { selectedDocType = type },
+                            label = { Text(type) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description & Chapitres abordés (optionnel)") },
+                    placeholder = { Text("Ex: Contient des exercices sur le calcul fractionnaire et les fonctions.") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Submit Button
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isDark) Color(0x221E293B) else Color(0x12007AFF),
+                border = BorderStroke(0.6.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.VerifiedUser,
+                        contentDescription = null,
+                        tint = SlateBluePrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = AppStrings.t("upload_ugc_notice"),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Button(
+                onClick = {
+                    if (title.isBlank()) {
+                        coroutineScope.launch {
+                            val msg = if (isRomanMode) "Veuillez renseigner le titre du roman." else "Veuillez renseigner un titre pour le document."
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                        return@Button
+                    }
+
+                    if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) {
+                        if (scannedImageUris.isEmpty()) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Veuillez prendre au moins une photo ou importer une image du sujet.")
+                            }
+                            return@Button
+                        }
+                    } else {
+                        if (selectedFileName == null || selectedFileBytes == null) {
+                            coroutineScope.launch {
+                                val msg = if (isRomanMode) "Veuillez sélectionner le fichier PDF du roman." else "Veuillez sélectionner un fichier PDF à publier."
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                            return@Button
+                        }
+                    }
+
+                    isUploading = true
+                    coroutineScope.launch {
+                        try {
+                            val finalSubject = if (isRomanMode) "Littérature" else selectedSubject
+                            val finalGrade = if (isRomanMode) "Tous niveaux" else selectedGrade
+                            val finalDocType = if (isRomanMode) "Roman" else selectedDocType
+                            val finalCategory = if (isRomanMode) selectedNovelGenre else selectedCategory
+                            val finalAuthor = if (isRomanMode) novelAuthor.ifBlank { "Auteur inconnu" } else authorName
+                            val finalDesc = if (isRomanMode) {
+                                description.ifBlank { "Roman $selectedNovelGenre ($selectedNovelTarget) partagé et recommandé sur BiblioBF." }
+                            } else {
+                                description.ifBlank { "Document pédagogique pour la classe de $selectedGrade en $selectedSubject." }
+                            }
+
+                            if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) {
+                                // Publier le document sous forme de pages images (sans forcer de conversion PDF lourde)
+                                val docGenId = "doc_scan_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                                val (analysis, savedPaths) = OcrScannerHelper.processImages(
+                                    context = context,
+                                    imageUris = scannedImageUris.toList(),
+                                    docId = docGenId
+                                )
+                                if (savedPaths.isEmpty()) {
+                                    throw IllegalStateException("Impossible de charger les images sélectionnées.")
+                                }
+                                val newDoc = repository.publishScannedImageDocument(
+                                    userId = userId,
+                                    authorName = finalAuthor,
+                                    title = title,
+                                    description = finalDesc,
+                                    gradeLevel = finalGrade,
+                                    subject = finalSubject,
+                                    docType = finalDocType,
+                                    category = finalCategory,
+                                    year = selectedYear,
+                                    imageFilePaths = savedPaths,
+                                    extractedOcrText = analysis.fullExtractedText
+                                )
+                                isUploading = false
+                                snackbarHostState.showSnackbar("Sujet numérisé et classé avec succès !")
+                                onNavigateToDetail(newDoc.id)
+                            } else {
+                                // Publier le fichier PDF traditionnel
+                                val newDoc = repository.publishDocument(
+                                    context = context,
+                                    userId = userId,
+                                    authorName = finalAuthor,
+                                    title = title,
+                                    description = finalDesc,
+                                    gradeLevel = finalGrade,
+                                    subject = finalSubject,
+                                    docType = finalDocType,
+                                    category = finalCategory,
+                                    year = selectedYear,
+                                    sampleContent = ocrAnalysisResult?.fullExtractedText ?: "",
+                                    fileName = selectedFileName,
+                                    fileBytes = selectedFileBytes
+                                )
+                                isUploading = false
+                                val successMsg = if (isRomanMode) "Roman publié avec succès !" else "Document scolaire publié avec succès !"
+                                snackbarHostState.showSnackbar(successMsg)
+                                onNavigateToDetail(newDoc.id)
+                            }
+                        } catch (e: Exception) {
+                            isUploading = false
+                            snackbarHostState.showSnackbar(
+                                e.message ?: "Impossible d'envoyer le document. Vérifiez votre connexion."
+                            )
+                        }
+                    }
+                },
+                enabled = !isUploading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("btn_submit_publish_doc"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else (if (isRomanMode) BibliobfGreenPrimary else SlateBluePrimary)
+                ),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                if (isUploading) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Publication en cours...", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Icon(
+                        if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) Icons.Filled.PhotoCamera else (if (isRomanMode) Icons.Filled.AutoStories else Icons.Filled.CloudUpload), 
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) "Publier le sujet numérisé" else (if (isRomanMode) "Publier le roman" else "Publier le document"), 
+                        fontSize = 15.sp, 
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(40.dp))
+        }
+    }
+}

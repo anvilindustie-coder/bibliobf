@@ -1,0 +1,1248 @@
+package com.example.ui.screens.assistant
+
+import android.widget.Toast
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ai.AiEducationalTutor
+import com.example.data.ai.ChatMessage
+import com.example.data.model.ChatSessionEntity
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.BibliobfRepository
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.LanguageState
+import com.example.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiAssistantScreen(
+    docId: String? = null,
+    initialQuestion: String? = null,
+    repository: BibliobfRepository,
+    authRepository: AuthRepository,
+    onNavigateBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
+    val userGrade = currentUser?.gradeLevel ?: "3e"
+    val userId = currentUser?.id ?: ""
+    val userName = currentUser?.firstName?.takeIf { it.isNotBlank() }
+        ?: (currentUser?.fullName?.split(" ")?.firstOrNull { it.isNotBlank() } ?: "Élève")
+
+    val activeDocument by if (!docId.isNullOrBlank()) {
+        repository.getDocumentById(docId).collectAsStateWithLifecycle(initialValue = null)
+    } else {
+        remember { mutableStateOf(null) }
+    }
+
+    val aiTutor = remember { AiEducationalTutor() }
+
+    // Every time user enters this screen / opens the app, a fresh new discussion session is started
+    var currentSessionId by remember {
+        mutableStateOf("session_${System.currentTimeMillis()}_${(100..999).random()}")
+    }
+
+    var inputText by remember { mutableStateOf("") }
+    var isLoading by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var showClearAllConfirmation by remember { mutableStateOf(false) }
+    var historySearchQuery by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    val isDark = ThemeState.isDarkMode
+    val currentLang = com.example.ui.i18n.LanguageState.currentLanguage
+
+    // Fetch messages for the currently active discussion session
+    val dbSessionMessages by repository.getChatMessagesForSession(currentSessionId).collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Fetch all past saved discussions for user history
+    val allSavedSessions by repository.getChatSessions(userId).collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Messages formatted for the current conversation UI
+    val messages = remember(dbSessionMessages, currentUser, currentLang) {
+        if (dbSessionMessages.isEmpty()) {
+            listOf(
+                ChatMessage(
+                    id = "welcome_msg",
+                    text = AppStrings.t("ai_welcome_msg_personalized", userName),
+                    isUser = false
+                )
+            )
+        } else {
+            dbSessionMessages.map { 
+                ChatMessage(id = it.id, text = it.text, isUser = it.isUser, timestamp = it.timestamp)
+            }
+        }
+    }
+
+    // Auto-send initial question if passed from document reader or detail
+    LaunchedEffect(initialQuestion, userId, currentSessionId, activeDocument) {
+        if (!initialQuestion.isNullOrBlank() && userId.isNotEmpty()) {
+            if (messages.none { it.text == initialQuestion && it.isUser }) {
+                repository.saveChatMessageInSession(
+                    userId = userId,
+                    sessionId = currentSessionId,
+                    text = initialQuestion,
+                    isUser = true,
+                    sessionTitle = initialQuestion
+                )
+                isLoading = true
+                coroutineScope.launch {
+                    val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
+                    val transcription = targetDoc?.let { doc ->
+                        val rawOcr = doc.pdfSamplePagesJson.trim()
+                        if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
+                            doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
+                        }
+                    }
+
+                    val answer = aiTutor.askTutor(
+                        question = initialQuestion,
+                        userGrade = userGrade,
+                        userName = userName,
+                        chatHistory = messages,
+                        activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                        activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                        activePageContent = transcription,
+                        languageCode = currentLang
+                    )
+                    repository.saveChatMessageInSession(
+                        userId = userId,
+                        sessionId = currentSessionId,
+                        text = answer,
+                        isUser = false
+                    )
+                    isLoading = false
+                    if (messages.isNotEmpty()) {
+                        listState.animateScrollToItem(messages.size - 1)
+                    }
+                }
+            }
+        }
+    }
+
+    // AUTO-ROTATING SUGGESTIONS (Varies automatically every 4.5 seconds without manual button)
+    val suggestionSets = remember {
+        listOf(
+            listOf(
+                "📐 Théorème de Pythagore & Calculs",
+                "📝 Méthode du Commentaire / Dissertation",
+                "🇧🇫 Dates clés de l'Histoire du Burkina",
+                "🧪 Équilibrer une réaction chimique",
+                "🎯 5 conseils pour la mention au BAC/BEPC",
+                "🌿 La Photosynthèse en SVT"
+            ),
+            listOf(
+                "⚡ Loi d'Ohm & Circuits électriques",
+                "📚 Résumé de l'œuvre Les Soleils des Indépendances",
+                "📊 Calcul des probabilités et statistiques",
+                "🌍 Relief et climat du Burkina Faso",
+                "🧮 Factorisation et identités remarquables",
+                "✨ Qui est le créateur de cette application ?"
+            ),
+            listOf(
+                "💬 Bonjour, comment vas-tu aujourd'hui ?",
+                "🔍 Comment bien réviser pour les devoirs surveillés ?",
+                "📖 Règles d'accord du participe passé",
+                "⚖️ La constitution et les institutions du Burkina",
+                "🧪 Notion d'acide, base et pH en chimie",
+                "🌟 Donne-moi un conseil de motivation pour mes études"
+            ),
+            listOf(
+                "🧮 Calcul du discriminant Delta (Δ) en maths",
+                "🌱 Les étapes de la méiose et mitose en SVT",
+                "🇧🇫 Pourquoi la Haute-Volta est devenue Burkina Faso ?",
+                "💡 Méthode pour réussir l'épreuve d'Anglais au BEPC",
+                "🔬 Tableau périodique des éléments chimiques",
+                "🎯 Comment organiser un planning de révision efficace ?"
+            )
+        )
+    }
+
+    var suggestionSetIndex by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4500L)
+            suggestionSetIndex = (suggestionSetIndex + 1) % suggestionSets.size
+        }
+    }
+
+    val currentSuggestions = suggestionSets[suggestionSetIndex % suggestionSets.size]
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(BibliobfTeal, BibliobfBluePrimary)
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Filled.SmartToy,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Assistant BiblioBF",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = BibliobfTeal.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        "IA",
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = BibliobfTeal
+                                    )
+                                }
+                            }
+                            Text(
+                                "Classe : $userGrade • Programme National",
+                                fontSize = 11.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("btn_assistant_back")) {
+                        Icon(
+                            Icons.Filled.ArrowBack,
+                            contentDescription = "Retour",
+                            tint = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                    }
+                },
+                actions = {
+                    // History Button (All past discussions)
+                    IconButton(
+                        onClick = { showHistorySheet = true },
+                        modifier = Modifier.testTag("btn_assistant_history")
+                    ) {
+                        Icon(
+                            Icons.Filled.History,
+                            contentDescription = "Historique des discussions passées",
+                            tint = SlateBluePrimary
+                        )
+                    }
+
+                    // Start New Discussion Button
+                    IconButton(
+                        onClick = {
+                            currentSessionId = "session_${System.currentTimeMillis()}_${(100..999).random()}"
+                            inputText = ""
+                            Toast.makeText(context, "Nouvelle discussion commencée", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.testTag("btn_new_chat")
+                    ) {
+                        Icon(
+                            Icons.Filled.AddComment,
+                            contentDescription = "Nouvelle discussion",
+                            tint = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = if (isDark) DarkBackground else LightBackground
+                )
+            )
+        },
+        bottomBar = {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding(),
+                color = if (isDark) Color(0xFF1E293B) else Color.White,
+                shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x15007AFF))
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    // AUTOMATICALLY ROTATING SUGGESTIONS (No manual button)
+                    AnimatedContent(
+                        targetState = currentSuggestions,
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(400)) togetherWith fadeOut(animationSpec = tween(400))
+                        },
+                        label = "suggestions_auto_rotation"
+                    ) { suggestions ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            suggestions.forEach { suggestion ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = BibliobfTeal.copy(alpha = if (isDark) 0.2f else 0.12f),
+                                    border = BorderStroke(1.dp, BibliobfTeal.copy(alpha = 0.3f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (!isLoading) {
+                                                val cleanText = if (suggestion.contains(" ")) suggestion.substringAfter(" ") else suggestion
+                                                inputText = cleanText
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = suggestion,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDark) Color(0xFF5EEAD4) else Color(0xFF0F766E)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Input Text Field Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Card(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isDark) Color(0xFF0F172A) else Color(0xFFF1F5F9)
+                            )
+                        ) {
+                            TextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                placeholder = { Text("Pose ta question à l'assistant...", fontSize = 13.sp) },
+                                singleLine = false,
+                                maxLines = 4,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_input_field")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        IconButton(
+                            onClick = {
+                                if (inputText.isNotBlank() && !isLoading) {
+                                    val q = inputText.trim()
+                                    inputText = ""
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+
+                                    coroutineScope.launch {
+                                        if (userId.isNotEmpty()) {
+                                            repository.saveChatMessageInSession(
+                                                userId = userId,
+                                                sessionId = currentSessionId,
+                                                text = q,
+                                                isUser = true,
+                                                sessionTitle = q
+                                            )
+                                        }
+                                        isLoading = true
+                                        listState.animateScrollToItem(messages.size)
+                                        val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
+                                        val transcription = targetDoc?.let { doc ->
+                                            val rawOcr = doc.pdfSamplePagesJson.trim()
+                                            if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
+                                                doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
+                                            }
+                                        }
+                                        val answer = aiTutor.askTutor(
+                                            question = q,
+                                            userGrade = userGrade,
+                                            userName = userName,
+                                            chatHistory = messages,
+                                            activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                                            activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                                            activePageContent = transcription,
+                                            languageCode = currentLang
+                                        )
+                                        if (userId.isNotEmpty()) {
+                                            repository.saveChatMessageInSession(
+                                                userId = userId,
+                                                sessionId = currentSessionId,
+                                                text = answer,
+                                                isUser = false
+                                            )
+                                        }
+                                        isLoading = false
+                                        listState.animateScrollToItem(messages.size)
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(if (inputText.isNotBlank() && !isLoading) SlateBluePrimary else Color.Gray.copy(alpha = 0.4f))
+                                .testTag("btn_send_ai_question")
+                        ) {
+                            Icon(Icons.Filled.Send, contentDescription = "Envoyer", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = AppStrings.t("ai_disclaimer_notice"),
+                        fontSize = 10.sp,
+                        color = if (isDark) DarkTextTertiary else LightTextTertiary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(paddingValues)
+                .testTag("screen_ai_assistant")
+        ) {
+            // Attached Active Document Context Banner if present
+            if (activeDocument != null) {
+                Surface(
+                    color = BibliobfTeal.copy(alpha = 0.15f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.AttachFile, contentDescription = null, tint = BibliobfTeal, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Contexte actif : ${activeDocument?.title ?: "Document"}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BibliobfTeal,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Message History for Current Session
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    StructuredChatBubble(
+                        message = msg,
+                        isDark = isDark,
+                        onCopy = {
+                            clipboardManager.setText(AnnotatedString(msg.text))
+                            Toast.makeText(context, "Texte copié !", Toast.LENGTH_SHORT).show()
+                        },
+                        onReport = {
+                            Toast.makeText(context, AppStrings.t("ai_feedback_reported"), Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+
+                if (isLoading) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isDark) Color(0xFF1E293B) else Color.White,
+                            border = BorderStroke(1.dp, BibliobfTeal.copy(alpha = 0.3f)),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = BibliobfTeal,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "L'Assistant BiblioBF prépare votre réponse...",
+                                    fontSize = 12.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ALL PAST DISCUSSIONS HISTORY BOTTOM SHEET / DIALOG
+    if (showHistorySheet) {
+        val filteredPastSessions = remember(allSavedSessions, historySearchQuery) {
+            if (historySearchQuery.isBlank()) {
+                allSavedSessions
+            } else {
+                allSavedSessions.filter { 
+                    it.title.contains(historySearchQuery, ignoreCase = true) ||
+                    it.previewText.contains(historySearchQuery, ignoreCase = true)
+                }
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = {
+                showHistorySheet = false
+                historySearchQuery = ""
+            },
+            containerColor = if (isDark) SlateSurfaceDark else SlateSurfaceLight,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.History,
+                            contentDescription = null,
+                            tint = SlateBluePrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Discussions passées",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (allSavedSessions.isNotEmpty()) {
+                            TextButton(
+                                onClick = { showClearAllConfirmation = true }
+                            ) {
+                                Text(
+                                    "Tout effacer",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showHistorySheet = false }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Fermer",
+                                tint = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Search Bar for Past Discussions
+                if (allSavedSessions.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = historySearchQuery,
+                        onValueChange = { historySearchQuery = it },
+                        placeholder = { Text("Rechercher dans vos discussions passées...", fontSize = 13.sp) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (historySearchQuery.isNotBlank()) {
+                                IconButton(onClick = { historySearchQuery = "" }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "Effacer", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                    )
+                }
+
+                // New Discussion Quick Button
+                Button(
+                    onClick = {
+                        currentSessionId = "session_${System.currentTimeMillis()}_${(100..999).random()}"
+                        inputText = ""
+                        showHistorySheet = false
+                        Toast.makeText(context, "Nouvelle discussion ouverte", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SlateBluePrimary)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Démarrer une nouvelle discussion", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // List of Past Sessions
+                if (filteredPastSessions.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Outlined.ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = if (isDark) DarkTextSecondary.copy(alpha = 0.5f) else LightTextSecondary.copy(alpha = 0.5f),
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = if (historySearchQuery.isBlank()) "Aucune discussion passée enregistrée." else "Aucun résultat trouvé pour votre recherche.",
+                                fontSize = 13.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(filteredPastSessions, key = { it.id }) { session ->
+                            val isCurrent = session.id == currentSessionId
+                            PastSessionCard(
+                                session = session,
+                                isCurrent = isCurrent,
+                                isDark = isDark,
+                                onSelect = {
+                                    currentSessionId = session.id
+                                    showHistorySheet = false
+                                    Toast.makeText(context, "Discussion chargée", Toast.LENGTH_SHORT).show()
+                                },
+                                onDelete = {
+                                    coroutineScope.launch {
+                                        repository.deleteChatSession(session.id)
+                                        if (session.id == currentSessionId) {
+                                            currentSessionId = "session_${System.currentTimeMillis()}_${(100..999).random()}"
+                                        }
+                                        Toast.makeText(context, "Discussion supprimée", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // CLEAR ALL CONFIRMATION DIALOG
+    if (showClearAllConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirmation = false },
+            title = {
+                Text("Effacer tout l'historique ?", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text("Toutes vos discussions passées avec l'assistant seront définitivement supprimées.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            repository.clearAllChatSessions(userId)
+                            currentSessionId = "session_${System.currentTimeMillis()}_${(100..999).random()}"
+                            showClearAllConfirmation = false
+                            showHistorySheet = false
+                            Toast.makeText(context, "Historique entièrement effacé", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Supprimer tout", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirmation = false }) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PastSessionCard(
+    session: ChatSessionEntity,
+    isCurrent: Boolean,
+    isDark: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isCurrent) {
+            SlateBluePrimary.copy(alpha = if (isDark) 0.25f else 0.12f)
+        } else {
+            if (isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (isCurrent) SlateBluePrimary else (if (isDark) Color(0x3338BDF8) else Color(0x15007AFF))
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onSelect() }
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isCurrent) SlateBluePrimary.copy(alpha = 0.2f) else (if (isDark) Color(0x2238BDF8) else Color(0x15007AFF))
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = if (isCurrent) SlateBluePrimary else (if (isDark) Color(0xFF38BDF8) else SlateBluePrimary),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = session.title.ifBlank { "Discussion sans titre" },
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isCurrent) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = SlateBluePrimary
+                        ) {
+                            Text(
+                                text = "En cours",
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+
+                if (session.previewText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = session.previewText,
+                        fontSize = 11.5.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                        maxLines = 1
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = formatSessionTime(session.updatedAt),
+                    fontSize = 10.sp,
+                    color = if (isDark) DarkTextSecondary.copy(alpha = 0.7f) else LightTextSecondary.copy(alpha = 0.7f)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "Supprimer cette discussion",
+                    tint = Color(0xFFEF4444).copy(alpha = 0.7f),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun formatSessionTime(timestamp: Long): String {
+    val now = System.currentTimeMillis()
+    val diff = now - timestamp
+    val oneDay = 24 * 60 * 60 * 1000L
+    val sdfTime = SimpleDateFormat("HH:mm", Locale.FRENCH)
+    val sdfDate = SimpleDateFormat("dd MMM yyyy 'à' HH:mm", Locale.FRENCH)
+    val sdfDay = SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH)
+
+    val todayStr = sdfDay.format(Date(now))
+    val msgDayStr = sdfDay.format(Date(timestamp))
+
+    return when {
+        todayStr == msgDayStr -> "Aujourd'hui à ${sdfTime.format(Date(timestamp))}"
+        diff < 2 * oneDay -> "Hier à ${sdfTime.format(Date(timestamp))}"
+        else -> sdfDate.format(Date(timestamp))
+    }
+}
+
+@Composable
+private fun StructuredChatBubble(
+    message: ChatMessage,
+    isDark: Boolean,
+    onCopy: () -> Unit,
+    onReport: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start
+    ) {
+        if (!message.isUser) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(BibliobfTeal, BibliobfBluePrimary)
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.SmartToy,
+                    contentDescription = "Assistant IA",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+
+        Surface(
+            modifier = Modifier.widthIn(min = 40.dp, max = 560.dp),
+            shape = RoundedCornerShape(
+                topStart = 16.dp,
+                topEnd = 16.dp,
+                bottomStart = if (message.isUser) 16.dp else 4.dp,
+                bottomEnd = if (message.isUser) 4.dp else 16.dp
+            ),
+            color = if (message.isUser) {
+                SlateBluePrimary
+            } else {
+                if (isDark) Color(0xFF1E293B) else Color(0xFFFFFFFF)
+            },
+            border = if (!message.isUser) {
+                BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x20007AFF))
+            } else null,
+            shadowElevation = if (message.isUser) 2.dp else 2.5.dp
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                SelectionContainer {
+                    if (message.isUser) {
+                        Text(
+                            text = message.text,
+                            fontSize = 14.sp,
+                            color = Color.White,
+                            lineHeight = 21.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else {
+                        // Rich formatted AI Response with prominent bold headings and spacious layout
+                        RichAiTextContent(
+                            rawText = message.text,
+                            isDark = isDark
+                        )
+                    }
+                }
+
+                if (!message.isUser && message.text.length > 25) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onReport,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Flag,
+                                contentDescription = "Signaler cette réponse",
+                                tint = if (isDark) DarkTextTertiary else LightTextTertiary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(4.dp))
+
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = "Copier la réponse",
+                                tint = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Renders structured Markdown with styled headings, bold titles, bullet points, large formulas, and high-readability spacing.
+ */
+@Composable
+private fun RichAiTextContent(
+    rawText: String,
+    isDark: Boolean
+) {
+    val cleanText = remember(rawText) {
+        rawText
+            .replace("$$", "")
+            .replace("$", "")
+            .replace("\\(", "")
+            .replace("\\)", "")
+            .replace("\\[", "")
+            .replace("\\]", "")
+    }
+    val lines = remember(cleanText) { cleanText.lines() }
+    val titleColor = if (isDark) Color(0xFF38BDF8) else SlateBluePrimary
+    val formulaColor = if (isDark) Color(0xFF67E8F9) else AcademicBluePrimary
+    val textColor = if (isDark) DarkTextPrimary else LightTextPrimary
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i].trim()
+
+            if (line.isBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                i++
+                continue
+            }
+
+            // Check if line represents a mathematical / scientific formula
+            val isFormula = (line.startsWith("Formule", ignoreCase = true) ||
+                    line.startsWith("Équation", ignoreCase = true) ||
+                    line.startsWith("Equation", ignoreCase = true) ||
+                    line.matches(Regex("""^(\*\*)?([A-Za-zΔπθλσμΩ\(\)]+\s*[\(\[A-Za-z0-9\s,\)\]]*\s*=\s*.+)(\*\*)?""")) ||
+                    (line.contains("=") && line.any { it in listOf('²', '³', '√', 'Δ', 'π', '×', '÷', '±', '∫', '∑') })) &&
+                    line.length < 120
+
+            when {
+                // Large styled formula display
+                isFormula -> {
+                    val cleanFormula = line.replace("**", "").trim()
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDark) Color(0xFF0F2238) else Color(0xFFE0F2FE),
+                        border = BorderStroke(1.2.dp, if (isDark) Color(0xFF0EA5E9) else Color(0xFF7DD3FC)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Functions,
+                                contentDescription = "Formule",
+                                tint = formulaColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = cleanFormula,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isDark) Color.White else Color(0xFF0369A1),
+                                letterSpacing = 0.5.sp,
+                                lineHeight = 24.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                // Markdown Headings: # Titre, ## Titre, ### Titre
+                line.startsWith("### ") -> {
+                    val heading = line.removePrefix("### ").trim()
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = buildAnnotatedText(heading),
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        lineHeight = 20.sp
+                    )
+                }
+                line.startsWith("## ") -> {
+                    val heading = line.removePrefix("## ").trim()
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 3.dp, height = 14.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(titleColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = buildAnnotatedText(heading),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = titleColor,
+                            lineHeight = 22.sp
+                        )
+                    }
+                }
+                line.startsWith("# ") -> {
+                    val heading = line.removePrefix("# ").trim()
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = buildAnnotatedText(heading),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        color = titleColor,
+                        lineHeight = 23.sp
+                    )
+                }
+
+                // Line completely enclosed in bold like **Titre :** or **Titre**
+                line.startsWith("**") && (line.endsWith("**") || line.endsWith(":**") || line.endsWith(": **")) -> {
+                    val titleClean = line.replace("**", "").trim()
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 3.dp, height = 13.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(titleColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = titleClean,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = titleColor,
+                            lineHeight = 21.sp
+                        )
+                    }
+                }
+
+                // Bullet points: • item, - item, * item
+                line.startsWith("• ") || line.startsWith("- ") || (line.startsWith("* ") && !line.startsWith("**")) -> {
+                    val bulletText = line.substring(2).trim()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 1.5.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "•",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                            color = titleColor,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                        Text(
+                            text = buildAnnotatedText(bulletText),
+                            fontSize = 13.5.sp,
+                            color = textColor,
+                            lineHeight = 21.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Numbered lists: 1. Item, 2. Item, etc.
+                Regex("""^(\d+)[\.\)]\s*(.+)""").matches(line) -> {
+                    val match = Regex("""^(\d+)[\.\)]\s*(.+)""").find(line)
+                    val num = match?.groupValues?.getOrNull(1) ?: "1"
+                    val content = match?.groupValues?.getOrNull(2) ?: line
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = titleColor.copy(alpha = 0.14f),
+                            modifier = Modifier.padding(top = 2.dp, end = 8.dp)
+                        ) {
+                            Text(
+                                text = "$num.",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = titleColor,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                        Text(
+                            text = buildAnnotatedText(content),
+                            fontSize = 13.5.sp,
+                            color = textColor,
+                            lineHeight = 21.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Standard Paragraph Line
+                else -> {
+                    Text(
+                        text = buildAnnotatedText(line),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
+            }
+            i++
+        }
+    }
+}
+
+/**
+ * Parses markdown style double asterisks (**bold**) into Compose AnnotatedString with FontWeight.Bold
+ * without displaying raw asterisk characters.
+ */
+private fun buildAnnotatedText(rawText: String): AnnotatedString {
+    val builder = AnnotatedString.Builder()
+    val parts = rawText.split("**")
+
+    for (i in parts.indices) {
+        val part = parts[i]
+        if (i % 2 == 1) {
+            // Inside ** ... ** -> render bold
+            builder.pushStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    fontWeight = FontWeight.ExtraBold
+                )
+            )
+            builder.append(part)
+            builder.pop()
+        } else {
+            builder.append(part)
+        }
+    }
+    return builder.toAnnotatedString()
+}

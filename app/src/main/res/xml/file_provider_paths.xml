@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="internal_files" path="." />
+    <cache-path name="internal_cache" path="." />
+    <files-path name="downloads" path="downloads/" />
+    <files-path name="pdfs" path="pdfs/" />
+    <cache-path name="pdf_cache" path="pdf_cache/" />
+    <cache-path name="pdf_thumbnails" path="pdf_thumbnails/" />
+    <cache-path name="exports" path="exports/" />
+    <files-path name="scans" path="scans/" />
+    <cache-path name="camera_temp" path="camera_temp/" />
+</paths>
+

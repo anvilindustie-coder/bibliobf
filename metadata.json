@@ -1,0 +1,6 @@
+{
+  "name": "Bibliobf",
+  "description": "Plateforme éducative pour rechercher, télécharger, lire et réviser des cours, exercices et examens scolaires.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

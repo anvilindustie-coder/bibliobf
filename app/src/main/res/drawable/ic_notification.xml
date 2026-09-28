@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <!-- Five-pointed star at top right -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M69.5,9.8 L74.2,20.8 L86.1,21.9 L77.1,29.9 L79.8,41.7 L69.5,35.6 L59.1,41.7 L61.8,29.9 L52.8,21.9 L64.7,20.8 Z" />
+
+    <!-- Head of the leaping student -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M49.2,27.2 A6.5,6.5 0 1,1 49.2,40.2 A6.5,6.5 0 1,1 49.2,27.2 Z" />
+
+    <!-- Body leaping and reaching toward the star -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M67.8,27.0 C67.0,30.5 64.5,35.5 59.5,41.0 C55.0,46.0 49.0,50.2 40.5,52.8 C34.2,54.8 30.5,54.2 38.5,65.8 C43.2,58.5 50.8,50.2 57.5,43.8 C64.0,37.5 67.2,31.8 67.8,27.0 Z" />
+
+    <!-- Open book pages (left and right wings) -->
+    <!-- Left page -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M46.0,76.5 C36.0,71.2 24.5,69.5 12.0,77.5 C10.8,78.3 9.0,77.5 9.0,76.0 L9.0,52.5 C9.0,51.8 9.5,51.0 10.2,50.5 C22.8,43.2 34.8,44.8 45.2,50.8 L46.0,51.3 L46.0,76.5 Z M43.0,53.8 C33.5,48.8 23.0,47.8 12.0,53.8 L12.0,73.0 C23.0,66.8 33.5,67.8 43.0,72.8 L43.0,53.8 Z" />
+
+    <!-- Right page -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M50.0,76.5 L50.0,51.3 L50.8,50.8 C61.2,44.8 73.2,43.2 85.8,50.5 C86.5,51.0 87.0,51.8 87.0,52.5 L87.0,76.0 C87.0,77.5 85.2,78.3 84.0,77.5 C71.5,69.5 60.0,71.2 50.0,76.5 Z M53.0,72.8 C62.5,67.8 73.0,66.8 84.0,73.0 L84.0,53.8 C73.0,47.8 62.5,48.8 53.0,53.8 L53.0,72.8 Z" />
+
+    <!-- Base spine/cover bottom rim -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48.0,81.0 C36.5,75.5 23.5,74.5 9.5,82.2 C8.2,82.9 6.5,82.0 6.5,80.5 L6.5,78.2 C6.5,77.5 7.0,76.8 7.8,76.4 C22.2,68.8 35.8,69.8 47.2,75.8 L48.0,76.2 L48.8,75.8 C60.2,69.8 73.8,68.8 88.2,76.4 C89.0,76.8 89.5,77.5 89.5,78.2 L89.5,80.5 C89.5,82.0 87.8,82.9 86.5,82.2 C72.5,74.5 59.5,75.5 48.0,81.0 Z" />
+</vector>
