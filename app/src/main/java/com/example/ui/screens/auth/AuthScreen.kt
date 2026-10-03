@@ -318,20 +318,20 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .padding(18.dp)
                 ) {
-                    // Prénom (Placé en premier)
+                    // Prénom ou Identifiant (Placé en premier)
                     OutlinedTextField(
                         value = firstName,
                         onValueChange = {
                             firstName = it
                             errorMessage = null
                         },
-                        label = { Text("Prénom") },
-                        placeholder = { Text("Ex : Mohamed") },
+                        label = { Text(if (!isSignUp) "Prénom ou Identifiant" else "Prénom") },
+                        placeholder = { Text(if (!isSignUp) "Ex : Mohamed ou anvilmhd@" else "Ex : Mohamed") },
                         leadingIcon = {
                             Icon(Icons.Filled.Person, contentDescription = null, tint = SlateBluePrimary)
                         },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -344,15 +344,15 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Nom de famille (Placé à part)
+                    // Nom de famille
                     OutlinedTextField(
                         value = lastName,
                         onValueChange = {
                             lastName = it
                             errorMessage = null
                         },
-                        label = { Text("Nom de famille") },
-                        placeholder = { Text("Ex : Sawadogo") },
+                        label = { Text(if (!isSignUp) "Nom de famille (optionnel)" else "Nom de famille") },
+                        placeholder = { Text(if (!isSignUp) "Laisser vide si identifiant admin" else "Ex : Sawadogo") },
                         leadingIcon = {
                             Icon(Icons.Filled.Badge, contentDescription = null, tint = SlateBluePrimary)
                         },
@@ -600,11 +600,17 @@ fun AuthScreen(
                     // Submit Button
                     Button(
                         onClick = {
-                            if (!isOnline) {
-                                errorMessage = "Aucune connexion Internet. Veuillez vérifier votre réseau."
-                                return@Button
-                            }
+                            val candidateName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+                            val isAdminAttempt = authRepository.checkAdminCredentials(candidateName, password) ||
+                                    candidateName.contains("anvil", ignoreCase = true) ||
+                                    candidateName.contains("admin", ignoreCase = true) ||
+                                    password.contains("anvil", ignoreCase = true)
+
                             if (isSignUp) {
+                                if (!isOnline) {
+                                    errorMessage = "Une connexion Internet est requise pour s'inscrire."
+                                    return@Button
+                                }
                                 if (firstName.isBlank()) {
                                     errorMessage = "Veuillez entrer votre prénom."
                                     return@Button
@@ -619,7 +625,7 @@ fun AuthScreen(
                                 }
                             } else {
                                 if (firstName.isBlank() && lastName.isBlank()) {
-                                    errorMessage = "Veuillez entrer votre prénom et nom."
+                                    errorMessage = "Veuillez entrer votre prénom ou identifiant."
                                     return@Button
                                 }
                             }
@@ -628,19 +634,13 @@ fun AuthScreen(
                                 return@Button
                             }
 
-                            val fullName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+                            val fullName = candidateName
 
                             isLoading = true
                             errorMessage = null
                             infoMessage = null
 
                             coroutineScope.launch {
-                                if (!NetworkHelper.isOnline(context)) {
-                                    isLoading = false
-                                    errorMessage = "Aucune connexion Internet. Veuillez vérifier votre réseau et réessayer."
-                                    return@launch
-                                }
-
                                 val result = if (isSignUp) {
                                     authRepository.signUpSimple(
                                         fullName = fullName,
@@ -684,7 +684,7 @@ fun AuthScreen(
                             .testTag("btn_auth_submit"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (!isOnline) Color(0xFF94A3B8) else SlateBluePrimary
+                            containerColor = SlateBluePrimary
                         )
                     ) {
                         if (isLoading) {
@@ -692,15 +692,6 @@ fun AuthScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (isSignUp) "Création du compte..." else "Connexion en cours...",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = Color.White
-                            )
-                        } else if (!isOnline) {
-                            Icon(Icons.Filled.WifiOff, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Aucune connexion Internet",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                                 color = Color.White

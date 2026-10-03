@@ -248,10 +248,10 @@ fun AiAssistantScreen(
                                     color = BibliobfTeal.copy(alpha = 0.15f)
                                 ) {
                                     Text(
-                                        "IA",
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        "Tuteur",
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                         fontSize = 10.sp,
-                                        fontWeight = FontWeight.Black,
+                                        fontWeight = FontWeight.Bold,
                                         color = BibliobfTeal
                                     )
                                 }

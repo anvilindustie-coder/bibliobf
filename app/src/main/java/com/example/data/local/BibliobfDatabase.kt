@@ -27,9 +27,10 @@ import kotlinx.coroutines.launch
         ChatSessionEntity::class,
         UserSettingsEntity::class,
         SentNotificationLogEntity::class,
-        DocumentRatingEntity::class
+        DocumentRatingEntity::class,
+        SubjectEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class BibliobfDatabase : RoomDatabase() {
@@ -42,6 +43,7 @@ abstract class BibliobfDatabase : RoomDatabase() {
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun userSettingsDao(): UserSettingsDao
     abstract fun sentNotificationLogDao(): SentNotificationLogDao
+    abstract fun subjectDao(): SubjectDao
 
     companion object {
         @Volatile
@@ -68,6 +70,26 @@ abstract class BibliobfDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `subjects` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `name` TEXT NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `isTechnical` INTEGER NOT NULL,
+                        `targetGrades` TEXT NOT NULL,
+                        `iconName` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                """)
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_subjects_name` ON `subjects` (`name`)")
+            }
+        }
+
         fun getInstance(context: Context): BibliobfDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -75,7 +97,7 @@ abstract class BibliobfDatabase : RoomDatabase() {
                     BibliobfDatabase::class.java,
                     "bibliobf_database.db"
                 )
-                .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .fallbackToDestructiveMigration()
                 .allowMainThreadQueries()
                 .build()

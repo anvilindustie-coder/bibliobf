@@ -114,14 +114,14 @@ fun WelcomeScreen(
             ),
             PresentationSlide(
                 id = 1,
-                badgeText = "INTELLIGENCE ARTIFICIELLE ÉDUCATIVE",
-                badgeIcon = Icons.Filled.SmartToy,
+                badgeText = "ACCOMPAGNEMENT PÉDAGOGIQUE DU FASO",
+                badgeIcon = Icons.Filled.School,
                 primaryColor = Color(0xFF14B8A6), // Teal Emerald
                 secondaryColor = Color(0xFF0D9488),
                 imageResId = R.drawable.onboarding_ai_tutor_1786750938473,
-                floatingTag1 = "🤖 Tuteur IA Disponible 24h/24",
+                floatingTag1 = "🎓 Tuteur Disponible 24h/24",
                 floatingTag2 = "💡 Démarche Pas-à-Pas",
-                title = "Votre tuteur scolaire intelligent 24h/24",
+                title = "Votre tuteur scolaire personnalisé 24h/24",
                 subtitle = "Une incompréhension sur un exercice, une formule ou un cours ? Posez votre question et recevez une explication claire et pédagogique.",
                 bullets = listOf(
                     SlideBullet(

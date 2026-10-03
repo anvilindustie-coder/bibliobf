@@ -27,10 +27,67 @@ class BibliobfRepository(
     private val chatMessageDao: ChatMessageDao,
     private val userSettingsDao: UserSettingsDao? = null,
     private val sentNotificationLogDao: SentNotificationLogDao? = null,
-    private val supabaseService: SupabaseService? = null
+    private val supabaseService: SupabaseService? = null,
+    private val subjectDao: SubjectDao? = null
 ) {
     companion object {
         private const val TAG = "BibliobfRepository"
+    }
+
+    init {
+        CoroutineScope(Dispatchers.IO).launch {
+            seedDefaultSubjects()
+        }
+    }
+
+    // -------------------------------------------------------------
+    // SUBJECTS & CURRICULUM MANAGEMENT
+    // -------------------------------------------------------------
+    fun getAllSubjects(): Flow<List<SubjectEntity>> {
+        return subjectDao?.getAllSubjects() ?: flowOf(emptyList())
+    }
+
+    suspend fun getAllSubjectsDirect(): List<SubjectEntity> = withContext(Dispatchers.IO) {
+        subjectDao?.getAllSubjectsDirect() ?: emptyList()
+    }
+
+    suspend fun insertSubject(subject: SubjectEntity) = withContext(Dispatchers.IO) {
+        subjectDao?.insertSubject(subject)
+    }
+
+    suspend fun deleteSubject(subjectId: String) = withContext(Dispatchers.IO) {
+        subjectDao?.deleteSubjectById(subjectId)
+    }
+
+    suspend fun seedDefaultSubjects() = withContext(Dispatchers.IO) {
+        try {
+            if (subjectDao == null) return@withContext
+            val count = subjectDao.getSubjectCount()
+            if (count == 0) {
+                val defaults = mutableListOf<SubjectEntity>()
+                // General subjects
+                EducationTaxonomy.SUBJECTS.forEach { name ->
+                    val isTech = EducationTaxonomy.TECHNICAL_SUBJECTS.contains(name)
+                    val id = "sub_" + name.lowercase().replace(Regex("[^a-z0-9]"), "_").take(30)
+                    defaults.add(
+                        SubjectEntity(
+                            id = id,
+                            name = name,
+                            code = name.take(4).uppercase(),
+                            isTechnical = isTech,
+                            targetGrades = if (isTech) "Filières Techniques (F1, F2, F3, F4, G1, G2, BEP, CAP)" else "Toutes les classes",
+                            iconName = if (isTech) "Engineering" else "School",
+                            colorHex = if (isTech) "#F59E0B" else "#3B82F6",
+                            description = if (isTech) "Matière technique spécialisée pour lycées et collèges professionnels BF." else "Matière officielle du programme scolaire burkinabè.",
+                            isDefault = true
+                        )
+                    )
+                }
+                subjectDao.insertSubjectsIgnore(defaults)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Erreur initialisation matières : ${e.message}")
+        }
     }
 
     // -------------------------------------------------------------
@@ -258,13 +315,22 @@ class BibliobfRepository(
     // -------------------------------------------------------------
     // SMART NATURAL LANGUAGE SEARCH & FILTERS
     // -------------------------------------------------------------
+    // RECENT SCANNED & EXAM DOCUMENTS (DEVOIRS, COMPOSITIONS, ANNALES)
+    // -------------------------------------------------------------
+    fun getRecentScannedAndExamDocuments(limit: Int = 20): Flow<List<DocumentEntity>> {
+        return documentDao.getRecentScannedAndExamDocuments(limit)
+    }
+
+    // -------------------------------------------------------------
+    // SEARCH WITH MULTI-CRITERIA (RECENT FIRST & INSTANT AUTO-MATCHING)
+    // -------------------------------------------------------------
     fun searchDocuments(
         rawQuery: String,
         selectedGrade: String? = null,
         selectedSubject: String? = null,
         selectedDocType: String? = null,
         selectedCategory: String? = null,
-        sortBy: SortOption = SortOption.POPULAR
+        sortBy: SortOption = SortOption.RECENT
     ): Flow<List<DocumentEntity>> {
         var deducedGrade = selectedGrade
         var deducedSubject = selectedSubject
@@ -282,6 +348,7 @@ class BibliobfRepository(
                 cleanQuery.contains("sixième") || cleanQuery.contains("sixieme") || cleanQuery.contains(" 6e") -> deducedGrade = "6e"
                 cleanQuery.contains("bepc") -> deducedGrade = "3e"
                 cleanQuery.contains("bac") -> deducedGrade = "Terminale"
+                cleanQuery.contains("cep") || cleanQuery.contains("cm2") -> deducedGrade = "CM2"
             }
         }
 
@@ -302,7 +369,9 @@ class BibliobfRepository(
                 cleanQuery.contains("corrigé") || cleanQuery.contains("corrige") || cleanQuery.contains("solution") -> deducedType = "Corrigé"
                 cleanQuery.contains("sujet") || cleanQuery.contains("épreuve") || cleanQuery.contains("epreuve") -> deducedType = "Sujet"
                 cleanQuery.contains("cours") || cleanQuery.contains("leçon") || cleanQuery.contains("fiche") -> deducedType = "Cours"
-                cleanQuery.contains("exercice") || cleanQuery.contains("exos") || cleanQuery.contains("devoir") -> deducedType = "Exercices"
+                cleanQuery.contains("exercice") || cleanQuery.contains("exos") -> deducedType = "Exercices"
+                cleanQuery.contains("devoir") -> deducedType = "Devoir"
+                cleanQuery.contains("composition") || cleanQuery.contains("compo") -> deducedType = "Composition"
                 cleanQuery.contains("blanc") -> deducedType = "Examen Blanc"
             }
         }
@@ -424,6 +493,7 @@ class BibliobfRepository(
             )
         }
         syncFavoritesToCloud(userId)
+        syncAndRefreshBadges(userId)
     }
 
     private suspend fun syncFavoritesToCloud(userId: String) = withContext(Dispatchers.IO) {
@@ -454,7 +524,7 @@ class BibliobfRepository(
     ): Result<Unit> {
         return withContext(Dispatchers.IO) {
             try {
-                val pdfResult = PdfStorageManager.downloadOrGeneratePdf(context, doc, onProgress)
+                val pdfResult = PdfStorageManager.downloadPdf(context, doc, onProgress)
                 if (pdfResult.isFailure) {
                     return@withContext Result.failure(pdfResult.exceptionOrNull() ?: Exception("Échec du téléchargement"))
                 }
@@ -484,6 +554,7 @@ class BibliobfRepository(
                     )
                 )
                 documentDao.incrementDownloadCount(doc.id)
+                syncAndRefreshBadges(userId)
                 try {
                     val updated = documentDao.getDocumentByIdDirect(doc.id)
                     if (updated != null) {
@@ -815,6 +886,9 @@ class BibliobfRepository(
 
     suspend fun ensureBadgesCatalog() {
         val defaultBadges = listOf(
+            // Bienvenue & Profil
+            BadgeEntity(id = "badge_welcome", code = "WELCOME_BF", title = "Bienvenue au Faso", description = "Compte élève actif sur BiblioBF", iconName = "verified", isUnlocked = true, unlockedAt = System.currentTimeMillis(), targetThreshold = 1, currentProgress = 1),
+
             // Lectures
             BadgeEntity(id = "badge_read_1", code = "FIRST_READ", title = "Premier Pas", description = "Consulter et lire votre 1er document", iconName = "auto_stories", targetThreshold = 1),
             BadgeEntity(id = "badge_read_5", code = "READ_5", title = "Lecteur Curieux", description = "Lire 5 fiches ou devoirs différents", iconName = "menu_book", targetThreshold = 5),
@@ -834,7 +908,11 @@ class BibliobfRepository(
 
             // Régularité & Séries
             BadgeEntity(id = "badge_streak_3", code = "STREAK_3", title = "Discipline de Fer", description = "Étudier au moins 3 jours différents", iconName = "local_fire_department", targetThreshold = 3),
-            BadgeEntity(id = "badge_streak_7", code = "STREAK_7", title = "Flamme Olympique", description = "7 jours d'assiduité scolaire exemplaire", iconName = "whatshot", targetThreshold = 7)
+            BadgeEntity(id = "badge_streak_7", code = "STREAK_7", title = "Flamme Olympique", description = "7 jours d'assiduité scolaire exemplaire", iconName = "whatshot", targetThreshold = 7),
+
+            // Favoris & Téléchargements
+            BadgeEntity(id = "badge_fav_1", code = "FIRST_FAV", title = "Coup de Cœur", description = "Ajouter 1 document dans vos favoris", iconName = "favorite", targetThreshold = 1),
+            BadgeEntity(id = "badge_dl_1", code = "FIRST_DOWNLOAD", title = "Mode Hors-Ligne", description = "Télécharger 1 document pour réviser sans connexion", iconName = "download", targetThreshold = 1)
         )
         badgeDao.insertBadgesIgnore(defaultBadges)
     }
@@ -855,6 +933,17 @@ class BibliobfRepository(
             "${cal.get(Calendar.YEAR)}_${cal.get(Calendar.DAY_OF_YEAR)}"
         }.distinct().size.coerceAtLeast(if (readCount > 0) 1 else 0)
 
+        val favCount = try {
+            interactionDao.getUserFavoriteDocIdsDirect(userId).size
+        } catch (_: Exception) { 0 }
+
+        val downloadCount = try {
+            interactionDao.getUserDownloadsCountDirect(userId)
+        } catch (_: Exception) { 0 }
+
+        // Compte élève actif (toujours débloqué pour un élève inscrit)
+        badgeDao.updateBadgeProgress("WELCOME_BF", 1)
+
         // Lectures
         badgeDao.updateBadgeProgress("FIRST_READ", readCount)
         badgeDao.updateBadgeProgress("READ_5", readCount)
@@ -863,7 +952,7 @@ class BibliobfRepository(
         badgeDao.updateBadgeProgress("READ_30", readCount)
         badgeDao.updateBadgeProgress("READ_50", readCount)
 
-        // Téléversements
+        // Téléversements & partages
         badgeDao.updateBadgeProgress("FIRST_UPLOAD", publishedCount)
         badgeDao.updateBadgeProgress("UPLOAD_3", publishedCount)
         badgeDao.updateBadgeProgress("UPLOAD_5", publishedCount)
@@ -874,10 +963,12 @@ class BibliobfRepository(
         badgeDao.updateBadgeProgress("TIME_3H", timeMinutes)
         badgeDao.updateBadgeProgress("TIME_10H", timeMinutes)
 
-        // Séries & pages
+        // Séries & interactions
         badgeDao.updateBadgeProgress("STREAK_3", activeDaysCount)
         badgeDao.updateBadgeProgress("STREAK_7", activeDaysCount)
         badgeDao.updateBadgeProgress("PAGES_100", totalPages)
+        badgeDao.updateBadgeProgress("FIRST_FAV", favCount)
+        badgeDao.updateBadgeProgress("FIRST_DOWNLOAD", downloadCount)
     }
 
     private suspend fun checkBadgesForUser(userId: String) {

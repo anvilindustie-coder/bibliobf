@@ -99,12 +99,26 @@ data class PdfExercise(
 object EducationTaxonomy {
     val GRADE_LEVELS = listOf(
         "6e", "5e", "4e", "3e",
-        "2nde A", "2nde C", "2nde Technique", "2nde Pro",
-        "1ère A", "1ère D", "1ère C", "1ère Technique", "1ère Pro",
-        "Terminale A", "Terminale D", "Terminale C", "Terminale Technique", "Terminale Pro",
+        "2nde A", "2nde C", "2nde Technique", "2nde Pro", "2nde AB3",
+        "1ère A", "1ère D", "1ère C", "1ère F1", "1ère F2", "1ère F3", "1ère F4", "1ère G1", "1ère G2", "1ère Technique", "1ère Pro",
+        "Terminale A", "Terminale D", "Terminale C", "Terminale F1", "Terminale F2", "Terminale F3", "Terminale F4", "Terminale G1", "Terminale G2", "Terminale Technique", "Terminale Pro",
         "BEP 1", "BEP 2",
         "CAP 1", "CAP 2", "CAP 3",
         "Bac Pro", "BTS 1", "BTS 2", "Licence"
+    )
+
+    val TECHNICAL_SERIES = listOf(
+        "Série F1 (Génie Mécanique / Construction)",
+        "Série F2 (Électronique)",
+        "Série F3 (Électrotechnique / Énergie)",
+        "Série F4 (Génie Civil / Bâtiment)",
+        "Série G1 (Secrétariat & Bureautique)",
+        "Série G2 (Comptabilité & Gestion)",
+        "BEP Électrotechnique",
+        "BEP Mécanique Automobile",
+        "BEP Construction / Bâtiment",
+        "BEP Comptabilité & Gestion",
+        "CAP Mécanique / Électricité / Maçonnerie"
     )
 
     val SUBJECTS = listOf(
@@ -117,9 +131,34 @@ object EducationTaxonomy {
         "Philosophie",
         "Allemand",
         "Économie & Gestion",
-        "EPS",
         "Informatique",
-        "Éducation Civique"
+        "Éducation Civique",
+        "Électrotechnique & Schémas",
+        "Électronique & Systèmes",
+        "Construction & Génie Mécanique",
+        "Génie Civil & Bâtiment",
+        "Dessin Technique & DAO",
+        "Comptabilité & Finance",
+        "Secrétariat & Communication",
+        "Économie d'Entreprise & Droit",
+        "Mécanique Automobile",
+        "Topographie & Travaux Publics",
+        "Énergies Renouvelables",
+        "EPS"
+    )
+
+    val TECHNICAL_SUBJECTS = listOf(
+        "Électrotechnique & Schémas",
+        "Électronique & Systèmes",
+        "Construction & Génie Mécanique",
+        "Génie Civil & Bâtiment",
+        "Dessin Technique & DAO",
+        "Comptabilité & Finance",
+        "Secrétariat & Communication",
+        "Économie d'Entreprise & Droit",
+        "Mécanique Automobile",
+        "Topographie & Travaux Publics",
+        "Énergies Renouvelables"
     )
 
     val DOC_TYPES = listOf(

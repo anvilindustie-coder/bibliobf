@@ -192,69 +192,245 @@ object OcrScannerHelper {
         }
 
         val lowerText = rawText.lowercase()
+            .replace("é", "e")
+            .replace("è", "e")
+            .replace("ê", "e")
+            .replace("ë", "e")
+            .replace("à", "a")
+            .replace("â", "a")
+            .replace("ç", "c")
+            .replace("ô", "o")
+            .replace("ù", "u")
+            .replace("û", "u")
+
         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
 
         // 1. Year Detection (e.g. 2018 - 2028)
         val yearRegex = """\b(20[1-3][0-9])\b""".toRegex()
         val detectedYear = yearRegex.find(rawText)?.value?.toIntOrNull() ?: currentYear
 
-        // 2. Class / Grade Level Detection (STRICT - DO NOT INVENT)
+        // Token clean-up for space-separated acronyms e.g. "s v t" -> "svt", "p c" -> "pc"
+        val normalizedOcrText = lowerText
+            .replace("s v t", "svt")
+            .replace("s.v.t", "svt")
+            .replace("s-v-t", "svt")
+            .replace("p c", "pc")
+            .replace("p.c", "pc")
+            .replace("p-c", "pc")
+            .replace("s p c", "spc")
+            .replace("s.p.c", "spc")
+            .replace("h g", "hg")
+            .replace("h.g", "hg")
+            .replace("h-g", "hg")
+            .replace("e c m", "ecm")
+            .replace("e.c.m", "ecm")
+
+        // 2. Class / Grade Level Detection (Comprehensive & Precise)
         var grade = ""
         when {
-            lowerText.contains("terminale c") || lowerText.contains("tle c") -> grade = "Terminale C"
-            lowerText.contains("terminale d") || lowerText.contains("tle d") -> grade = "Terminale D"
-            lowerText.contains("terminale a") || lowerText.contains("tle a") -> grade = "Terminale A"
-            lowerText.contains("terminale") || lowerText.contains("tle") -> grade = "Terminale"
-            lowerText.contains("1ère c") || lowerText.contains("1ere c") || lowerText.contains("première c") -> grade = "1ère C"
-            lowerText.contains("1ère d") || lowerText.contains("1ere d") || lowerText.contains("première d") -> grade = "1ère D"
-            lowerText.contains("1ère a") || lowerText.contains("1ere a") || lowerText.contains("première a") -> grade = "1ère A"
-            lowerText.contains("1ère") || lowerText.contains("1ere") -> grade = "1ère"
-            lowerText.contains("2nde c") || lowerText.contains("seconde c") -> grade = "2nde C"
-            lowerText.contains("2nde a") || lowerText.contains("seconde a") -> grade = "2nde A"
-            lowerText.contains("2nde") || lowerText.contains("seconde") -> grade = "2nde"
-            lowerText.contains("3e") || lowerText.contains("3ème") || lowerText.contains("troisième") || lowerText.contains("troisieme") || lowerText.contains("bepc") -> grade = "3e"
-            lowerText.contains("4e") || lowerText.contains("4ème") || lowerText.contains("quatrième") || lowerText.contains("quatrieme") -> grade = "4e"
-            lowerText.contains("5e") || lowerText.contains("5ème") || lowerText.contains("cinquième") || lowerText.contains("cinquieme") -> grade = "5e"
-            lowerText.contains("6e") || lowerText.contains("6ème") || lowerText.contains("sixième") || lowerText.contains("sixieme") -> grade = "6e"
-            lowerText.contains("bep") -> grade = "BEP"
-            lowerText.contains("cap") -> grade = "CAP"
-            lowerText.contains("bts") -> grade = "BTS 1"
+            // Technical Terminales
+            normalizedOcrText.contains("terminale f1") || normalizedOcrText.contains("tle f1") || normalizedOcrText.contains("bac f1") -> grade = "Terminale F1"
+            normalizedOcrText.contains("terminale f2") || normalizedOcrText.contains("tle f2") || normalizedOcrText.contains("bac f2") -> grade = "Terminale F2"
+            normalizedOcrText.contains("terminale f3") || normalizedOcrText.contains("tle f3") || normalizedOcrText.contains("bac f3") -> grade = "Terminale F3"
+            normalizedOcrText.contains("terminale f4") || normalizedOcrText.contains("tle f4") || normalizedOcrText.contains("bac f4") -> grade = "Terminale F4"
+            normalizedOcrText.contains("terminale g1") || normalizedOcrText.contains("tle g1") || normalizedOcrText.contains("bac g1") -> grade = "Terminale G1"
+            normalizedOcrText.contains("terminale g2") || normalizedOcrText.contains("tle g2") || normalizedOcrText.contains("bac g2") -> grade = "Terminale G2"
+            normalizedOcrText.contains("terminale c") || normalizedOcrText.contains("tle c") || normalizedOcrText.contains("bac c") -> grade = "Terminale C"
+            normalizedOcrText.contains("terminale d") || normalizedOcrText.contains("tle d") || normalizedOcrText.contains("bac d") -> grade = "Terminale D"
+            normalizedOcrText.contains("terminale a") || normalizedOcrText.contains("tle a") || normalizedOcrText.contains("bac a") -> grade = "Terminale A"
+            normalizedOcrText.contains("terminale tech") || normalizedOcrText.contains("tle tech") || normalizedOcrText.contains("bac tech") -> grade = "Terminale Technique"
+            normalizedOcrText.contains("terminale") || normalizedOcrText.contains("tle") || normalizedOcrText.contains("t le") -> grade = "Terminale"
+
+            // Technical 1ères
+            normalizedOcrText.contains("1ere f1") || normalizedOcrText.contains("1ère f1") || normalizedOcrText.contains("1e f1") || normalizedOcrText.contains("premiere f1") -> grade = "1ère F1"
+            normalizedOcrText.contains("1ere f2") || normalizedOcrText.contains("1ère f2") || normalizedOcrText.contains("1e f2") || normalizedOcrText.contains("premiere f2") -> grade = "1ère F2"
+            normalizedOcrText.contains("1ere f3") || normalizedOcrText.contains("1ère f3") || normalizedOcrText.contains("1e f3") || normalizedOcrText.contains("premiere f3") -> grade = "1ère F3"
+            normalizedOcrText.contains("1ere f4") || normalizedOcrText.contains("1ère f4") || normalizedOcrText.contains("1e f4") || normalizedOcrText.contains("premiere f4") -> grade = "1ère F4"
+            normalizedOcrText.contains("1ere g1") || normalizedOcrText.contains("1ère g1") || normalizedOcrText.contains("1e g1") || normalizedOcrText.contains("premiere g1") -> grade = "1ère G1"
+            normalizedOcrText.contains("1ere g2") || normalizedOcrText.contains("1ère g2") || normalizedOcrText.contains("1e g2") || normalizedOcrText.contains("premiere g2") -> grade = "1ère G2"
+            normalizedOcrText.contains("1ere c") || normalizedOcrText.contains("1ère c") || normalizedOcrText.contains("1e c") || normalizedOcrText.contains("premiere c") -> grade = "1ère C"
+            normalizedOcrText.contains("1ere d") || normalizedOcrText.contains("1ère d") || normalizedOcrText.contains("1e d") || normalizedOcrText.contains("premiere d") -> grade = "1ère D"
+            normalizedOcrText.contains("1ere a") || normalizedOcrText.contains("1ère a") || normalizedOcrText.contains("1e a") || normalizedOcrText.contains("premiere a") -> grade = "1ère A"
+            normalizedOcrText.contains("1ere tech") || normalizedOcrText.contains("1ère tech") || normalizedOcrText.contains("1e tech") -> grade = "1ère Technique"
+            normalizedOcrText.contains("1ere") || normalizedOcrText.contains("1ère") || normalizedOcrText.contains("1er") || normalizedOcrText.contains("1e ") || normalizedOcrText.contains("1eme") || normalizedOcrText.contains("premiere") -> grade = "1ère"
+
+            // 2nde
+            normalizedOcrText.contains("2nde c") || normalizedOcrText.contains("seconde c") || normalizedOcrText.contains("2nd c") || normalizedOcrText.contains("2de c") -> grade = "2nde C"
+            normalizedOcrText.contains("2nde a") || normalizedOcrText.contains("seconde a") || normalizedOcrText.contains("2nd a") || normalizedOcrText.contains("2de a") -> grade = "2nde A"
+            normalizedOcrText.contains("2nde ab3") || normalizedOcrText.contains("2nde tech") || normalizedOcrText.contains("2nde t") || normalizedOcrText.contains("seconde tech") -> grade = "2nde Technique"
+            normalizedOcrText.contains("2nde") || normalizedOcrText.contains("seconde") || normalizedOcrText.contains("2nd") || normalizedOcrText.contains("2de") -> grade = "2nde"
+
+            // 3e & BEPC
+            normalizedOcrText.contains("3e") || normalizedOcrText.contains("3eme") || normalizedOcrText.contains("3em") || normalizedOcrText.contains("troisieme") || normalizedOcrText.contains("bepc") -> grade = "3e"
+
+            // 4e, 5e, 6e
+            normalizedOcrText.contains("4e") || normalizedOcrText.contains("4eme") || normalizedOcrText.contains("4em") || normalizedOcrText.contains("quatrieme") -> grade = "4e"
+            normalizedOcrText.contains("5e") || normalizedOcrText.contains("5eme") || normalizedOcrText.contains("5em") || normalizedOcrText.contains("cinquieme") -> grade = "5e"
+            normalizedOcrText.contains("6e") || normalizedOcrText.contains("6eme") || normalizedOcrText.contains("6em") || normalizedOcrText.contains("sixieme") -> grade = "6e"
+
+            // BEP & CAP
+            normalizedOcrText.contains("bep 1") || normalizedOcrText.contains("bep1") -> grade = "BEP 1"
+            normalizedOcrText.contains("bep 2") || normalizedOcrText.contains("bep2") -> grade = "BEP 2"
+            normalizedOcrText.contains("bep") -> grade = "BEP"
+            normalizedOcrText.contains("cap 1") || normalizedOcrText.contains("cap1") -> grade = "CAP 1"
+            normalizedOcrText.contains("cap 2") || normalizedOcrText.contains("cap2") -> grade = "CAP 2"
+            normalizedOcrText.contains("cap") -> grade = "CAP"
+            normalizedOcrText.contains("bts") -> grade = "BTS 1"
         }
 
-        // 3. Subject Detection (STRICT - DO NOT INVENT)
+        // 3. Subject Detection (Tolerates SVT, S V T, math, mat, mathematique, sciences pc, pc, spc, etc.)
         var subject = ""
         when {
-            lowerText.contains("mathématique") || lowerText.contains("mathematique") || lowerText.contains("maths") || lowerText.contains("algèbre") || lowerText.contains("géométrie") -> {
-                subject = "Mathématiques"
-            }
-            lowerText.contains("physique-chimie") || lowerText.contains("physique chimie") || lowerText.contains("sciences physiques") || lowerText.contains("pct") -> {
-                subject = "Physique-Chimie (PC)"
-            }
-            lowerText.contains("svt") || lowerText.contains("sciences de la vie") || lowerText.contains("vie et de la terre") || lowerText.contains("biologie") || lowerText.contains("géologie") -> {
+            // SVT
+            normalizedOcrText.contains("svt") || normalizedOcrText.contains("sciences de la vie") || 
+            normalizedOcrText.contains("vie et de la terre") || normalizedOcrText.contains("biologie") || 
+            normalizedOcrText.contains("geologie") || normalizedOcrText.contains("genetique") || 
+            normalizedOcrText.contains("immunologie") || normalizedOcrText.contains("reproduction") -> {
                 subject = "SVT (Sciences de la Vie et de la Terre)"
             }
-            lowerText.contains("français") || lowerText.contains("francais") || lowerText.contains("dictée") || lowerText.contains("dissertation") || lowerText.contains("texte suivi de questions") -> {
+
+            // Électrotechnique & Schémas
+            normalizedOcrText.contains("electrotechnique") || normalizedOcrText.contains("schema electrique") || 
+            normalizedOcrText.contains("moteur asynchrone") || normalizedOcrText.contains("transformateur") || 
+            normalizedOcrText.contains("courant alternatif") || normalizedOcrText.contains("automatisme") || 
+            normalizedOcrText.contains("grafcet") -> {
+                subject = "Électrotechnique & Schémas"
+            }
+
+            // Électronique & Systèmes
+            normalizedOcrText.contains("electronique") || normalizedOcrText.contains("transistor") || 
+            normalizedOcrText.contains("amplificateur") || normalizedOcrText.contains("diode") || 
+            normalizedOcrText.contains("microcontroleur") -> {
+                subject = "Électronique & Systèmes"
+            }
+
+            // Construction & Génie Mécanique
+            normalizedOcrText.contains("construction mecanique") || normalizedOcrText.contains("genie mecanique") || 
+            normalizedOcrText.contains("mecanique appliquee") || normalizedOcrText.contains("resistance des materiaux") || 
+            normalizedOcrText.contains("rdm") -> {
+                subject = "Construction & Génie Mécanique"
+            }
+
+            // Génie Civil & Bâtiment
+            normalizedOcrText.contains("genie civil") || normalizedOcrText.contains("batiment") || 
+            normalizedOcrText.contains("beton arme") || normalizedOcrText.contains("coffrage") || 
+            normalizedOcrText.contains("ferraillage") || normalizedOcrText.contains("maconnerie") -> {
+                subject = "Génie Civil & Bâtiment"
+            }
+
+            // Dessin Technique & DAO
+            normalizedOcrText.contains("dessin technique") || normalizedOcrText.contains("dessin industriel") || 
+            normalizedOcrText.contains("projection orthogonale") || normalizedOcrText.contains("coupe et section") || 
+            normalizedOcrText.contains("dao") -> {
+                subject = "Dessin Technique & DAO"
+            }
+
+            // Comptabilité & Finance
+            normalizedOcrText.contains("comptabilite") || normalizedOcrText.contains("compta") || 
+            normalizedOcrText.contains("bilan") || normalizedOcrText.contains("journal comptable") || 
+            normalizedOcrText.contains("grand livre") -> {
+                subject = "Comptabilité & Finance"
+            }
+
+            // Secrétariat & Communication
+            normalizedOcrText.contains("secretariat") || normalizedOcrText.contains("communication d'entreprise") || 
+            normalizedOcrText.contains("correspondance administrative") -> {
+                subject = "Secrétariat & Communication"
+            }
+
+            // Économie d'Entreprise & Droit
+            normalizedOcrText.contains("economie d'entreprise") || normalizedOcrText.contains("droit commercial") || 
+            normalizedOcrText.contains("droit du travail") -> {
+                subject = "Économie d'Entreprise & Droit"
+            }
+
+            // Mécanique Automobile
+            normalizedOcrText.contains("mecanique auto") || normalizedOcrText.contains("moteur diesel") || 
+            normalizedOcrText.contains("moteur essence") || normalizedOcrText.contains("embrayage") -> {
+                subject = "Mécanique Automobile"
+            }
+
+            // Topographie & Travaux Publics
+            normalizedOcrText.contains("topographie") || normalizedOcrText.contains("nivellement") || 
+            normalizedOcrText.contains("travaux publics") -> {
+                subject = "Topographie & Travaux Publics"
+            }
+
+            // Énergies Renouvelables
+            normalizedOcrText.contains("energie solaire") || normalizedOcrText.contains("photovoltaique") || 
+            normalizedOcrText.contains("panneau solaire") || normalizedOcrText.contains("energie renouvelable") -> {
+                subject = "Énergies Renouvelables"
+            }
+
+            // Physique-Chimie (PC / Sciences PC / PCT)
+            normalizedOcrText.contains("physique-chimie") || normalizedOcrText.contains("physique chimie") || 
+            normalizedOcrText.contains("sciences pc") || normalizedOcrText.contains("science pc") || 
+            normalizedOcrText.contains("spc") || normalizedOcrText.contains("pct") || 
+            normalizedOcrText.contains("sciences physiques") || normalizedOcrText.contains("loi ohm") || 
+            normalizedOcrText.contains("solution aqueuse") || normalizedOcrText.contains("oxydoreduction") || 
+            normalizedOcrText.contains("optique") || (normalizedOcrText.contains("pc") && !normalizedOcrText.contains("bepc")) -> {
+                subject = "Physique-Chimie (PC)"
+            }
+
+            // Mathématiques (math, mat, maths, mathematique, mathematiques...)
+            normalizedOcrText.contains("mathematique") || normalizedOcrText.contains("maths") || 
+            normalizedOcrText.contains("math") || normalizedOcrText.contains("mat") || 
+            normalizedOcrText.contains("mth") || normalizedOcrText.contains("algebre") || 
+            normalizedOcrText.contains("geometrie") || normalizedOcrText.contains("thales") || 
+            normalizedOcrText.contains("pythagore") || normalizedOcrText.contains("trigonometrie") || 
+            normalizedOcrText.contains("probabilite") || normalizedOcrText.contains("integrale") || 
+            normalizedOcrText.contains("derivee") -> {
+                subject = "Mathématiques"
+            }
+
+            // Français (fr, frs, francais...)
+            normalizedOcrText.contains("francais") || normalizedOcrText.contains("frs") || 
+            normalizedOcrText.contains("dictee") || normalizedOcrText.contains("grammaire") || 
+            normalizedOcrText.contains("redaction") || normalizedOcrText.contains("dissertation") || 
+            normalizedOcrText.contains("litterature") || normalizedOcrText.contains("commentaire compose") || 
+            normalizedOcrText.contains("texte suivi de questions") -> {
                 subject = "Français"
             }
-            lowerText.contains("histoire") || lowerText.contains("géographie") || lowerText.contains("geographie") || lowerText.contains("histoire-géo") -> {
+
+            // Histoire-Géographie (hg, histoire, geographie...)
+            normalizedOcrText.contains("histoire") || normalizedOcrText.contains("geographie") || 
+            normalizedOcrText.contains("hg") || normalizedOcrText.contains("histoire-geo") || 
+            normalizedOcrText.contains("histoire geo") -> {
                 subject = "Histoire-Géographie"
             }
-            lowerText.contains("anglais") || lowerText.contains("english") -> {
+
+            // Anglais
+            normalizedOcrText.contains("anglais") || normalizedOcrText.contains("english") || 
+            normalizedOcrText.contains("reading comprehension") || normalizedOcrText.contains("grammar test") -> {
                 subject = "Anglais"
             }
-            lowerText.contains("philosophie") || lowerText.contains("philo") -> {
+
+            // Philosophie
+            normalizedOcrText.contains("philosophie") || normalizedOcrText.contains("philo") || 
+            normalizedOcrText.contains("conscience") || normalizedOcrText.contains("descartes") -> {
                 subject = "Philosophie"
             }
-            lowerText.contains("allemand") -> {
+
+            // Allemand
+            normalizedOcrText.contains("allemand") || normalizedOcrText.contains("deutsch") -> {
                 subject = "Allemand"
             }
-            lowerText.contains("économie") || lowerText.contains("gestion") || lowerText.contains("comptabilité") -> {
+
+            // Économie & Gestion
+            normalizedOcrText.contains("economie") || normalizedOcrText.contains("gestion") || 
+            normalizedOcrText.contains("ses") -> {
                 subject = "Économie & Gestion"
             }
-            lowerText.contains("informatique") || lowerText.contains("algorithme") || lowerText.contains("programmation") -> {
+
+            // Informatique
+            normalizedOcrText.contains("informatique") || normalizedOcrText.contains("algorithme") || 
+            normalizedOcrText.contains("programmation") || normalizedOcrText.contains("tic") -> {
                 subject = "Informatique"
             }
-            lowerText.contains("éducation civique") || lowerText.contains("ecm") -> {
+
+            // Éducation Civique
+            normalizedOcrText.contains("education civique") || normalizedOcrText.contains("ecm") || 
+            normalizedOcrText.contains("civisme") -> {
                 subject = "Éducation Civique"
             }
         }

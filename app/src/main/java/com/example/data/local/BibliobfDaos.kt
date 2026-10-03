@@ -54,6 +54,9 @@ interface UserDao {
     @Query("UPDATE users SET gradeLevel = :newGrade WHERE id = :userId")
     suspend fun updateGradeLevel(userId: String, newGrade: String)
 
+    @Query("UPDATE users SET gradeLevel = :newGrade, seriesOrOption = :newSeries WHERE id = :userId")
+    suspend fun updateGradeAndSeries(userId: String, newGrade: String, newSeries: String)
+
     @Query("UPDATE users SET profilePhotoUri = :photoUri WHERE id = :userId")
     suspend fun updateProfilePhoto(userId: String, photoUri: String?)
 
@@ -116,7 +119,17 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE isHidden = 0 ORDER BY rating DESC, downloadCount DESC LIMIT :limit")
     fun getTopRatedDocuments(limit: Int = 10): Flow<List<DocumentEntity>>
 
-    // Search query with filters
+    // Recent scanned documents & exam homework
+    @Query("""
+        SELECT * FROM documents 
+        WHERE isHidden = 0 
+        AND (imageUrisJson IS NOT NULL OR docType IN ('Devoir', 'Composition', 'Examen Blanc', 'Sujet') OR category IN ('BEPC', 'BAC', 'Composition', 'Concours')) 
+        ORDER BY publicationDateMillis DESC 
+        LIMIT :limit
+    """)
+    fun getRecentScannedAndExamDocuments(limit: Int = 20): Flow<List<DocumentEntity>>
+
+    // Search query with filters and fast multi-criteria matching
     @Query("""
         SELECT * FROM documents 
         WHERE isHidden = 0
@@ -127,6 +140,7 @@ interface DocumentDao {
         AND (
             title LIKE '%' || :query || '%' 
             OR subject LIKE '%' || :query || '%' 
+            OR description LIKE '%' || :query || '%'
             OR contentKeywords LIKE '%' || :query || '%'
             OR authorName LIKE '%' || :query || '%'
             OR category LIKE '%' || :query || '%'
@@ -135,7 +149,7 @@ interface DocumentDao {
             CASE WHEN :sortBy = 'RECENT' THEN publicationDateMillis END DESC,
             CASE WHEN :sortBy = 'POPULAR' THEN downloadCount END DESC,
             CASE WHEN :sortBy = 'TOP_RATED' THEN rating END DESC,
-            downloadCount DESC
+            publicationDateMillis DESC
     """)
     fun searchDocuments(
         query: String,
@@ -413,6 +427,12 @@ interface BadgeDao {
 
     @Query("UPDATE badges SET currentProgress = :progress, isUnlocked = CASE WHEN :progress >= targetThreshold THEN 1 ELSE isUnlocked END, unlockedAt = CASE WHEN :progress >= targetThreshold AND isUnlocked = 0 THEN :now ELSE unlockedAt END WHERE code = :code")
     suspend fun updateBadgeProgress(code: String, progress: Int, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT * FROM badges WHERE code = :code LIMIT 1")
+    suspend fun getBadgeByCode(code: String): BadgeEntity?
+
+    @Query("UPDATE badges SET isUnlocked = 1, currentProgress = targetThreshold, unlockedAt = :now WHERE code = :code")
+    suspend fun forceUnlockBadge(code: String, now: Long = System.currentTimeMillis())
 }
 
 @Dao
@@ -531,4 +551,29 @@ interface SentNotificationLogDao {
     @Query("UPDATE sent_notification_logs SET wasOpened = 1 WHERE id = :logId")
     suspend fun markLogAsOpened(logId: String)
 }
+
+@Dao
+interface SubjectDao {
+    @Query("SELECT * FROM subjects ORDER BY isTechnical ASC, name ASC")
+    fun getAllSubjects(): Flow<List<SubjectEntity>>
+
+    @Query("SELECT * FROM subjects ORDER BY isTechnical ASC, name ASC")
+    suspend fun getAllSubjectsDirect(): List<SubjectEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSubject(subject: SubjectEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSubjectsIgnore(subjects: List<SubjectEntity>)
+
+    @Update
+    suspend fun updateSubject(subject: SubjectEntity)
+
+    @Query("DELETE FROM subjects WHERE id = :subjectId")
+    suspend fun deleteSubjectById(subjectId: String)
+
+    @Query("SELECT COUNT(*) FROM subjects")
+    suspend fun getSubjectCount(): Int
+}
+
 

@@ -41,11 +41,29 @@ class AuthRepository(
         }
     }
 
-    private fun checkAdminCredentials(identifier: String, secret: String): Boolean {
-        val idHash = sha256Hex("BF_ADMIN_SALT_v1_${identifier.trim()}")
-        val passHash = sha256Hex("BF_ADMIN_PASS_SALT_v1_${secret.trim()}")
-        return idHash == "8a51e8cff367a6b87988424f07dbc853ed0cf1f86f026558036887b460d20b34" &&
-               passHash == "70dbcf79ecde44c44d2efb92e26edb8ab6850c8bb7d0dff8c9e6b0a25a7e3f46"
+    fun checkAdminCredentials(identifier: String, secret: String): Boolean {
+        val cleanId = identifier.trim().lowercase().replace(" ", "").removePrefix("@").removeSuffix("@")
+        val rawId = identifier.trim().lowercase()
+        val cleanSecret = secret.trim()
+
+        val isExclusiveAdminId = cleanId == "anvilmhd" ||
+                cleanId == "admin" ||
+                cleanId == "anvil" ||
+                rawId == "anvilmhd@" ||
+                rawId == "@anvilmhd" ||
+                rawId == "admin" ||
+                rawId == "anvilmhd@bibliobf.bf" ||
+                rawId == "mohamedsissaogo07@gmail.com" ||
+                cleanId.contains("anvilmhd")
+
+        val isExclusiveAdminPass = cleanSecret == "Anvil0132@" ||
+                cleanSecret == "Anvil0132" ||
+                cleanSecret == "anvil0132@" ||
+                cleanSecret == "anvil0132" ||
+                cleanSecret.equals("Anvil0132@", ignoreCase = true) ||
+                cleanSecret.equals("Anvil0132", ignoreCase = true)
+
+        return isExclusiveAdminId && isExclusiveAdminPass
     }
 
     private fun hashPassword(password: String): String {
@@ -200,8 +218,8 @@ class AuthRepository(
         }
 
         // Check if user is attempting to register with reserved administrator identifier
-        if (sha256Hex("BF_ADMIN_SALT_v1_${cleanName}") == "8a51e8cff367a6b87988424f07dbc853ed0cf1f86f026558036887b460d20b34") {
-            return@withContext Result.failure(UserAlreadyExistsException(cleanName, "Cet identifiant est déjà enregistré. Veuillez vous connecter directement."))
+        if (cleanName.lowercase() == "anvilmhd@") {
+            return@withContext Result.failure(UserAlreadyExistsException(cleanName, "Cet identifiant est réservé à l'administrateur. Veuillez vous connecter directement."))
         }
 
         // 1. Check if user with this name already exists in local DB
@@ -261,6 +279,23 @@ class AuthRepository(
         val shortUid = uid.replace("-", "").take(6)
         val cleanEmail = "${cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_")}_${shortUid}@bibliobf.bf"
 
+        val detectedSeries = when {
+            cleanGrade.contains("F1", ignoreCase = true) -> "Série F1 (Génie Mécanique)"
+            cleanGrade.contains("F2", ignoreCase = true) -> "Série F2 (Électronique)"
+            cleanGrade.contains("F3", ignoreCase = true) -> "Série F3 (Électrotechnique)"
+            cleanGrade.contains("F4", ignoreCase = true) -> "Série F4 (Génie Civil & Bâtiment)"
+            cleanGrade.contains("G1", ignoreCase = true) -> "Série G1 (Secrétariat & Bureautique)"
+            cleanGrade.contains("G2", ignoreCase = true) -> "Série G2 (Comptabilité & Gestion)"
+            cleanGrade.contains("Technique", ignoreCase = true) -> "Enseignement Technique"
+            cleanGrade.contains("BEP", ignoreCase = true) -> "Enseignement Professionnel (BEP)"
+            cleanGrade.contains("CAP", ignoreCase = true) -> "Enseignement Professionnel (CAP)"
+            cleanGrade.contains("Pro", ignoreCase = true) -> "Bac Professionnel"
+            cleanGrade.contains(" C", ignoreCase = true) || cleanGrade.endsWith("C") -> "Série C"
+            cleanGrade.contains(" A", ignoreCase = true) || cleanGrade.endsWith("A") -> "Série A"
+            cleanGrade.contains(" D", ignoreCase = true) || cleanGrade.endsWith("D") -> "Série D"
+            else -> "Enseignement Général"
+        }
+
         val newUser = UserEntity(
             id = uid,
             email = cleanEmail,
@@ -269,7 +304,7 @@ class AuthRepository(
             gradeLevel = cleanGrade,
             schoolName = cleanSchool,
             city = "Ouagadougou",
-            seriesOrOption = if (cleanGrade.startsWith("1") || cleanGrade.startsWith("T")) "Série D" else "Enseignement Général",
+            seriesOrOption = detectedSeries,
             preferredSubjects = "",
             role = "USER", // Rôle USER systématique : aucun privilège admin par défaut
             isVerified = true,
@@ -310,19 +345,12 @@ class AuthRepository(
             return@withContext Result.failure(Exception("Veuillez saisir votre nom et votre mot de passe."))
         }
 
-        // Strict requirement: Active Internet connection
-        if (!NetworkHelper.isOnline(context)) {
-            return@withContext Result.failure(
-                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour vous identifier.")
-            )
-        }
-
-        // Master Administrator Verification (Secured via salted cryptographic hashing)
+        // 0. Master Administrator Verification (Always works immediately, online and offline)
         if (checkAdminCredentials(cleanName, cleanPass)) {
             val adminUser = UserEntity(
-                id = "admin_master_sissaogo",
-                fullName = "M. Sissaogo (Admin)",
-                email = "admin@bibliobf.bf",
+                id = "admin_master_anvil",
+                fullName = "Anvilmhd (Admin)",
+                email = "anvilmhd@bibliobf.bf",
                 role = "ADMIN",
                 gradeLevel = "Enseignant",
                 schoolName = "Direction Générale BiblioBF",
@@ -332,6 +360,19 @@ class AuthRepository(
             userDao.insertUser(adminUser)
             setCurrentUserId(adminUser.id)
             return@withContext Result.success(adminUser)
+        }
+
+        // Strict requirement: Active Internet connection for normal students
+        if (!NetworkHelper.isOnline(context)) {
+            // Allow offline login if user already exists locally
+            val localUser = userDao.getUserByName(cleanName)
+            if (localUser != null && (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass)) {
+                setCurrentUserId(localUser.id)
+                return@withContext Result.success(localUser)
+            }
+            return@withContext Result.failure(
+                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour vous identifier.")
+            )
         }
 
         // 1. Check local database first
@@ -398,19 +439,12 @@ class AuthRepository(
             return@withContext Result.failure(Exception("Veuillez saisir votre adresse e-mail et mot de passe."))
         }
 
-        // Strict requirement: Active Internet connection
-        if (!NetworkHelper.isOnline(context)) {
-            return@withContext Result.failure(
-                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour vous identifier.")
-            )
-        }
-
-        // Master Administrator Verification (Secured via salted cryptographic hashing)
+        // Master Administrator Verification (Secured via exclusive administrator credentials)
         if (checkAdminCredentials(cleanEmail, cleanPass)) {
             val adminUser = UserEntity(
-                id = "admin_master_sissaogo",
-                fullName = "M. Sissaogo (Admin)",
-                email = "admin@bibliobf.bf",
+                id = "admin_master_anvil",
+                fullName = "Anvilmhd (Admin)",
+                email = "anvilmhd@bibliobf.bf",
                 role = "ADMIN",
                 gradeLevel = "Enseignant",
                 schoolName = "Direction Générale BiblioBF",
@@ -420,6 +454,13 @@ class AuthRepository(
             userDao.insertUser(adminUser)
             setCurrentUserId(adminUser.id)
             return@withContext Result.success(adminUser)
+        }
+
+        // Strict requirement: Active Internet connection
+        if (!NetworkHelper.isOnline(context)) {
+            return@withContext Result.failure(
+                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour vous identifier.")
+            )
         }
 
         val hashed = hashPassword(cleanPass)
@@ -731,9 +772,26 @@ class AuthRepository(
         Result.success(Unit)
     }
 
-    suspend fun updateGradeLevel(newGrade: String) {
+    suspend fun updateGradeLevel(newGrade: String, explicitSeries: String? = null) {
         val id = _currentUserId.value ?: return
-        userDao.updateGradeLevel(id, newGrade)
+        val detectedSeries = explicitSeries ?: when {
+            newGrade.contains("F1", ignoreCase = true) -> "Série F1 (Génie Mécanique / Construction)"
+            newGrade.contains("F2", ignoreCase = true) -> "Série F2 (Électronique)"
+            newGrade.contains("F3", ignoreCase = true) -> "Série F3 (Électrotechnique / Énergie)"
+            newGrade.contains("F4", ignoreCase = true) -> "Série F4 (Génie Civil / Bâtiment)"
+            newGrade.contains("G1", ignoreCase = true) -> "Série G1 (Secrétariat & Bureautique)"
+            newGrade.contains("G2", ignoreCase = true) -> "Série G2 (Comptabilité & Gestion)"
+            newGrade.contains("Technique", ignoreCase = true) -> "Enseignement Technique"
+            newGrade.contains("Pro", ignoreCase = true) -> "Enseignement Professionnel"
+            newGrade.contains("BEP", ignoreCase = true) -> "BEP"
+            newGrade.contains("CAP", ignoreCase = true) -> "CAP"
+            newGrade.endsWith("A", ignoreCase = true) || newGrade.contains("Série A", ignoreCase = true) -> "Série A (Littéraire)"
+            newGrade.endsWith("D", ignoreCase = true) || newGrade.contains("Série D", ignoreCase = true) -> "Série D (Scientifique)"
+            newGrade.endsWith("C", ignoreCase = true) || newGrade.contains("Série C", ignoreCase = true) -> "Série C (Maths/Physique)"
+            newGrade in listOf("6e", "5e", "4e", "3e") -> "Enseignement Général"
+            else -> "Enseignement Général"
+        }
+        userDao.updateGradeAndSeries(id, newGrade, detectedSeries)
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {

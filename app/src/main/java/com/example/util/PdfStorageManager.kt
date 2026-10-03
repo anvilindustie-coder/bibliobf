@@ -303,15 +303,6 @@ object PdfStorageManager {
                 }
             }
 
-            // 4. GUARANTEED FALLBACK: Generate pedagogical vector PDF if remote file is not yet available
-            if (!downloadSucceeded || !targetFile.exists() || !isPdfValid(targetFile)) {
-                Log.d(TAG, "Generating pedagogical PDF fallback for doc ${doc.id}")
-                val generated = PdfGeneratorHelper.generateDocumentPdf(context, doc, targetFile)
-                if (generated && targetFile.exists() && isPdfValid(targetFile)) {
-                    downloadSucceeded = true
-                }
-            }
-
             if (downloadSucceeded && targetFile.exists() && isPdfValid(targetFile)) {
                 savePdfToPublicDownloads(context, doc, targetFile)
                 try {
@@ -321,23 +312,18 @@ object PdfStorageManager {
                 return@withContext Result.success(targetFile)
             }
 
-            Result.failure(Exception("Impossible de charger ou générer le document PDF."))
+            Result.failure(Exception("Le fichier PDF de ce document n'est pas disponible."))
         } catch (e: Exception) {
             Log.e(TAG, "Error in downloadOrLoadPdf", e)
-            // Fallback generation even on error
-            val cleanId = sanitizeDocId(doc.id)
-            val downloadDir = File(context.filesDir, "downloads")
-            if (!downloadDir.exists()) downloadDir.mkdirs()
-            val fallbackTarget = File(downloadDir, "${cleanId}.pdf")
-            if (PdfGeneratorHelper.generateDocumentPdf(context, doc, fallbackTarget) && isPdfValid(fallbackTarget)) {
-                try {
-                    PdfThumbnailHelper.saveThumbnailFromPdfFile(context, doc.id, fallbackTarget)
-                } catch (_: Exception) {}
-                return@withContext Result.success(fallbackTarget)
-            }
-            Result.failure(e)
+            Result.failure(Exception("Le document PDF n'est pas disponible."))
         }
     }
+
+    suspend fun downloadPdf(
+        context: Context,
+        doc: DocumentEntity,
+        onProgress: (Float) -> Unit = {}
+    ): Result<File> = downloadOrLoadPdf(context, doc, onProgress)
 
     // Alias for compatibility
     suspend fun downloadOrGeneratePdf(

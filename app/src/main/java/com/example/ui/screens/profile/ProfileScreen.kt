@@ -69,7 +69,7 @@ fun ProfileScreen(
         .catch { emit(null) }
         .collectAsStateWithLifecycle(initialValue = null)
 
-    val currentUserId = currentUser?.id ?: "user_student_1"
+    val currentUserId = currentUser?.id ?: "student_mohamed_1"
 
     // Auto-sync real badges and stats whenever ProfileScreen is displayed
     LaunchedEffect(currentUserId) {
@@ -198,13 +198,24 @@ fun ProfileScreen(
                 }
 
                 // -------------------------------------------------------------
-                // 6. OBJECTIF EXAMEN BURKINA FASO (BEPC / BAC)
+                // 6. OBJECTIF EXAMEN BURKINA FASO (RÉSERVÉ AUX TERMINALES : BAC 2027)
                 // -------------------------------------------------------------
-                item {
-                    NationalExamObjectiveCard(
-                        gradeLevel = currentUser?.gradeLevel ?: "3e",
-                        isDark = isDark
-                    )
+                val currentGrade = currentUser?.gradeLevel?.trim() ?: ""
+                val isTerminaleStudent = currentGrade.isNotBlank() && (
+                        currentGrade.contains("terminale", ignoreCase = true) ||
+                        currentGrade.startsWith("tle", ignoreCase = true) ||
+                        currentGrade.startsWith("t le", ignoreCase = true) ||
+                        currentGrade.equals("bac", ignoreCase = true) ||
+                        currentGrade.startsWith("bac ", ignoreCase = true)
+                )
+
+                if (isTerminaleStudent) {
+                    item {
+                        NationalExamObjectiveCard(
+                            gradeLevel = currentGrade,
+                            isDark = isDark
+                        )
+                    }
                 }
 
                 // -------------------------------------------------------------
@@ -359,11 +370,22 @@ private fun ProfileHeroCard(
 
             Spacer(modifier = Modifier.height(3.dp))
 
-            // School & City
+            // School & City (Unified text with natural wrapping to avoid vertical squishing on narrow screens)
+            val school = currentUser?.schoolName?.takeIf { it.isNotBlank() }
+            val city = currentUser?.city?.takeIf { it.isNotBlank() }
+            val schoolAndCity = when {
+                school != null && city != null -> "$school • $city"
+                school != null -> school
+                city != null -> city
+                else -> "Établissement scolaire • Burkina Faso"
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.AccountBalance,
@@ -373,23 +395,20 @@ private fun ProfileHeroCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = currentUser?.schoolName?.takeIf { it.isNotBlank() } ?: "Établissement scolaire",
-                    fontSize = 12.5.sp,
+                    text = schoolAndCity,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = " • ${currentUser?.city?.takeIf { it.isNotBlank() } ?: "Burkina Faso"}",
-                    fontSize = 12.sp,
-                    color = if (isDark) DarkTextTertiary else LightTextTertiary
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 16.sp
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Grade & Role Badges
+            // Grade & Role Badges (with Flow/flexible wrap support for small screens)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
@@ -404,21 +423,23 @@ private fun ProfileHeroCard(
                     border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Filled.School,
                             contentDescription = null,
                             tint = if (isDark) SkyBlueLight else SkyBlueOnContainer,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "Classe : ${currentUser?.gradeLevel ?: "3e"}",
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isDark) SkyBlueLight else SkyBlueOnContainer
+                            color = if (isDark) SkyBlueLight else SkyBlueOnContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -432,10 +453,10 @@ private fun ProfileHeroCard(
                     ) {
                         Text(
                             text = "👑 Administrateur",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                         )
                     }
                 } else {
@@ -446,10 +467,10 @@ private fun ProfileHeroCard(
                     ) {
                         Text(
                             text = "🇧🇫 Candidat Officiel",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF10B981),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -1167,6 +1188,7 @@ private fun BadgesAccomplishmentSection(
             "UPLOAD" -> badges.filter { it.code.startsWith("FIRST_UPLOAD") || it.code.startsWith("UPLOAD_") }
             "TIME" -> badges.filter { it.code.startsWith("TIME_") }
             "STREAK" -> badges.filter { it.code.startsWith("STREAK_") }
+            "ALL" -> badges
             else -> badges
         }
     }
@@ -1314,6 +1336,9 @@ private fun InteractiveBadgeCard(
     onClick: () -> Unit
 ) {
     val displayIcon = when {
+        badge.code == "WELCOME_BF" -> "🇧🇫"
+        badge.code.startsWith("FIRST_FAV") -> "❤️"
+        badge.code.startsWith("FIRST_DOWNLOAD") -> "💾"
         badge.code.startsWith("FIRST_READ") -> "📖"
         badge.code.startsWith("READ_5") -> "📚"
         badge.code.startsWith("READ_15") -> "🎓"
@@ -1439,6 +1464,23 @@ private fun BadgeDetailDialog(
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val badgeAvatar = when {
+                    badge.code == "WELCOME_BF" -> "🇧🇫"
+                    badge.code.startsWith("FIRST_FAV") -> "❤️"
+                    badge.code.startsWith("FIRST_DOWNLOAD") -> "💾"
+                    badge.code.startsWith("FIRST_READ") -> "📖"
+                    badge.code.startsWith("READ_5") -> "📚"
+                    badge.code.startsWith("READ_15") -> "🎓"
+                    badge.code.startsWith("READ_30") || badge.code.startsWith("READ_50") -> "🏛️"
+                    badge.code.startsWith("FIRST_UPLOAD") -> "☁️"
+                    badge.code.startsWith("UPLOAD_3") -> "🤝"
+                    badge.code.startsWith("UPLOAD_5") -> "🌟"
+                    badge.code.startsWith("TIME_") -> "⏱️"
+                    badge.code.startsWith("STREAK_") -> "🔥"
+                    badge.isUnlocked -> "🏆"
+                    else -> "🎯"
+                }
+
                 // Large Badge Avatar
                 Box(
                     modifier = Modifier
@@ -1448,7 +1490,7 @@ private fun BadgeDetailDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (badge.isUnlocked) "🏆" else "🎯",
+                        text = badgeAvatar,
                         fontSize = 32.sp
                     )
                 }
@@ -1498,7 +1540,7 @@ private fun BadgeDetailDialog(
                         color = if (isDark) DarkTextTertiary else LightTextTertiary
                     )
                     Text(
-                        text = "${badge.currentProgress} / ${badge.targetThreshold} (${(progressPercent * 100).toInt()}%)",
+                        text = if (badge.isUnlocked) "Débloqué ! 🏆" else "${badge.currentProgress} / ${badge.targetThreshold} (${(progressPercent * 100).toInt()}%)",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (badge.isUnlocked) Color(0xFFF59E0B) else ElectricBlueGlow
@@ -1515,7 +1557,7 @@ private fun BadgeDetailDialog(
                         containerColor = if (badge.isUnlocked) Color(0xFFF59E0B) else ElectricBluePrimary
                     )
                 ) {
-                    Text("Compris", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Fermer", fontWeight = FontWeight.Bold, color = Color.White)
                 }
             }
         }
@@ -1530,11 +1572,14 @@ private fun NationalExamObjectiveCard(
     gradeLevel: String,
     isDark: Boolean
 ) {
-    val examName = when {
-        gradeLevel.contains("3", ignoreCase = true) -> "BEPC 2026"
-        gradeLevel.contains("T", ignoreCase = true) || gradeLevel.contains("term", ignoreCase = true) -> "BAC 2026"
-        else -> "Examen & Passage en Classe Supérieure"
-    }
+    // Calcul de l'année d'examen pour les Terminales :
+    // Au Burkina Faso, l'année scolaire s'écrit 2026/2027 (26/27).
+    // Les épreuves ont lieu en juin/juillet (2ème année de la paire scolaire), donc 2027.
+    val cal = remember { java.util.Calendar.getInstance() }
+    val calYear = remember { cal.get(java.util.Calendar.YEAR) }
+    val calMonth = remember { cal.get(java.util.Calendar.MONTH) } // 0..11, septembre = 8
+    val examYear = remember { if (calMonth >= 8) calYear + 1 else calYear }
+    val examName = "BAC $examYear"
 
     Surface(
         modifier = Modifier

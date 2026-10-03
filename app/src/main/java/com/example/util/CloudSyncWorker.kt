@@ -64,7 +64,8 @@ class CloudSyncWorker(
                 chatMessageDao = db.chatMessageDao(),
                 userSettingsDao = db.userSettingsDao(),
                 sentNotificationLogDao = db.sentNotificationLogDao(),
-                supabaseService = supabase
+                supabaseService = supabase,
+                subjectDao = db.subjectDao()
             )
 
             val syncedCount = repo.syncFromCloud()

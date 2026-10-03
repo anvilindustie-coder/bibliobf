@@ -263,4 +263,22 @@ data class DocumentRatingEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "subjects",
+    indices = [Index(value = ["name"], unique = true)]
+)
+data class SubjectEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val code: String = "",
+    val isTechnical: Boolean = false,
+    val targetGrades: String = "Toutes les classes", // Comma-separated list of target classes
+    val iconName: String = "School",
+    val colorHex: String = "#3B82F6",
+    val description: String = "",
+    val isDefault: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+
 

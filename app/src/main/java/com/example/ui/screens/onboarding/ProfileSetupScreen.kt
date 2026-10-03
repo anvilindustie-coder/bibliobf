@@ -41,6 +41,7 @@ import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.theme.*
+import com.example.util.GradeMatcher
 import com.example.util.ProfilePhotoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,15 +62,27 @@ fun ProfileSetupScreen(
     var city by remember { mutableStateOf(currentUser?.city?.takeIf { it.isNotBlank() } ?: "Ouagadougou") }
     var selectedSeries by remember { mutableStateOf(currentUser?.seriesOrOption?.takeIf { it.isNotBlank() } ?: "Enseignement Général") }
     
-    // Multi-selection for preferred subjects / interests
-    val availableSubjects = listOf(
-        "Mathématiques", "SVT", "Physique-Chimie", "Français", "Histoire-Géographie", "Philosophie", "Anglais", "Allemand", "Économie", "Informatique"
-    )
-    var selectedSubjects by remember {
+    val isTechnicalProfile = GradeMatcher.isTechnicalStudent(selectedGrade, selectedSeries)
+
+    // Multi-selection for preferred subjects / interests adapts to technical vs general
+    val availableSubjects = remember(isTechnicalProfile) {
+        if (isTechnicalProfile) {
+            listOf(
+                "Électrotechnique & Schémas", "Électronique & Systèmes", "Construction & Génie Mécanique",
+                "Génie Civil & Bâtiment", "Dessin Technique & DAO", "Comptabilité & Finance",
+                "Secrétariat & Communication", "Économie d'Entreprise & Droit", "Mathématiques", "Physique-Chimie", "Français", "Anglais"
+            )
+        } else {
+            listOf(
+                "Mathématiques", "SVT", "Physique-Chimie", "Français", "Histoire-Géographie", "Philosophie", "Anglais", "Allemand", "Économie", "Informatique"
+            )
+        }
+    }
+    var selectedSubjects by remember(isTechnicalProfile) {
         mutableStateOf(
             currentUser?.preferredSubjects?.takeIf { it.isNotBlank() }
                 ?.split(",", ";")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet()
-                ?: setOf("Mathématiques", "SVT", "Physique-Chimie")
+                ?: if (isTechnicalProfile) setOf("Électrotechnique & Schémas", "Mathématiques", "Dessin Technique & DAO") else setOf("Mathématiques", "SVT", "Physique-Chimie")
         )
     }
 
@@ -102,7 +115,20 @@ fun ProfileSetupScreen(
     }
 
     val gradeLevels = EducationTaxonomy.GRADE_LEVELS
-    val seriesList = listOf("Enseignement Général", "Série A (Littéraire)", "Série D (Scientifique)", "Série C (Maths)", "Série G (Tertiaire)", "BEP / Technique")
+    val seriesList = listOf(
+        "Enseignement Général",
+        "Série A (Littéraire)",
+        "Série D (Scientifique)",
+        "Série C (Maths & Sciences)",
+        "Série F1 (Génie Mécanique / Construction)",
+        "Série F2 (Électronique)",
+        "Série F3 (Électrotechnique / Énergie)",
+        "Série F4 (Génie Civil / Bâtiment)",
+        "Série G1 (Secrétariat & Bureautique)",
+        "Série G2 (Comptabilité & Gestion)",
+        "BEP Technique / Industriel",
+        "CAP Professionnel"
+    )
 
     fun handleSkip() {
         isLoading = true

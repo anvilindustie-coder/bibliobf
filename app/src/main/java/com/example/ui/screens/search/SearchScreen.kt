@@ -60,7 +60,12 @@ fun SearchScreen(
     var selectedCategory by remember(initialCategory) { mutableStateOf<String?>(initialCategory) }
     var selectedYear by remember { mutableStateOf<Int?>(null) }
     val context = LocalContext.current
-    var sortBy by remember { mutableStateOf(SortOption.POPULAR) }
+    var sortBy by remember { mutableStateOf(SortOption.RECENT) }
+
+    val subjectsFromDb by repository.getAllSubjects().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allSubjectOptions = remember(subjectsFromDb) {
+        (subjectsFromDb.map { it.name } + EducationTaxonomy.SUBJECTS).distinct()
+    }
 
     // Dialog state for filters
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -79,13 +84,14 @@ fun SearchScreen(
         label = "spin_angle_search"
     )
 
-    // Tab state: "Tous", "Sujets", "Corrigés", "Cours"
+    // Tab state: "Tous", "Sujets Scannés 📸", "Devoirs & Compo", "Sujets", "Corrigés", "Cours"
     var activeTab by remember(initialDocType) {
         mutableStateOf(
             when (initialDocType) {
                 "Sujet" -> "Sujets"
                 "Corrigé" -> "Corrigés"
                 "Cours" -> "Cours"
+                "Devoir" -> "Devoirs & Compo"
                 else -> "Tous"
             }
         )
@@ -96,6 +102,7 @@ fun SearchScreen(
         "Sujets" -> "Sujet"
         "Corrigés" -> "Corrigé"
         "Cours" -> "Cours"
+        "Devoirs & Compo" -> "Devoir"
         else -> selectedDocType
     }
 
@@ -114,14 +121,21 @@ fun SearchScreen(
         sortBy = sortBy
     ).collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val searchResults = remember(rawSearchResults, isOnline, downloadedDocIds) {
+    val searchResults = remember(rawSearchResults, isOnline, downloadedDocIds, activeTab) {
         val base = if (!isOnline) {
             // Mode hors-ligne : UNIQUEMENT les documents téléchargés
             rawSearchResults.filter { it.id in downloadedDocIds }
         } else {
             rawSearchResults
         }
-        base.filter { doc ->
+        val tabFiltered = if (activeTab == "Sujets Scannés 📸") {
+            base.filter { it.imageUrisJson != null || it.id.startsWith("doc_scan_") || it.docType in listOf("Devoir", "Composition", "Examen Blanc") }
+        } else if (activeTab == "Devoirs & Compo") {
+            base.filter { it.docType in listOf("Devoir", "Composition", "Examen Blanc") || it.category in listOf("Composition", "Devoir") }
+        } else {
+            base
+        }
+        tabFiltered.filter { doc ->
             val title = doc.title.trim()
             val isTest = title.contains("Test Document", ignoreCase = true) ||
                          title.contains("BiblioBF Test", ignoreCase = true) ||
@@ -271,7 +285,7 @@ fun SearchScreen(
                             TextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Ex: BEPC math 2025, équations 3e...", fontSize = 13.sp, color = if (isDark) DarkTextTertiary else LightTextTertiary) },
+                                placeholder = { Text("Rechercher devoir, sujet, lycée (ex: Kaya, Zinda, 3e, BAC)...", fontSize = 13.sp, color = if (isDark) DarkTextTertiary else LightTextTertiary) },
                                 singleLine = true,
                                 colors = TextFieldDefaults.colors(
                                     focusedContainerColor = Color.Transparent,
@@ -295,16 +309,71 @@ fun SearchScreen(
                 }
 
                 // -------------------------------------------------------------
-                // TABS: Tous, Documents, Sujets, Corrigés
+                // QUICK SUGGESTIONS: SCHOOLS & EXAM SHORTCUTS
                 // -------------------------------------------------------------
                 item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "📸 Scannés" to "doc_scan",
+                            "🏛️ Lycée Kaya" to "Kaya",
+                            "🏛️ Lycée Zinda" to "Zinda",
+                            "🏛️ Lycée Bogodogo" to "Bogodogo",
+                            "🏛️ Lycée Montaigne" to "Montaigne",
+                            "🎯 BEPC (3e)" to "BEPC",
+                            "🎓 BAC (Terminale)" to "BAC",
+                            "📝 Devoirs" to "Devoir",
+                            "📑 Compositions" to "Composition"
+                        ).forEach { (label, queryToken) ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isDark) Color(0x221E293B) else Color(0xFFF1F5F9),
+                                border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else Color(0xFFCBD5E1)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (queryToken == "doc_scan") {
+                                            activeTab = "Sujets Scannés 📸"
+                                        } else if (queryToken == "BEPC") {
+                                            selectedGrade = "3e"
+                                            searchQuery = "BEPC"
+                                        } else if (queryToken == "BAC") {
+                                            selectedGrade = "Terminale"
+                                            searchQuery = "BAC"
+                                        } else {
+                                            searchQuery = queryToken
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------
+                // TABS: Tous, Sujets Scannés, Devoirs & Compo, Sujets, Corrigés, Cours
+                // -------------------------------------------------------------
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("Tous", "Sujets", "Corrigés", "Cours").forEach { tab ->
+                        listOf("Tous", "Sujets Scannés 📸", "Devoirs & Compo", "Sujets", "Corrigés", "Cours").forEach { tab ->
                             val isSelected = activeTab == tab
                             Surface(
                                 modifier = Modifier
@@ -575,7 +644,7 @@ fun SearchScreen(
                     modifier = Modifier.padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(EducationTaxonomy.SUBJECTS) { subject ->
+                    items(allSubjectOptions) { subject ->
                         FilterChip(
                             selected = selectedSubject == subject,
                             onClick = { selectedSubject = if (selectedSubject == subject) null else subject },

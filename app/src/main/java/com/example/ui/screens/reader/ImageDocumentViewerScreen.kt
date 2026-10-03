@@ -62,6 +62,8 @@ private val GoldStarColor = Color(0xFFF59E0B)
 fun ImageDocumentViewerScreen(
     document: DocumentEntity,
     imagePaths: List<String>,
+    repository: com.example.data.repository.BibliobfRepository? = null,
+    userId: String = "student_mohamed_1",
     onNavigateBack: () -> Unit,
     onOpenAiAssistant: (String, String) -> Unit = { _, _ -> }
 ) {
@@ -75,6 +77,23 @@ fun ImageDocumentViewerScreen(
 
     val pageCount = safePaths.size.coerceAtLeast(1)
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
+
+    // Auto-record reading session & time for badges and student stats
+    LaunchedEffect(document, userId) {
+        if (repository != null) {
+            repository.recordReadingSession(userId, document.id, 1, pageCount, durationSeconds = 15)
+            while (true) {
+                kotlinx.coroutines.delay(20000L)
+                repository.recordReadingSession(userId, document.id, pagerState.currentPage + 1, pageCount, durationSeconds = 20)
+            }
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        if (repository != null) {
+            repository.recordReadingSession(userId, document.id, pagerState.currentPage + 1, pageCount, durationSeconds = 5)
+        }
+    }
 
     var isSavingToGallery by remember { mutableStateOf(false) }
     var showOcrSheet by remember { mutableStateOf(false) }

@@ -416,14 +416,17 @@ fun CompactBookRowItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
-                // Ligne de statistiques : Note et Téléchargements
+                // Ligne de statistiques : Note et Téléchargements avec protection contre déformation
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     if (document.rating > 0f) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.Star,
                                 contentDescription = "Note",
@@ -433,20 +436,28 @@ fun CompactBookRowItem(
                             Spacer(modifier = Modifier.width(2.dp))
                             Text(
                                 text = String.format(java.util.Locale.US, "%.1f", document.rating),
-                                fontSize = 9.5.sp,
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFFFDE047) else Color(0xFFB45309)
+                                color = if (isDark) Color(0xFFFDE047) else Color(0xFFB45309),
+                                maxLines = 1
                             )
                         }
                     } else {
                         Text(
                             text = "Non noté",
-                            fontSize = 9.sp,
-                            color = if (isDark) DarkTextTertiary else LightTextTertiary
+                            fontSize = 8.5.sp,
+                            color = if (isDark) DarkTextTertiary else LightTextTertiary,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.FileDownload,
                             contentDescription = "Téléchargements",
@@ -456,9 +467,10 @@ fun CompactBookRowItem(
                         Spacer(modifier = Modifier.width(2.dp))
                         Text(
                             text = "${document.downloadCount}",
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                            maxLines = 1
                         )
                     }
                 }

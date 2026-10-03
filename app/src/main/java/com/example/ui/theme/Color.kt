@@ -67,6 +67,7 @@ val BibliobfRedContainer = Color(0xFFFEE2E2)
 val BibliobfRedDark = Color(0xFFB91C1C)
 
 val BibliobfYellow = Color(0xFFF59E0B) // Warm Amber Gold for stars and trophies
+val AmberGlow = Color(0xFFF59E0B)
 val BibliobfYellowContainer = Color(0xFFFEF3C7)
 val BibliobfYellowDark = Color(0xFFD97706)
 

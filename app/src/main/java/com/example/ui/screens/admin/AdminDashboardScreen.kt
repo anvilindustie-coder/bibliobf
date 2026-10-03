@@ -45,6 +45,7 @@ import com.example.data.model.AdminOverviewStats
 import com.example.data.model.AdminUserSummary
 import com.example.data.model.DocumentEntity
 import com.example.data.model.EducationTaxonomy
+import com.example.data.model.SubjectEntity
 import com.example.data.model.UserEntity
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.components.EmptyStateView
@@ -74,9 +75,14 @@ fun AdminDashboardScreen(
     val userSummaries by repository.getAdminUsersSummaryList().collectAsStateWithLifecycle(initialValue = emptyList())
     val reports by repository.getAdminReports().collectAsStateWithLifecycle(initialValue = emptyList())
     val allDocs by repository.getAdminAllDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allSubjectsList by repository.getAllSubjects().collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val availableSubjectNames = remember(allSubjectsList) {
+        (allSubjectsList.map { it.name } + EducationTaxonomy.SUBJECTS).distinct().sorted()
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Vue d'ensemble", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Signalements")
+    val tabTitles = listOf("Vue d'ensemble", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Matières & Séries", "Signalements")
 
     val snackbarHostState = remember { SnackbarHostState() }
     val classifier = remember { AiDocClassifier() }
@@ -107,6 +113,18 @@ fun AdminDashboardScreen(
     var notifMessage by remember { mutableStateOf("") }
     var notifSelectedDocId by remember { mutableStateOf<String?>(null) }
     var isSendingNotification by remember { mutableStateOf(false) }
+
+    // --- Subject Management State ---
+    var subjectSearchQuery by remember { mutableStateOf("") }
+    var selectedSubjectFilter by remember { mutableStateOf("Tous") } // "Tous", "Technique", "Général"
+    var showAddSubjectForm by remember { mutableStateOf(false) }
+    var newSubjectName by remember { mutableStateOf("") }
+    var newSubjectCode by remember { mutableStateOf("") }
+    var newSubjectIsTech by remember { mutableStateOf(false) }
+    val newSubjectTargetGrades = remember { mutableStateListOf<String>() }
+    var newSubjectDescription by remember { mutableStateOf("") }
+    var subjectToDelete by remember { mutableStateOf<SubjectEntity?>(null) }
+    var isSavingSubject by remember { mutableStateOf(false) }
 
     // --- Mass Real PDF Import State ---
     val batchList = remember { mutableStateListOf<AdminBatchPdfItem>() }
@@ -349,6 +367,7 @@ fun AdminDashboardScreen(
                                         2 -> Icons.Filled.NotificationsActive
                                         3 -> Icons.Filled.LibraryBooks
                                         4 -> Icons.Filled.UploadFile
+                                        5 -> Icons.Filled.MenuBook
                                         else -> Icons.Filled.Report
                                     }
                                     Icon(
@@ -1411,109 +1430,12 @@ fun AdminDashboardScreen(
                                 }
 
                                 items(batchList, key = { it.id }) { item ->
-                                    LiquidGlassCard(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        cornerRadius = 14.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.weight(1f),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(20.dp))
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Column {
-                                                    Text(
-                                                        item.originalFileName,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = ElectricBlueGlow,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        "${item.fileSizeFormatted} • ${item.pageCount} page(s)",
-                                                        fontSize = 10.sp,
-                                                        color = Color.Gray
-                                                    )
-                                                }
-                                            }
-
-                                            IconButton(
-                                                onClick = { batchList.remove(item) },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Retirer du lot", tint = BibliobfRed, modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        // Editable Title
-                                        OutlinedTextField(
-                                            value = item.title,
-                                            onValueChange = { item.title = it },
-                                            label = { Text("Titre du document", fontSize = 11.sp) },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        // Subject & Grade
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = item.subject,
-                                                onValueChange = { item.subject = it },
-                                                label = { Text("Matière", fontSize = 11.sp) },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            OutlinedTextField(
-                                                value = item.gradeLevel,
-                                                onValueChange = { item.gradeLevel = it },
-                                                label = { Text("Classe", fontSize = 11.sp) },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        // DocType & Year
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = item.docType,
-                                                onValueChange = { item.docType = it },
-                                                label = { Text("Type (Sujet, Cours...)", fontSize = 11.sp) },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            OutlinedTextField(
-                                                value = item.year.toString(),
-                                                onValueChange = { item.year = it.toIntOrNull() ?: item.year },
-                                                label = { Text("Année", fontSize = 11.sp) },
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(0.7f)
-                                            )
-                                        }
-                                    }
+                                    BatchPdfItemCard(
+                                        item = item,
+                                        availableSubjectNames = availableSubjectNames,
+                                        onRemove = { batchList.remove(item) },
+                                        isDark = isDark
+                                    )
                                 }
 
                                 item {
@@ -1577,7 +1499,465 @@ fun AdminDashboardScreen(
                     }
 
                     5 -> {
-                        // TAB 5: SIGNALEMENTS & MODÉRATION
+                        // TAB 5: GESTION DES MATIÈRES & PROGRAMMES SCOLAIRES / TECHNIQUES
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            // Header Card with Statistics & Action Button
+                            item {
+                                LiquidGlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 18.dp
+                                ) {
+                                    Column {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(Icons.Filled.MenuBook, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(20.dp))
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        "Programmes & Matières",
+                                                        fontSize = 17.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                    )
+                                                }
+                                                Text(
+                                                    "${allSubjectsList.size} matière(s) intégrée(s) dans la base centrale",
+                                                    fontSize = 11.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+
+                                            Button(
+                                                onClick = { showAddSubjectForm = !showAddSubjectForm },
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (showAddSubjectForm) BibliobfRed.copy(alpha = 0.85f) else ElectricBluePrimary
+                                                )
+                                            ) {
+                                                Icon(
+                                                    if (showAddSubjectForm) Icons.Filled.Close else Icons.Filled.Add,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(if (showAddSubjectForm) "Fermer" else "Nouvelle Matière", fontSize = 12.sp)
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(14.dp))
+
+                                        // Stats badges
+                                        val techCount = allSubjectsList.count { it.isTechnical }
+                                        val genCount = allSubjectsList.size - techCount
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = AmberGlow.copy(alpha = 0.12f),
+                                                border = BorderStroke(1.dp, AmberGlow.copy(alpha = 0.4f))
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    Text("Filières Techniques", fontSize = 11.sp, color = AmberGlow, fontWeight = FontWeight.SemiBold)
+                                                    Text("$techCount matières", fontSize = 16.sp, fontWeight = FontWeight.Black, color = AmberGlow)
+                                                }
+                                            }
+
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = ElectricBluePrimary.copy(alpha = 0.12f),
+                                                border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.4f))
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    Text("Enseignement Général", fontSize = 11.sp, color = ElectricBlueGlow, fontWeight = FontWeight.SemiBold)
+                                                    Text("$genCount matières", fontSize = 16.sp, fontWeight = FontWeight.Black, color = ElectricBlueGlow)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Form for adding/integrating a new subject
+                            if (showAddSubjectForm) {
+                                item {
+                                    LiquidGlassCard(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        cornerRadius = 16.dp
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Filled.AddCircle, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    "Intégrer une Matière au Programme",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                            }
+
+                                            OutlinedTextField(
+                                                value = newSubjectName,
+                                                onValueChange = { newSubjectName = it },
+                                                label = { Text("Nom complet de la matière *") },
+                                                placeholder = { Text("Ex: Génie Civil & Bâtiment, Dessin Industriel...") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = newSubjectCode,
+                                                    onValueChange = { newSubjectCode = it },
+                                                    label = { Text("Sigle / Code") },
+                                                    placeholder = { Text("Ex: GCB, ELEC") },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                // Technical vs General Toggle
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (newSubjectIsTech) AmberGlow.copy(alpha = 0.15f) else ElectricBluePrimary.copy(alpha = 0.15f),
+                                                    border = BorderStroke(1.dp, if (newSubjectIsTech) AmberGlow else ElectricBluePrimary),
+                                                    modifier = Modifier
+                                                        .weight(1.3f)
+                                                        .clickable { newSubjectIsTech = !newSubjectIsTech }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            if (newSubjectIsTech) Icons.Filled.Engineering else Icons.Filled.School,
+                                                            contentDescription = null,
+                                                            tint = if (newSubjectIsTech) AmberGlow else ElectricBlueGlow,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Column {
+                                                            Text(
+                                                                if (newSubjectIsTech) "Matière Technique" else "Matière Générale",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (newSubjectIsTech) AmberGlow else ElectricBlueGlow
+                                                            )
+                                                            Text(
+                                                                if (newSubjectIsTech) "Lycée Pro / F1..F4, G1..G2" else "Collèges & Séries A/C/D",
+                                                                fontSize = 9.sp,
+                                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Target Classes Multi-select
+                                            Column {
+                                                Text(
+                                                    "Classes destinées :",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+
+                                                // Quick Select Buttons
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    FilterChip(
+                                                        selected = newSubjectTargetGrades.isEmpty(),
+                                                        onClick = { newSubjectTargetGrades.clear() },
+                                                        label = { Text("Toutes les classes", fontSize = 11.sp) }
+                                                    )
+                                                    FilterChip(
+                                                        selected = newSubjectTargetGrades.containsAll(listOf("Terminale F1", "Terminale F2", "Terminale F3", "Terminale F4", "Terminale G1", "Terminale G2")),
+                                                        onClick = {
+                                                            newSubjectTargetGrades.clear()
+                                                            newSubjectTargetGrades.addAll(listOf("1ère F1", "1ère F2", "1ère F3", "1ère F4", "1ère G1", "1ère G2", "Terminale F1", "Terminale F2", "Terminale F3", "Terminale F4", "Terminale G1", "Terminale G2", "BEP 1", "BEP 2", "CAP 1", "CAP 2"))
+                                                            newSubjectIsTech = true
+                                                        },
+                                                        label = { Text("Filières Techniques", fontSize = 11.sp) }
+                                                    )
+                                                    FilterChip(
+                                                        selected = newSubjectTargetGrades.containsAll(listOf("2nde A", "2nde C", "1ère A", "1ère D", "Terminale A", "Terminale D")),
+                                                        onClick = {
+                                                            newSubjectTargetGrades.clear()
+                                                            newSubjectTargetGrades.addAll(listOf("2nde A", "2nde C", "1ère A", "1ère D", "1ère C", "Terminale A", "Terminale D", "Terminale C"))
+                                                        },
+                                                        label = { Text("Second cycle général", fontSize = 11.sp) }
+                                                    )
+                                                    FilterChip(
+                                                        selected = newSubjectTargetGrades.containsAll(listOf("6e", "5e", "4e", "3e")),
+                                                        onClick = {
+                                                            newSubjectTargetGrades.clear()
+                                                            newSubjectTargetGrades.addAll(listOf("6e", "5e", "4e", "3e"))
+                                                        },
+                                                        label = { Text("Collège (6e-3e)", fontSize = 11.sp) }
+                                                    )
+                                                }
+
+                                                Spacer(modifier = Modifier.height(6.dp))
+
+                                                // Individual class chips
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    EducationTaxonomy.GRADE_LEVELS.forEach { grade ->
+                                                        val isSelected = newSubjectTargetGrades.contains(grade)
+                                                        FilterChip(
+                                                            selected = isSelected,
+                                                            onClick = {
+                                                                if (isSelected) newSubjectTargetGrades.remove(grade)
+                                                                else newSubjectTargetGrades.add(grade)
+                                                            },
+                                                            label = { Text(grade, fontSize = 10.sp) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            OutlinedTextField(
+                                                value = newSubjectDescription,
+                                                onValueChange = { newSubjectDescription = it },
+                                                label = { Text("Description / Remarques pédagogiques") },
+                                                placeholder = { Text("Ex: Matière officielle du programme technique national burkinabè...") },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+
+                                            // Save Button
+                                            LiquidGlassButton(
+                                                text = if (isSavingSubject) "Enregistrement en cours..." else "Intégrer dans la base de données",
+                                                icon = Icons.Filled.Save,
+                                                onClick = {
+                                                    if (newSubjectName.isBlank()) {
+                                                        coroutineScope.launch { snackbarHostState.showSnackbar("Le nom de la matière est obligatoire.") }
+                                                        return@LiquidGlassButton
+                                                    }
+                                                    isSavingSubject = true
+                                                    coroutineScope.launch {
+                                                        val cleanName = newSubjectName.trim()
+                                                        val id = "sub_" + cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_").take(30)
+                                                        val code = if (newSubjectCode.isNotBlank()) newSubjectCode.trim().uppercase() else cleanName.take(4).uppercase()
+                                                        val targetStr = if (newSubjectTargetGrades.isEmpty()) "Toutes les classes" else newSubjectTargetGrades.joinToString(", ")
+                                                        val entity = SubjectEntity(
+                                                            id = id,
+                                                            name = cleanName,
+                                                            code = code,
+                                                            isTechnical = newSubjectIsTech,
+                                                            targetGrades = targetStr,
+                                                            iconName = if (newSubjectIsTech) "Engineering" else "School",
+                                                            colorHex = if (newSubjectIsTech) "#F59E0B" else "#3B82F6",
+                                                            description = newSubjectDescription.trim(),
+                                                            isDefault = false
+                                                        )
+                                                        repository.insertSubject(entity)
+                                                        isSavingSubject = false
+                                                        showAddSubjectForm = false
+                                                        newSubjectName = ""
+                                                        newSubjectCode = ""
+                                                        newSubjectDescription = ""
+                                                        newSubjectTargetGrades.clear()
+                                                        snackbarHostState.showSnackbar("Matière \"$cleanName\" intégrée avec succès ! Les documents lui concernant seront automatiquement pris en compte.")
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Search & Filter row
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = subjectSearchQuery,
+                                        onValueChange = { subjectSearchQuery = it },
+                                        placeholder = { Text("Rechercher une matière ou code...", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(16.dp)) },
+                                        trailingIcon = {
+                                            if (subjectSearchQuery.isNotBlank()) {
+                                                IconButton(onClick = { subjectSearchQuery = "" }) {
+                                                    Icon(Icons.Filled.Clear, contentDescription = "Effacer", modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf("Tous", "Technique", "Général").forEach { filter ->
+                                            FilterChip(
+                                                selected = selectedSubjectFilter == filter,
+                                                onClick = { selectedSubjectFilter = filter },
+                                                label = { Text(filter, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Filtered Subjects List
+                            val filteredSubjects = allSubjectsList.filter { subj ->
+                                val matchesQuery = subjectSearchQuery.isBlank() ||
+                                        subj.name.contains(subjectSearchQuery, ignoreCase = true) ||
+                                        subj.code.contains(subjectSearchQuery, ignoreCase = true) ||
+                                        subj.targetGrades.contains(subjectSearchQuery, ignoreCase = true)
+                                val matchesFilter = when (selectedSubjectFilter) {
+                                    "Technique" -> subj.isTechnical
+                                    "Général" -> !subj.isTechnical
+                                    else -> true
+                                }
+                                matchesQuery && matchesFilter
+                            }
+
+                            if (filteredSubjects.isEmpty()) {
+                                item {
+                                    EmptyStateView(
+                                        icon = Icons.Filled.MenuBook,
+                                        title = "Aucune matière trouvée",
+                                        description = "Aucune matière ne correspond à votre recherche ou filtre."
+                                    )
+                                }
+                            } else {
+                                items(filteredSubjects, key = { it.id }) { subj ->
+                                    val docsCount = allDocs.count { it.subject.contains(subj.name, ignoreCase = true) }
+                                    LiquidGlassCard(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        cornerRadius = 14.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (subj.isTechnical) AmberGlow.copy(alpha = 0.15f) else ElectricBluePrimary.copy(alpha = 0.15f),
+                                                    border = BorderStroke(1.dp, if (subj.isTechnical) AmberGlow else ElectricBluePrimary),
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            if (subj.isTechnical) Icons.Filled.Engineering else Icons.Filled.School,
+                                                            contentDescription = null,
+                                                            tint = if (subj.isTechnical) AmberGlow else ElectricBlueGlow,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                Spacer(modifier = Modifier.width(10.dp))
+
+                                                Column {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            subj.name,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 14.sp,
+                                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        )
+                                                        if (subj.code.isNotBlank()) {
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Surface(
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                color = if (isDark) Color(0x331E293B) else Color(0x22000000)
+                                                            ) {
+                                                                Text(
+                                                                    subj.code,
+                                                                    fontSize = 9.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = ElectricBlueGlow,
+                                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    Spacer(modifier = Modifier.height(2.dp))
+
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = if (subj.isTechnical) AmberGlow.copy(alpha = 0.2f) else ElectricBluePrimary.copy(alpha = 0.2f)
+                                                        ) {
+                                                            Text(
+                                                                if (subj.isTechnical) "Filière Technique" else "Général",
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (subj.isTechnical) AmberGlow else ElectricBlueGlow,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            "$docsCount document(s) associé(s)",
+                                                            fontSize = 10.sp,
+                                                            color = if (docsCount > 0) ElectricBlueGlow else Color.Gray
+                                                        )
+                                                    }
+
+                                                    if (subj.targetGrades.isNotBlank()) {
+                                                        Spacer(modifier = Modifier.height(2.dp))
+                                                        Text(
+                                                            "Classes : ${subj.targetGrades}",
+                                                            fontSize = 10.sp,
+                                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            // Delete button
+                                            IconButton(
+                                                onClick = { subjectToDelete = subj },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = "Supprimer la matière",
+                                                    tint = BibliobfRed.copy(alpha = 0.8f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    6 -> {
+                        // TAB 6: SIGNALEMENTS & MODÉRATION (was 5)
                         if (reports.isEmpty()) {
                             EmptyStateView(
                                 icon = Icons.Filled.CheckCircle,
@@ -1686,6 +2066,45 @@ fun AdminDashboardScreen(
                 }
             }
         }
+    }
+
+    // --- Delete Subject Confirmation Dialog ---
+    if (subjectToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { subjectToDelete = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, tint = BibliobfRed)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Supprimer la matière ?")
+                }
+            },
+            text = {
+                Text("Voulez-vous vraiment retirer la matière \"${subjectToDelete?.name}\" de la base de données ? Les documents déjà indexés conserveront leur titre.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val sub = subjectToDelete
+                        if (sub != null) {
+                            coroutineScope.launch {
+                                repository.deleteSubject(sub.id)
+                                subjectToDelete = null
+                                snackbarHostState.showSnackbar("Matière \"${sub.name}\" retirée.")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BibliobfRed)
+                ) {
+                    Text("Supprimer", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { subjectToDelete = null }) {
+                    Text("Annuler")
+                }
+            }
+        )
     }
 
     // --- Logout Confirmation Dialog ---
@@ -2000,5 +2419,239 @@ private fun AdminGlassStatCard(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(title, fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BatchPdfItemCard(
+    item: AdminBatchPdfItem,
+    availableSubjectNames: List<String>,
+    onRemove: () -> Unit,
+    isDark: Boolean
+) {
+    var subject by remember(item.id) { mutableStateOf(item.subject) }
+    var gradeLevel by remember(item.id) { mutableStateOf(item.gradeLevel) }
+    var title by remember(item.id) { mutableStateOf(item.title) }
+    var docType by remember(item.id) { mutableStateOf(item.docType) }
+    var year by remember(item.id) { mutableStateOf(item.year.toString()) }
+
+    var isSubjectDropdownExpanded by remember { mutableStateOf(false) }
+    var isGradeDropdownExpanded by remember { mutableStateOf(false) }
+    var isDocTypeDropdownExpanded by remember { mutableStateOf(false) }
+
+    LiquidGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 14.dp
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            item.originalFileName,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ElectricBlueGlow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${item.fileSizeFormatted} • ${item.pageCount} page(s)",
+                            fontSize = 10.sp,
+                            color = Color.Gray
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Retirer du lot", tint = BibliobfRed, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Editable Title
+            OutlinedTextField(
+                value = title,
+                onValueChange = {
+                    title = it
+                    item.title = it
+                },
+                label = { Text("Titre du document", fontSize = 11.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Subject & Grade with Dropdowns
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Subject Dropdown
+                ExposedDropdownMenuBox(
+                    expanded = isSubjectDropdownExpanded,
+                    onExpandedChange = { isSubjectDropdownExpanded = !isSubjectDropdownExpanded },
+                    modifier = Modifier.weight(1.2f)
+                ) {
+                    OutlinedTextField(
+                        value = subject,
+                        onValueChange = {
+                            subject = it
+                            item.subject = it
+                        },
+                        label = { Text("Matière (Choisir)", fontSize = 11.sp) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSubjectDropdownExpanded) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = isSubjectDropdownExpanded,
+                        onDismissRequest = { isSubjectDropdownExpanded = false }
+                    ) {
+                        availableSubjectNames.forEach { subj ->
+                            val isTech = EducationTaxonomy.TECHNICAL_SUBJECTS.contains(subj)
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            subj,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (subject == subj) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        if (isTech) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = AmberGlow.copy(alpha = 0.2f)
+                                            ) {
+                                                Text(
+                                                    "Tech",
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = AmberGlow,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    subject = subj
+                                    item.subject = subj
+                                    isSubjectDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Grade Dropdown
+                ExposedDropdownMenuBox(
+                    expanded = isGradeDropdownExpanded,
+                    onExpandedChange = { isGradeDropdownExpanded = !isGradeDropdownExpanded },
+                    modifier = Modifier.weight(0.9f)
+                ) {
+                    OutlinedTextField(
+                        value = gradeLevel,
+                        onValueChange = {
+                            gradeLevel = it
+                            item.gradeLevel = it
+                        },
+                        label = { Text("Classe", fontSize = 11.sp) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isGradeDropdownExpanded) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = isGradeDropdownExpanded,
+                        onDismissRequest = { isGradeDropdownExpanded = false }
+                    ) {
+                        EducationTaxonomy.GRADE_LEVELS.forEach { gr ->
+                            DropdownMenuItem(
+                                text = { Text(gr, fontSize = 12.sp, fontWeight = if (gradeLevel == gr) FontWeight.Bold else FontWeight.Normal) },
+                                onClick = {
+                                    gradeLevel = gr
+                                    item.gradeLevel = gr
+                                    isGradeDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // DocType & Year
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ExposedDropdownMenuBox(
+                    expanded = isDocTypeDropdownExpanded,
+                    onExpandedChange = { isDocTypeDropdownExpanded = !isDocTypeDropdownExpanded },
+                    modifier = Modifier.weight(1.2f)
+                ) {
+                    OutlinedTextField(
+                        value = docType,
+                        onValueChange = {
+                            docType = it
+                            item.docType = it
+                        },
+                        label = { Text("Type", fontSize = 11.sp) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isDocTypeDropdownExpanded) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = isDocTypeDropdownExpanded,
+                        onDismissRequest = { isDocTypeDropdownExpanded = false }
+                    ) {
+                        EducationTaxonomy.DOC_TYPES.forEach { dt ->
+                            DropdownMenuItem(
+                                text = { Text(dt, fontSize = 12.sp, fontWeight = if (docType == dt) FontWeight.Bold else FontWeight.Normal) },
+                                onClick = {
+                                    docType = dt
+                                    item.docType = dt
+                                    isDocTypeDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = year,
+                    onValueChange = {
+                        year = it
+                        item.year = it.toIntOrNull() ?: item.year
+                    },
+                    label = { Text("Année", fontSize = 11.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(0.7f)
+                )
+            }
+        }
     }
 }

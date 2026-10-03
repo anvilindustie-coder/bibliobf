@@ -6,7 +6,6 @@ import com.example.data.local.BibliobfDatabase
 import com.example.data.model.DocumentEntity
 import com.example.data.model.DownloadEntity
 import com.example.data.supabase.SupabaseService
-import com.example.util.PdfGeneratorHelper
 import com.example.util.PdfStorageManager
 import com.example.util.PdfThumbnailHelper
 import kotlinx.coroutines.*
@@ -275,37 +274,20 @@ object AppDownloadManager {
                     }
                 }
 
-                // Si le téléchargement réseau n'a pas pu aboutir (fichier non hébergé ou hors ligne),
-                // générer instantanément le document officiel avec mise en page pédagogique complète
+                // Si le téléchargement réseau n'a pas abouti, marquer comme échoué sans générer de faux document
                 if (!success || !targetFile.exists() || !PdfStorageManager.isPdfValid(targetFile)) {
                     updateStatus(
                         doc.id,
-                        DownloadStatus.Downloading(
-                            progress = 0.90f,
-                            bytesDownloaded = estimatedTotalBytes * 90 / 100,
-                            totalBytes = estimatedTotalBytes,
-                            speedKbps = 250L,
-                            isResuming = false
+                        DownloadStatus.Failed(
+                            message = "Ce document n'est pas disponible pour le moment.",
+                            canResume = false
                         )
                     )
-                    val generated = PdfGeneratorHelper.generateDocumentPdf(context, doc, targetFile)
-                    if (generated && targetFile.exists() && PdfStorageManager.isPdfValid(targetFile)) {
-                        success = true
-                    }
+                    return@launch
                 }
 
-                val finalTarget = if (targetFile.exists() && targetFile.length() > 50 && PdfStorageManager.isPdfValid(targetFile)) {
-                    targetFile
-                } else {
-                    val local = PdfStorageManager.getLocalFile(context, doc.id)
-                    if (local != null && local.exists() && PdfStorageManager.isPdfValid(local)) {
-                        local
-                    } else {
-                        PdfGeneratorHelper.generateDocumentPdf(context, doc, targetFile)
-                        targetFile
-                    }
-                }
-                if (success && finalTarget.exists() && finalTarget.length() > 50) {
+                val finalTarget = targetFile
+                if (finalTarget.exists() && finalTarget.length() > 50) {
                     val sizeFormatted = if (finalTarget.length() > 1024 * 1024) {
                         String.format(java.util.Locale.US, "%.1f Mo", finalTarget.length().toFloat() / (1024 * 1024))
                     } else {

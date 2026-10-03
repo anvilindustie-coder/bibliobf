@@ -28,10 +28,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Initialize Database and Repositories
-        com.example.ui.i18n.LanguageState.init(applicationContext)
-        database = BibliobfDatabase.getInstance(applicationContext)
-        val supabaseService = com.example.data.supabase.SupabaseService(applicationContext)
+        // Initialize Database and Repositories with fail-safe boundaries
+        try {
+            com.example.ui.i18n.LanguageState.init(applicationContext)
+        } catch (e: Throwable) {
+            android.util.Log.e("MainActivity", "LanguageState init caught: ${e.message}")
+        }
+
+        try {
+            database = BibliobfDatabase.getInstance(applicationContext)
+        } catch (e: Throwable) {
+            android.util.Log.e("MainActivity", "Database init caught: ${e.message}")
+        }
+
+        val supabaseService = try {
+            com.example.data.supabase.SupabaseService(applicationContext)
+        } catch (e: Throwable) {
+            android.util.Log.e("MainActivity", "SupabaseService init caught: ${e.message}")
+            com.example.data.supabase.SupabaseService(applicationContext)
+        }
+
         authRepository = AuthRepository(
             userDao = database.userDao(),
             context = applicationContext,
@@ -47,7 +63,8 @@ class MainActivity : ComponentActivity() {
             chatMessageDao = database.chatMessageDao(),
             userSettingsDao = database.userSettingsDao(),
             sentNotificationLogDao = database.sentNotificationLogDao(),
-            supabaseService = supabaseService
+            supabaseService = supabaseService,
+            subjectDao = database.subjectDao()
         )
 
         // Background initializations with fail-safe error boundaries
@@ -76,13 +93,16 @@ class MainActivity : ComponentActivity() {
                         userDao = database.userDao(),
                         documentDao = database.documentDao(),
                         badgeDao = database.badgeDao(),
-                        notificationDao = database.notificationDao()
+                        notificationDao = database.notificationDao(),
+                        readingDao = database.readingDao(),
+                        interactionDao = database.interactionDao()
                     )
                 }
                 repository.syncFromCloud()
                 val activeUsers = database.userDao().getAllUsersDirect()
                 val currentUsr = activeUsers.firstOrNull()
                 if (currentUsr != null) {
+                    repository.syncAndRefreshBadges(currentUsr.id)
                     val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)
                     if (settings != null) {
                         withContext(Dispatchers.Main) {

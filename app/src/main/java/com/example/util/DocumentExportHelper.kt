@@ -22,7 +22,7 @@ object DocumentExportHelper {
                 val localPdf = withContext(Dispatchers.IO) {
                     var file = PdfStorageManager.getLocalFile(context, doc.id)
                     if (file == null || !file.exists()) {
-                        val result = PdfStorageManager.downloadOrGeneratePdf(context, doc) {}
+                        val result = PdfStorageManager.downloadPdf(context, doc) {}
                         file = result.getOrNull()
                     }
                     file

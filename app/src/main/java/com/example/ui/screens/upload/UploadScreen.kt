@@ -89,6 +89,11 @@ fun UploadScreen(
     val userId = currentUser?.id ?: "student_mohamed_1"
     val authorName = currentUser?.fullName ?: "Élève BiblioBF"
 
+    val subjectsFromDb by repository.getAllSubjects().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allSubjectOptions = remember(subjectsFromDb) {
+        (subjectsFromDb.map { it.name } + EducationTaxonomy.SUBJECTS).distinct()
+    }
+
     var isRomanMode by remember { mutableStateOf(defaultIsRoman) }
     var uploadSourceType by remember {
         mutableStateOf(if (initialScanMode) UploadSourceType.CAMERA_OCR_IMAGES else UploadSourceType.PDF_FILE)
@@ -96,6 +101,7 @@ fun UploadScreen(
 
     var title by remember { mutableStateOf("") }
     var novelAuthor by remember { mutableStateOf("") }
+    var schoolOrigin by remember { mutableStateOf(currentUser?.schoolName ?: "") }
     var description by remember { mutableStateOf("") }
     var selectedGrade by remember { mutableStateOf("3e") }
     var selectedSubject by remember { mutableStateOf("Mathématiques") }
@@ -961,7 +967,7 @@ fun UploadScreen(
                         .padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    EducationTaxonomy.SUBJECTS.forEach { subject ->
+                    allSubjectOptions.forEach { subject ->
                         FilterChip(
                             selected = selectedSubject == subject,
                             onClick = { selectedSubject = subject },
@@ -999,6 +1005,22 @@ fun UploadScreen(
                     placeholder = { Text("Ex: Contient des exercices sur le calcul fractionnaire et les fonctions.") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = schoolOrigin,
+                    onValueChange = { schoolOrigin = it },
+                    label = { Text("Lycée / Établissement scolaire d'origine (optionnel)") },
+                    placeholder = { Text("Ex: Lycée Provincial de Kaya, Lycée Zinda...") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Apartment, contentDescription = null, tint = SlateBluePrimary)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_upload_school"),
                     shape = RoundedCornerShape(12.dp)
                 )
             }
@@ -1069,10 +1091,11 @@ fun UploadScreen(
                             val finalDocType = if (isRomanMode) "Roman" else selectedDocType
                             val finalCategory = if (isRomanMode) selectedNovelGenre else selectedCategory
                             val finalAuthor = if (isRomanMode) novelAuthor.ifBlank { "Auteur inconnu" } else authorName
+                            val schoolPrefix = if (schoolOrigin.isNotBlank()) " • Lycée: ${schoolOrigin.trim()}" else ""
                             val finalDesc = if (isRomanMode) {
                                 description.ifBlank { "Roman $selectedNovelGenre ($selectedNovelTarget) partagé et recommandé sur BiblioBF." }
                             } else {
-                                description.ifBlank { "Document pédagogique pour la classe de $selectedGrade en $selectedSubject." }
+                                (description.ifBlank { "Document pédagogique pour la classe de $selectedGrade en $selectedSubject." }) + schoolPrefix
                             }
 
                             if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) {
@@ -1086,6 +1109,7 @@ fun UploadScreen(
                                 if (savedPaths.isEmpty()) {
                                     throw IllegalStateException("Impossible de charger les images sélectionnées.")
                                 }
+                                val extraKeywords = "${schoolOrigin.trim()} ${analysis.fullExtractedText}"
                                 val newDoc = repository.publishScannedImageDocument(
                                     userId = userId,
                                     authorName = finalAuthor,
@@ -1097,7 +1121,7 @@ fun UploadScreen(
                                     category = finalCategory,
                                     year = selectedYear,
                                     imageFilePaths = savedPaths,
-                                    extractedOcrText = analysis.fullExtractedText
+                                    extractedOcrText = extraKeywords
                                 )
                                 isUploading = false
                                 snackbarHostState.showSnackbar("Sujet numérisé et classé avec succès !")
@@ -1115,7 +1139,7 @@ fun UploadScreen(
                                     docType = finalDocType,
                                     category = finalCategory,
                                     year = selectedYear,
-                                    sampleContent = ocrAnalysisResult?.fullExtractedText ?: "",
+                                    sampleContent = "${schoolOrigin.trim()} ${ocrAnalysisResult?.fullExtractedText ?: ""}",
                                     fileName = selectedFileName,
                                     fileBytes = selectedFileBytes
                                 )

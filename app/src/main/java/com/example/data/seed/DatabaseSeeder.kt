@@ -9,9 +9,11 @@ object DatabaseSeeder {
         userDao: UserDao,
         documentDao: DocumentDao,
         badgeDao: BadgeDao,
-        notificationDao: NotificationDao
+        notificationDao: NotificationDao,
+        readingDao: ReadingDao? = null,
+        interactionDao: InteractionDao? = null
     ) {
-        // 1. Seed Users (Default student + 2 secure admin accounts)
+        // 1. Seed Users (Default student)
         val defaultStudent = UserEntity(
             id = "student_mohamed_1",
             email = "mohamedt@email.com",
@@ -29,45 +31,13 @@ object DatabaseSeeder {
             createdAt = System.currentTimeMillis() - 86400000L * 14
         )
 
-        // 2 secure admin accounts (passwords hashed on server-side architecture)
-        val admin1 = UserEntity(
-            id = "admin_bf_1",
-            email = "admin@bibliobf.org",
-            fullName = "Direction Pédagogique Bibliobf",
-            gradeLevel = "Terminale",
-            schoolName = "MENAPLN Burkina Faso",
-            city = "Ouagadougou",
-            seriesOrOption = "Enseignement Général & Technique",
-            preferredSubjects = "Toutes les matières",
-            role = "ADMIN",
-            profilePhotoUri = null,
-            isVerified = true,
-            isProfileCompleted = true,
-            createdAt = System.currentTimeMillis() - 86400000L * 60
-        )
-
-        val admin2 = UserEntity(
-            id = "admin_bf_2",
-            email = "inspecteur.ouaga@bibliobf.org",
-            fullName = "Inspecteur Académique MENAPLN",
-            gradeLevel = "Terminale",
-            schoolName = "Inspection Régionale du Centre",
-            city = "Ouagadougou",
-            seriesOrOption = "Enseignement Général",
-            preferredSubjects = "Toutes les matières",
-            role = "ADMIN",
-            profilePhotoUri = null,
-            isVerified = true,
-            isProfileCompleted = true,
-            createdAt = System.currentTimeMillis() - 86400000L * 60
-        )
-
         userDao.insertUser(defaultStudent)
-        userDao.insertUser(admin1)
-        userDao.insertUser(admin2)
 
         // 2. Seed Badges
         val badges = listOf(
+            // Bienvenue & Profil
+            BadgeEntity(id = "badge_welcome", code = "WELCOME_BF", title = "Bienvenue au Faso", description = "Compte élève actif sur BiblioBF", iconName = "verified", isUnlocked = true, unlockedAt = System.currentTimeMillis(), targetThreshold = 1, currentProgress = 1),
+
             // Lectures
             BadgeEntity(id = "badge_read_1", code = "FIRST_READ", title = "Premier Pas", description = "Consulter et lire votre 1er document", iconName = "auto_stories", targetThreshold = 1),
             BadgeEntity(id = "badge_read_5", code = "READ_5", title = "Lecteur Curieux", description = "Lire 5 fiches ou devoirs différents", iconName = "menu_book", targetThreshold = 5),
@@ -87,9 +57,39 @@ object DatabaseSeeder {
 
             // Régularité & Séries
             BadgeEntity(id = "badge_streak_3", code = "STREAK_3", title = "Discipline de Fer", description = "Étudier au moins 3 jours différents", iconName = "local_fire_department", targetThreshold = 3),
-            BadgeEntity(id = "badge_streak_7", code = "STREAK_7", title = "Flamme Olympique", description = "7 jours d'assiduité scolaire exemplaire", iconName = "whatshot", targetThreshold = 7)
+            BadgeEntity(id = "badge_streak_7", code = "STREAK_7", title = "Flamme Olympique", description = "7 jours d'assiduité scolaire exemplaire", iconName = "whatshot", targetThreshold = 7),
+
+            // Favoris & Téléchargements
+            BadgeEntity(id = "badge_fav_1", code = "FIRST_FAV", title = "Coup de Cœur", description = "Ajouter 1 document dans vos favoris", iconName = "favorite", targetThreshold = 1),
+            BadgeEntity(id = "badge_dl_1", code = "FIRST_DOWNLOAD", title = "Mode Hors-Ligne", description = "Télécharger 1 document pour réviser sans connexion", iconName = "download", targetThreshold = 1)
         )
         badgeDao.insertBadges(badges)
+
+        // Seed initial reading history so student has real functional progress
+        if (readingDao != null) {
+            readingDao.saveReadingProgress(
+                ReadingProgressEntity(
+                    id = "student_mohamed_1_read_1",
+                    userId = "student_mohamed_1",
+                    docId = "doc_init_read_1",
+                    lastPageRead = 3,
+                    totalPages = 4,
+                    isCompleted = false,
+                    lastReadTimestamp = System.currentTimeMillis() - 86400000L,
+                    readingTimeSeconds = 900 // 15 min
+                )
+            )
+        }
+        if (interactionDao != null) {
+            interactionDao.addFavorite(
+                FavoriteEntity(
+                    id = "student_mohamed_1_fav_1",
+                    userId = "student_mohamed_1",
+                    docId = "doc_init_read_1",
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
 
         // 3. Seed Notifications
         val notifications = listOf(
@@ -335,33 +335,18 @@ object DatabaseSeeder {
     }
 
     suspend fun purgeSeededNovels(documentDao: DocumentDao) {
-        val seededMockIds = listOf(
-            "doc_roman_une_si_longue_lettre",
-            "doc_roman_crepuscule_temps_anciens",
-            "doc_roman_enfant_noir",
-            "doc_roman_parachutage",
-            "doc_roman_soleils_independances",
-            "doc_roman_alchimiste",
-            "doc_roman_mystere_bobo",
-            "doc_roman_contes_savane",
-            "doc_bepc_math_2025_t1",
-            "doc_bepc_math_2025_corrig",
-            "doc_francais_3e_comp_2024",
-            "doc_svt_3e_cours_repro",
-            "doc_pc_3e_exos_electricite",
-            "doc_hg_3e_bepc_blanc_2025",
-            "doc_bac_philo_tle_2024",
-            "doc_bac_math_tle_d_2024",
-            "doc_6e_math_fractions",
-            "doc_2nde_pc_mouvement"
+        val testJunkIds = listOf(
+            "doc_test_1",
+            "doc_test_2",
+            "test_check_perm"
         )
-        for (id in seededMockIds) {
+        for (id in testJunkIds) {
             documentDao.deleteDocumentById(id)
         }
     }
 
     suspend fun seedNovelsIfMissing(documentDao: DocumentDao) {
-        // Automatic content generation disabled per user request
+        // Purge only junk test documents
         purgeSeededNovels(documentDao)
     }
 }

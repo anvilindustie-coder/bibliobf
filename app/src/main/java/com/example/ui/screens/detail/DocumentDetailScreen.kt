@@ -44,6 +44,7 @@ import com.example.ui.components.PdfCoverView
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.*
 import com.example.util.DocumentExportHelper
+import com.example.util.ExternalPdfLauncher
 import com.example.util.PdfStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,33 +101,41 @@ fun DocumentDetailScreen(
 
     // Helper: Launch the external PDF reader app via FileProvider if desired
     fun openPdfWithExternalApp(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/pdf")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(Intent.createChooser(intent, "Lire avec..."))
-        } catch (e: Exception) {
-            coroutineScope.launch {
-                snackbarHostState.showSnackbar("Aucune application de lecture PDF trouvée.")
-            }
-        }
+        ExternalPdfLauncher.launchChooser(context, file, document?.title)
     }
 
-    // Helper: Action triggered by "Lire le document" -> direct built-in reader!
+    val isScannedDocument = remember(document) {
+        ExternalPdfLauncher.isScannedDocument(document)
+    }
+
+    // Helper: Action triggered by "Lire"
     fun handleReadDocument(doc: DocumentEntity) {
         coroutineScope.launch {
             try {
                 repository.recordReadingSession(userId, doc.id, 1, doc.pageCount)
             } catch (_: Exception) {}
         }
-        onNavigateToReader(doc.id, 1)
+
+        if (isScannedDocument) {
+            // Lecture interne UNIQUEMENT pour les documents scannés
+            onNavigateToReader(doc.id, 1)
+        } else {
+            // Pour tous les fichiers PDF : ouverture HORS de l'application (choix du lecteur par l'utilisateur)
+            ExternalPdfLauncher.openPdfExternally(
+                context = context,
+                doc = doc,
+                scope = coroutineScope,
+                onStatusChange = { loading: Boolean, msg: String? ->
+                    isOpeningOrDownloading = loading
+                    statusMessage = msg
+                },
+                onError = { err: String ->
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar(err)
+                    }
+                }
+            )
+        }
     }
 
     Scaffold(
@@ -355,19 +364,47 @@ fun DocumentDetailScreen(
                                 color = Color.White
                             )
                         } else {
-                            Icon(
-                                imageVector = Icons.Filled.MenuBook,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Lire le document",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
+                            if (isScannedDocument) {
+                                Icon(
+                                    imageVector = Icons.Filled.DocumentScanner,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Lire le document scanné",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Ouvrir avec mon lecteur PDF",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
                         }
                     }
+
+                    Text(
+                        text = if (isScannedDocument) {
+                            "Lecture intégrée dans l'application pour les documents numérisés"
+                        } else {
+                            "S'ouvre dans votre application préférée (Google Drive, Adobe Acrobat, etc.)"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                    )
 
                     // DOWNLOAD PROGRESS & MANAGER CARD
                     val isActivelyDownloading = downloadStatus is DownloadStatus.Downloading
@@ -608,7 +645,7 @@ fun DocumentDetailScreen(
                         )
                     }
 
-                    // ASK AI ASSISTANT
+                    // ASK EDUCATIONAL TUTOR
                     FilledTonalButton(
                         onClick = { onNavigateToAiAssistant(doc.id, "Peux-tu m'expliquer les points clés de ce cours ?") },
                         modifier = Modifier
@@ -617,10 +654,10 @@ fun DocumentDetailScreen(
                             .testTag("btn_ask_ai_for_doc"),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
+                        Icon(Icons.Filled.School, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Poser une question à l'IA sur ce sujet",
+                            text = "Poser une question au tuteur sur ce sujet",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = SlateBluePrimary
