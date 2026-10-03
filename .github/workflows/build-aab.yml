@@ -20,6 +20,11 @@ jobs:
         with:
           gradle-version: current
 
+      - name: Lister les alias du keystore
+        run: keytool -list -keystore app/release.jks -storepass "$STORE_PASSWORD"
+        env:
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+
       - name: Générer l'AAB
         run: gradle bundleRelease
         env:
