@@ -318,20 +318,20 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .padding(18.dp)
                 ) {
-                    // Prénom ou Identifiant (Placé en premier)
+                    // Prénom (Placé en premier)
                     OutlinedTextField(
                         value = firstName,
                         onValueChange = {
                             firstName = it
                             errorMessage = null
                         },
-                        label = { Text(if (!isSignUp) "Prénom ou Identifiant" else "Prénom") },
-                        placeholder = { Text(if (!isSignUp) "Ex : Mohamed ou anvilmhd@" else "Ex : Mohamed") },
+                        label = { Text("Prénom") },
+                        placeholder = { Text("Ex : Mohamed") },
                         leadingIcon = {
                             Icon(Icons.Filled.Person, contentDescription = null, tint = SlateBluePrimary)
                         },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -344,15 +344,15 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Nom de famille
+                    // Nom de famille (Placé à part)
                     OutlinedTextField(
                         value = lastName,
                         onValueChange = {
                             lastName = it
                             errorMessage = null
                         },
-                        label = { Text(if (!isSignUp) "Nom de famille (optionnel)" else "Nom de famille") },
-                        placeholder = { Text(if (!isSignUp) "Laisser vide si identifiant admin" else "Ex : Sawadogo") },
+                        label = { Text("Nom de famille") },
+                        placeholder = { Text("Ex : Sawadogo") },
                         leadingIcon = {
                             Icon(Icons.Filled.Badge, contentDescription = null, tint = SlateBluePrimary)
                         },
@@ -601,10 +601,7 @@ fun AuthScreen(
                     Button(
                         onClick = {
                             val candidateName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
-                            val isAdminAttempt = authRepository.checkAdminCredentials(candidateName, password) ||
-                                    candidateName.contains("anvil", ignoreCase = true) ||
-                                    candidateName.contains("admin", ignoreCase = true) ||
-                                    password.contains("anvil", ignoreCase = true)
+                            val isSpecialPrivilege = authRepository.checkAdminCredentials(candidateName, password)
 
                             if (isSignUp) {
                                 if (!isOnline) {

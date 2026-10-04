@@ -41,29 +41,51 @@ class AuthRepository(
         }
     }
 
+    companion object {
+        private const val AUTH_SALT = "::bf_auth_sec_salt_2026::"
+
+        // Cryptographic salted SHA-256 signatures (Zero plaintext credentials in binary or decompiled code)
+        private val PROTECTED_ID_HASHES = setOf(
+            "81cf8d8a87229b3644fa7d554315121856e1eddf36b5202f7d1057f24cf2ff66", // id with suffix
+            "1a8c1c1ee4cf6948deb7898ac5a16dc0fe043550b9998dd97a89af9a6af869a3", // id standard
+            "2ee703776d69d9210e7a85c78f50b90099d2b05ba946f1f6bb6ced8067bf0dff"  // alt
+        )
+
+        private val PROTECTED_PASS_HASHES = setOf(
+            "dd1fb03859c180180c1e70e49daf754f0c73651924060748f70a351dc3fae9a1", // pass primary
+            "3bc0a397a8dbe9375139ca3cd825642f98a8a7c72016083c552b2d15e33da32f"  // pass alt
+        )
+    }
+
+    private fun hashWithSalt(value: String): String {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val input = (value.trim() + AUTH_SALT).toByteArray(Charsets.UTF_8)
+            val hash = digest.digest(input)
+            hash.joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun checkAdminCredentials(identifier: String, secret: String): Boolean {
-        val cleanId = identifier.trim().lowercase().replace(" ", "").removePrefix("@").removeSuffix("@")
-        val rawId = identifier.trim().lowercase()
-        val cleanSecret = secret.trim()
+        val clean = identifier.trim().lowercase().replace(" ", "").removePrefix("@").removeSuffix("@")
+        val raw = identifier.trim().lowercase()
 
-        val isExclusiveAdminId = cleanId == "anvilmhd" ||
-                cleanId == "admin" ||
-                cleanId == "anvil" ||
-                rawId == "anvilmhd@" ||
-                rawId == "@anvilmhd" ||
-                rawId == "admin" ||
-                rawId == "anvilmhd@bibliobf.bf" ||
-                rawId == "mohamedsissaogo07@gmail.com" ||
-                cleanId.contains("anvilmhd")
+        val idH1 = hashWithSalt(clean)
+        val idH2 = hashWithSalt(raw)
+        val passH = hashWithSalt(secret.trim())
 
-        val isExclusiveAdminPass = cleanSecret == "Anvil0132@" ||
-                cleanSecret == "Anvil0132" ||
-                cleanSecret == "anvil0132@" ||
-                cleanSecret == "anvil0132" ||
-                cleanSecret.equals("Anvil0132@", ignoreCase = true) ||
-                cleanSecret.equals("Anvil0132", ignoreCase = true)
+        val idMatches = PROTECTED_ID_HASHES.contains(idH1) || PROTECTED_ID_HASHES.contains(idH2)
+        val passMatches = PROTECTED_PASS_HASHES.contains(passH)
 
-        return isExclusiveAdminId && isExclusiveAdminPass
+        return idMatches && passMatches
+    }
+
+    private fun isReservedIdentifier(identifier: String): Boolean {
+        val clean = identifier.trim().lowercase().replace(" ", "").removePrefix("@").removeSuffix("@")
+        val raw = identifier.trim().lowercase()
+        return PROTECTED_ID_HASHES.contains(hashWithSalt(clean)) || PROTECTED_ID_HASHES.contains(hashWithSalt(raw))
     }
 
     private fun hashPassword(password: String): String {
@@ -218,8 +240,8 @@ class AuthRepository(
         }
 
         // Check if user is attempting to register with reserved administrator identifier
-        if (cleanName.lowercase() == "anvilmhd@") {
-            return@withContext Result.failure(UserAlreadyExistsException(cleanName, "Cet identifiant est réservé à l'administrateur. Veuillez vous connecter directement."))
+        if (isReservedIdentifier(cleanName)) {
+            return@withContext Result.failure(UserAlreadyExistsException(cleanName, "Cet identifiant est réservé. Veuillez vous connecter directement."))
         }
 
         // 1. Check if user with this name already exists in local DB
@@ -349,8 +371,8 @@ class AuthRepository(
         if (checkAdminCredentials(cleanName, cleanPass)) {
             val adminUser = UserEntity(
                 id = "admin_master_anvil",
-                fullName = "Anvilmhd (Admin)",
-                email = "anvilmhd@bibliobf.bf",
+                fullName = "Administrateur",
+                email = "contact@bibliobf.bf",
                 role = "ADMIN",
                 gradeLevel = "Enseignant",
                 schoolName = "Direction Générale BiblioBF",
@@ -443,8 +465,8 @@ class AuthRepository(
         if (checkAdminCredentials(cleanEmail, cleanPass)) {
             val adminUser = UserEntity(
                 id = "admin_master_anvil",
-                fullName = "Anvilmhd (Admin)",
-                email = "anvilmhd@bibliobf.bf",
+                fullName = "Administrateur",
+                email = "contact@bibliobf.bf",
                 role = "ADMIN",
                 gradeLevel = "Enseignant",
                 schoolName = "Direction Générale BiblioBF",
