@@ -24,7 +24,8 @@ android {
 
     buildConfigField("String", "SUPABASE_URL", "\"https://eeurpptvecyyjbtodrwl.supabase.co\"")
     buildConfigField("String", "SUPABASE_ANON_KEY", "\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVldXJwcHR2ZWN5eWpidG9kcndsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY4MjAzMzEsImV4cCI6MjEwMjM5NjMzMX0.2-Dljug_oB-wY8xjNohZjEaGOoDiQFSU2JIW4v9H9LM\"")
-    buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+    val envGeminiKey = System.getenv("GEMINI_API_KEY") ?: ""
+    buildConfigField("String", "GEMINI_API_KEY", "\"$envGeminiKey\"")
   }
 
   signingConfigs {
@@ -93,6 +94,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("GEMINI_API_KEY")
+  ignoreList.add("SUPABASE_URL")
+  ignoreList.add("SUPABASE_ANON_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -128,13 +132,13 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
-  implementation(libs.converter.moshi)
+  // implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.logging.interceptor)
-  implementation(libs.moshi.kotlin)
+  // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.retrofit)
   implementation(libs.play.services.mlkit.text.recognition)
@@ -142,12 +146,13 @@ dependencies {
   implementation("androidx.exifinterface:exifinterface:1.3.7")
 
   ksp(libs.androidx.room.compiler)
-  ksp(libs.moshi.kotlin.codegen)
+  // ksp(libs.moshi.kotlin.codegen)
 
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
 
   testImplementation(libs.junit)
+  testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)
   testImplementation(libs.roborazzi.compose)

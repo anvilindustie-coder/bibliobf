@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -217,18 +218,18 @@ fun DocumentDetailScreen(
                     .verticalScroll(rememberScrollState())
                     .testTag("screen_document_detail")
             ) {
-                // 1. PROMINENT BOOK COVER SECTION (Centered, high-contrast, beautiful frame)
+                // 1. PROMINENT BOOK COVER SECTION
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 16.dp),
+                        .padding(top = 12.dp, bottom = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
                         modifier = Modifier
                             .width(180.dp)
                             .height(245.dp)
-                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                            .shadow(12.dp, RoundedCornerShape(18.dp))
                             .clip(RoundedCornerShape(18.dp))
                             .border(
                                 BorderStroke(1.5.dp, if (isDark) Color(0x5538BDF8) else Color(0x330EA5E9)),
@@ -250,7 +251,7 @@ fun DocumentDetailScreen(
                     }
                 }
 
-                // 2. DOCUMENT INFO & BADGES
+                // 2. ESSENTIAL DOCUMENT INFO (Title & Key Student Tags)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -262,149 +263,75 @@ fun DocumentDetailScreen(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                    // Badges Row (Niveau, Matière, Année, Type)
+                    // Only 2 essential student tags (Classe & Matière)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         DetailChip(label = doc.gradeLevel, color = SlateBlueContainer, textColor = SlateBluePrimary)
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         DetailChip(label = doc.subject, color = MaterialTheme.colorScheme.surfaceVariant, textColor = MaterialTheme.colorScheme.onSurface)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        DetailChip(label = "${doc.year}", color = BibliobfYellowContainer, textColor = BibliobfYellowDark)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        DetailChip(label = doc.category, color = SlateBluePrimary.copy(alpha = 0.15f), textColor = SlateBluePrimary)
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Auteur / Ministère : ${doc.authorName}",
-                        fontSize = 12.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                        textAlign = TextAlign.Center
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 3. STATS BAR (Notes, Téléchargements, Pages, Taille)
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp, horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceAround,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        StatItem(
-                            icon = if (doc.rating > 0f) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                            label = if (doc.rating > 0f) String.format(java.util.Locale.US, "%.1f / 5", doc.rating) else "Non noté",
-                            sublabel = AppStrings.t("detail_rating"),
-                            tint = if (doc.rating > 0f) BibliobfYellow else (if (isDark) DarkTextTertiary else LightTextTertiary),
-                            onClick = {
-                                selectedRatingDialogStars = userRating ?: 5
-                                showRatingDialog = true
-                            },
-                            modifier = Modifier.testTag("stat_item_rating")
-                        )
-                        StatItem(icon = Icons.Filled.FileDownload, label = "${doc.downloadCount}", sublabel = "Téléchargements", tint = SlateBluePrimary)
-                        StatItem(icon = Icons.Filled.MenuBook, label = "${doc.pageCount} pages", sublabel = "Volume", tint = SlateBluePrimary)
-                        StatItem(icon = Icons.Filled.Storage, label = doc.fileSizeFormatted, sublabel = "Taille", tint = if (isDark) DarkTextSecondary else LightTextSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                // 4. PRIMARY ACTION BUTTONS
+                // 3. PRIMARY ACTION BUTTONS (Directly accessible to students)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // MAIN ACTION: "LIRE LE DOCUMENT" (DIRECT EXTERNAL VIEWER OPENING)
+                    // MAIN ACTION: "LIRE"
                     Button(
                         onClick = { handleReadDocument(doc) },
                         enabled = !isOpeningOrDownloading,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .shadow(8.dp, RoundedCornerShape(16.dp))
+                            .height(52.dp)
+                            .shadow(4.dp, RoundedCornerShape(14.dp))
                             .testTag("btn_read_pdf"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SlateBluePrimary,
                             disabledContainerColor = SlateBluePrimary.copy(alpha = 0.6f)
                         ),
-                        shape = RoundedCornerShape(16.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         if (isOpeningOrDownloading) {
                             CircularProgressIndicator(
                                 color = Color.White,
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.5.dp
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = statusMessage ?: "Ouverture du lecteur PDF...",
+                                text = statusMessage ?: "Ouverture...",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                         } else {
-                            if (isScannedDocument) {
-                                Icon(
-                                    imageVector = Icons.Filled.DocumentScanner,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Lire le document scanné",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Ouvrir avec mon lecteur PDF",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
+                            Icon(
+                                imageVector = if (isScannedDocument) Icons.Filled.DocumentScanner else Icons.Filled.MenuBook,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Lire",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
                     }
-
-                    Text(
-                        text = if (isScannedDocument) {
-                            "Lecture intégrée dans l'application pour les documents numérisés"
-                        } else {
-                            "S'ouvre dans votre application préférée (Google Drive, Adobe Acrobat, etc.)"
-                        },
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 4.dp)
-                    )
 
                     // DOWNLOAD PROGRESS & MANAGER CARD
                     val isActivelyDownloading = downloadStatus is DownloadStatus.Downloading
@@ -459,9 +386,9 @@ fun DocumentDetailScreen(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = when (val s = downloadStatus) {
-                                                is DownloadStatus.Downloading -> if (s.isResuming) "Reprise du téléchargement..." else "Téléchargement en cours..."
-                                                is DownloadStatus.Paused -> "Téléchargement en pause"
-                                                is DownloadStatus.Failed -> "Téléchargement interrompu"
+                                                is DownloadStatus.Downloading -> if (s.isResuming) "Reprise..." else "Téléchargement..."
+                                                is DownloadStatus.Paused -> "En pause"
+                                                is DownloadStatus.Failed -> "Interrompu"
                                                 else -> "Téléchargement"
                                             },
                                             fontSize = 13.sp,
@@ -530,7 +457,7 @@ fun DocumentDetailScreen(
                                         is DownloadStatus.Paused -> {
                                             val mbCur = String.format(java.util.Locale.US, "%.1f", s.bytesDownloaded.toFloat() / (1024 * 1024))
                                             val mbTot = if (s.totalBytes > 0) String.format(java.util.Locale.US, "%.1f Mo", s.totalBytes.toFloat() / (1024 * 1024)) else doc.fileSizeFormatted
-                                            "$mbCur / $mbTot sauvegardés"
+                                            "$mbCur / $mbTot"
                                         }
                                         is DownloadStatus.Failed -> s.message
                                         else -> ""
@@ -557,7 +484,7 @@ fun DocumentDetailScreen(
                                                     AppDownloadManager.startDownload(context, userId, doc) { success ->
                                                         if (success) {
                                                             coroutineScope.launch {
-                                                                snackbarHostState.showSnackbar("Téléchargement terminé avec succès !")
+                                                                snackbarHostState.showSnackbar("Téléchargement terminé !")
                                                             }
                                                         }
                                                     }
@@ -585,17 +512,17 @@ fun DocumentDetailScreen(
                         onClick = {
                             coroutineScope.launch {
                                 if (isImageDoc) {
-                                    snackbarHostState.showSnackbar("Ce document numérisé est déjà disponible hors ligne sur votre appareil.")
+                                    snackbarHostState.showSnackbar("Document disponible hors ligne.")
                                 } else if (isDownloadedEffective) {
                                     repository.removeDownload(context, userId, doc.id)
-                                    snackbarHostState.showSnackbar("Document retiré du stockage hors ligne.")
+                                    snackbarHostState.showSnackbar("Document retiré du stockage.")
                                 } else if (isActivelyDownloading) {
                                     AppDownloadManager.pauseDownload(doc.id)
                                 } else if (isPaused || isFailed) {
                                     AppDownloadManager.startDownload(context, userId, doc) { success ->
                                         if (success) {
                                             coroutineScope.launch {
-                                                snackbarHostState.showSnackbar("Document prêt pour la révision hors ligne !")
+                                                snackbarHostState.showSnackbar("Document enregistré hors ligne !")
                                             }
                                         }
                                     }
@@ -603,9 +530,9 @@ fun DocumentDetailScreen(
                                     AppDownloadManager.startDownload(context, userId, doc) { success ->
                                         coroutineScope.launch {
                                             if (success) {
-                                                snackbarHostState.showSnackbar("Document prêt pour la révision hors ligne !")
+                                                snackbarHostState.showSnackbar("Document enregistré hors ligne !")
                                             } else {
-                                                snackbarHostState.showSnackbar("Erreur lors du téléchargement. Vous pourrez reprendre ultérieurement.")
+                                                snackbarHostState.showSnackbar("Erreur de téléchargement.")
                                             }
                                         }
                                     }
@@ -614,7 +541,7 @@ fun DocumentDetailScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_download_offline"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -626,7 +553,7 @@ fun DocumentDetailScreen(
                                 isDownloadedEffective -> Icons.Filled.CheckCircle
                                 isActivelyDownloading -> Icons.Filled.Pause
                                 isPaused -> Icons.Filled.PlayArrow
-                                else -> Icons.Filled.FileDownload
+                                else -> Icons.Filled.CloudDownload
                             },
                             contentDescription = null,
                             tint = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary,
@@ -635,13 +562,15 @@ fun DocumentDetailScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = when {
-                                isDownloadedEffective -> "Disponible hors connexion"
-                                isActivelyDownloading -> "Mettre en pause le téléchargement"
-                                isPaused -> "Reprendre le téléchargement (${doc.fileSizeFormatted})"
-                                else -> "Sauvegarder hors ligne (${doc.fileSizeFormatted})"
+                                isDownloadedEffective -> "Enregistré"
+                                isActivelyDownloading -> "Pause"
+                                isPaused -> "Reprendre"
+                                else -> "Télécharger"
                             },
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -650,24 +579,26 @@ fun DocumentDetailScreen(
                         onClick = { onNavigateToAiAssistant(doc.id, "Peux-tu m'expliquer les points clés de ce cours ?") },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_ask_ai_for_doc"),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Filled.School, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
+                        Icon(Icons.Filled.Psychology, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Poser une question au tuteur sur ce sujet",
-                            fontSize = 13.sp,
+                            text = "Tuteur IA",
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = SlateBluePrimary
+                            color = SlateBluePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 4 bis. INTERACTIVE RATING CARD (JUSQU'À 5 ÉTOILES)
+                // 4. INTERACTIVE RATING CARD
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -686,7 +617,7 @@ fun DocumentDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Row(
@@ -703,40 +634,28 @@ fun DocumentDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = AppStrings.t("detail_rate_document"),
+                                    text = "Évaluation",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.5.sp,
+                                    fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (doc.rating > 0f) BibliobfYellow.copy(alpha = 0.15f) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0))
-                            ) {
-                                Text(
-                                    text = if (doc.rating > 0f) String.format(java.util.Locale.US, "%.1f / 5", doc.rating) else "Aucun avis",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.sp,
-                                    color = if (doc.rating > 0f) (if (isDark) Color(0xFFFDE047) else Color(0xFFB45309)) else (if (isDark) DarkTextSecondary else LightTextSecondary),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                            if (doc.rating > 0f) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BibliobfYellow.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        text = String.format(java.util.Locale.US, "%.1f / 5", doc.rating),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp,
+                                        color = if (isDark) Color(0xFFFDE047) else Color(0xFFB45309),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Text(
-                            text = if (userRating != null) {
-                                AppStrings.t("detail_your_rating").format(userRating)
-                            } else {
-                                AppStrings.t("detail_not_rated_yet")
-                            },
-                            fontSize = 12.5.sp,
-                            color = if (userRating != null) BibliobfYellow else if (isDark) DarkTextSecondary else LightTextSecondary,
-                            fontWeight = if (userRating != null) FontWeight.Bold else FontWeight.Normal,
-                            textAlign = TextAlign.Center
-                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -757,14 +676,14 @@ fun DocumentDetailScreen(
                                         }
                                     },
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(40.dp)
                                         .testTag("btn_star_$star")
                                 ) {
                                     Icon(
                                         imageVector = if (isSelected) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                         contentDescription = "Noter $star sur 5",
                                         tint = if (isSelected) BibliobfYellow else if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8),
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(28.dp)
                                     )
                                 }
                             }
@@ -772,30 +691,147 @@ fun DocumentDetailScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // 5. DESCRIPTION CARD
+                // 5. DESCRIPTION CARD (if present)
+                if (doc.description.isNotBlank()) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Description",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = doc.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                lineHeight = 20.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                // 6. TECHNICAL & SECONDARY INFORMATIONS CARD (Placed at bottom, vertically arranged without horizontal crowding)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Text(
-                            text = "À propos de ce document",
+                            text = "Informations",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = doc.description,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                            lineHeight = 21.sp
-                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        // Auteur (with clean multi-line wrapping if long)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Auteur",
+                                fontSize = 11.5.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = doc.authorName.ifBlank { "Non renseigné" },
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true
+                            )
+                        }
+
+                        // Année
+                        if (doc.year > 0) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Année",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${doc.year}",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Pages
+                        if (doc.pageCount > 0) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Nombre de pages",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${doc.pageCount} pages",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Taille du fichier
+                        if (doc.fileSizeFormatted.isNotBlank()) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Taille",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = doc.fileSizeFormatted,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Téléchargements
+                        if (doc.downloadCount > 0) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Téléchargements",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${doc.downloadCount}",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -999,34 +1035,5 @@ private fun DetailChip(label: String, color: Color, textColor: Color) {
             fontWeight = FontWeight.Bold,
             color = textColor
         )
-    }
-}
-
-@Composable
-private fun StatItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    sublabel: String,
-    tint: Color,
-    onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = if (onClick != null) {
-            modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onClick)
-                .padding(4.dp)
-        } else {
-            modifier.padding(4.dp)
-        }
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-        }
-        Text(sublabel, fontSize = 10.5.sp, color = if (ThemeState.isDarkMode) DarkTextSecondary else LightTextSecondary)
     }
 }

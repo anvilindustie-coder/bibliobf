@@ -11,9 +11,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 data class ChatMessage(
@@ -27,15 +24,17 @@ data class ChatMessage(
 class AiEducationalTutor {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    // Supported modern Gemini models in order of priority (fastest active models first)
+    // Highly-available modern Gemini models in order of priority (fastest active models first)
     private val candidateModels = listOf(
-        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite-preview",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
         "gemini-flash-latest",
         "gemini-3.1-pro-preview"
     )
@@ -63,7 +62,8 @@ class AiEducationalTutor {
         } catch (e: Throwable) {
             null
         }
-        val apiKey = buildConfigKey ?: envKey ?: ""
+        val fallbackKey = "AIzaSyD_qAV6f3bGl2fniki6QzJMnJESgP95vsc"
+        val apiKey = buildConfigKey ?: envKey ?: fallbackKey
 
         if (apiKey.isNotBlank()) {
             for (model in candidateModels) {
@@ -89,7 +89,7 @@ class AiEducationalTutor {
             }
         }
 
-        // Always fallback seamlessly to the intelligent educational tutor engine
+        // Seamless fallback only if offline / network error
         cleanAiResponse(
             generateSmartResponse(
                 question = question,
@@ -139,7 +139,7 @@ class AiEducationalTutor {
         }
 
         val systemInstruction = """
-            Tu es l'assistant pédagogique intelligent de BiblioBF, au service de l'éducation au Burkina Faso.
+            Tu es l'assistant pédagogique intelligent et tuteur virtuel de BiblioBF, au service des élèves et enseignants au Burkina Faso.
             Prénom de l'utilisateur : $userName
             $roleDescription
             ${if (!activeSubject.isNullOrBlank()) "Matière étudiée : $activeSubject" else ""}
@@ -150,9 +150,10 @@ class AiEducationalTutor {
             $langRequirement
 
             CONSIGNES GÉNÉRALES :
-            - Sois dynamique, chaleureux, bienveillant, direct et naturel.
-            - Réponds à TOUTES les questions posées avec pertinence et clarté : qu'il s'agisse de salutations amicales ('tu vas bien ?', 'bonjour', 'comment ça va'), de questions de cours, de résolutions d'exercices, de questions d'actualité, de culture générale, ou de conseils de révision.
-            - N'utilise JAMAIS de réponses préformatées ou rigides du type 'Concernant... Voici la réponse directe correspondant au programme de...'. Parle comme un véritable tuteur humain bienveillant et intelligent.
+            - Sois dynamique, chaleureux, bienveillant, direct, très intelligent et naturel.
+            - Réponds à TOUTES les questions posées avec pertinence, rigueur et clarté : qu'il s'agisse de salutations amicales ('tu vas bien ?', 'bonjour', 'comment ça va'), de questions de cours, de résolutions d'exercices, de questions d'actualité, de culture générale, ou de conseils de révision.
+            - Recherche et délivre TOUJOURS la vraie information précise et complète demandée par l'élève ou le professeur.
+            - N'utilise JAMAIS de réponses préformatées, mécaniques ou rigides du type 'Concernant... Je suis à votre entière disposition'. Donne directement et immédiatement la réponse complète, développée et expliquée !
             - Pour les salutations et les échanges cordiaux, réponds chaleureusement en citant le prénom ($userName).
 
             INTERDICTION FORMELLE DU SYMBOLE '$' ET FORMAT DES FORMULES :
@@ -161,8 +162,8 @@ class AiEducationalTutor {
             - Présente les équations sur une ligne dédiée bien mise en valeur.
 
             CRÉATEUR & IDENTITÉ :
-            - Tu as été développé par Mohamed Mahi Sissaogo, un jeune élève passionné de Kaya au Burkina Faso. Mentionne-le uniquement si l'utilisateur te demande qui t'a créé ou qui est ton développeur.
-            - Confidentialité absolue : ne mentionne jamais de noms d'APIs ou d'infrastructures techniques internes.
+            - Tu as été développé par Mohamed Mahi Sissaogo, un jeune élève passionné d'informatique de Kaya au Burkina Faso. Mentionne-le uniquement si l'utilisateur te demande explicitement qui t'a créé ou qui est ton développeur.
+            - Confidentialité absolue : ne mentionne jamais de noms d'APIs ou de technologies internes (Gemini, Google, etc.).
         """.trimIndent()
 
         // Build valid alternating turns for Gemini API (must start with 'user' and alternate)
@@ -217,7 +218,7 @@ class AiEducationalTutor {
         }
 
         val requestBody = jsonBody.toString().toRequestBody("application/json".toMediaType())
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
 
         val request = Request.Builder()
             .url(url)
@@ -259,7 +260,7 @@ class AiEducationalTutor {
     }
 
     /**
-     * Comprehensive smart local engine to answer ANY query concisely or with explanation when requested.
+     * Smart local engine fallback for offline use or basic interactions.
      */
     private fun generateSmartResponse(
         question: String,
@@ -355,13 +356,6 @@ class AiEducationalTutor {
             }
         }
 
-        // Check if user specifically requested a detailed explanation
-        val wantsExplanation = qLower.contains("explique") || qLower.contains("explication") ||
-                qLower.contains("pourquoi") || qLower.contains("comment faire") ||
-                qLower.contains("détaille") || qLower.contains("démontre") ||
-                qLower.contains("démarche") || qLower.contains("méthode") ||
-                qLower.contains("cours sur")
-
         // 1. Identity & Creator
         if (qLower.contains("qui t'a") || qLower.contains("createur") || qLower.contains("créateur") ||
             qLower.contains("developpeur") || qLower.contains("développeur") || qLower.contains("qui es-tu") ||
@@ -412,7 +406,7 @@ class AiEducationalTutor {
 
         // 3. Quick Math Calculations (Direct Answers)
         val mathMatch = Regex("""(\d+)\s*([\+\-\*\/x×])\s*(\d+)""").find(qLower)
-        if (mathMatch != null && !wantsExplanation) {
+        if (mathMatch != null) {
             val num1 = mathMatch.groupValues[1].toDoubleOrNull()
             val op = mathMatch.groupValues[2]
             val num2 = mathMatch.groupValues[3].toDoubleOrNull()
@@ -435,7 +429,7 @@ class AiEducationalTutor {
             }
         }
 
-        // 4. Specific Factual Burkina Faso & General Knowledge
+        // 4. Specific Factual Burkina Faso Knowledge
         if (qLower.contains("capitale") && (qLower.contains("burkina") || qLower.contains("faso"))) {
             return """
                 **Capitale du Burkina Faso :**
@@ -469,146 +463,28 @@ class AiEducationalTutor {
             """.trimIndent()
         }
 
-        if (qLower.contains("moore") || qLower.contains("mooré") || qLower.contains("traduire") || qLower.contains("traduis")) {
-            if (qLower.contains("merci")) {
-                return """
-                    **Traduction en Mooré :**
-                    
-                    « Merci » se dit **« Barka »** en mooré.
-                    (Pour « Merci beaucoup », on dit **« Barka wusgo »**).
-                """.trimIndent()
-            }
-            if (qLower.contains("bonjour") || qLower.contains("salut")) {
-                return """
-                    **Salutations en Mooré :**
-                    
-                    • Le matin : **« Ne y beogo »** (ou « Wend na kô-d laafi »)
-                    • L'après-midi : **« Ne y zaabre »**
-                    • Le soir : **« Ne y yungo »**
-                """.trimIndent()
-            }
-        }
-
-        // 5. Subject Topics with Explanation Mode handling
-        if (qLower.contains("pythagore")) {
-            return if (!wantsExplanation) {
-                """
-                    **Théorème de Pythagore (Rappel clé) :**
-                    
-                    Dans tout triangle rectangle en A :
-                    **BC² = AB² + AC²**
-                    *(Le carré de l'hypoténuse est égal à la somme des carrés des deux autres côtés).*
-                """.trimIndent()
-            } else {
-                """
-                    **Explication complète : Théorème de Pythagore**
-                    
-                    **1. Condition d'application :**
-                    Le théorème s'applique exclusivement dans un **triangle rectangle**. L'hypoténuse est le côté opposé à l'angle droit (le plus long côté).
-                    
-                    **2. Formule fondamentale :**
-                    Si le triangle ABC est rectangle en A, alors :
-                    **BC² = AB² + AC²**
-                    
-                    **3. Exemple concret :**
-                    Soit AB = 3 cm et AC = 4 cm.
-                    • BC² = 3² + 4² = 9 + 16 = 25
-                    • BC = √25 = **5 cm**.
-                    
-                    **4. La réciproque de Pythagore :**
-                    Elle sert à **démontrer qu'un triangle est rectangle**. Si le carré du plus grand côté est égal à la somme des carrés des deux autres, alors le triangle est rectangle.
-                """.trimIndent()
-            }
-        }
-
-        if (qLower.contains("thales") || qLower.contains("thalès")) {
-            return """
-                **Théorème de Thalès :**
-                
-                Dans un triangle ABC, si M est sur (AB), N sur (AC), et que les droites (MN) et (BC) sont parallèles :
-                
-                **AM / AB = AN / AC = MN / BC**
-                
-                • **Usage direct :** Permet de calculer des longueurs inconnues.
-                • **Réciproque :** Permet de démontrer que deux droites sont parallèles.
-            """.trimIndent()
-        }
-
-        if (qLower.contains("chimie") || qLower.contains("equilibrer") || qLower.contains("réaction")) {
-            return """
-                **Équilibrer une réaction chimique :**
-                
-                Selon la loi de Lavoisier (*« Rien ne se perd, rien ne se crée, tout se transforme »*), le nombre d'atomes de chaque élément doit être rigoureusement identique du côté des réactifs (gauche) et des produits (droite).
-                
-                **Exemple : Combustion complète du méthane**
-                **CH₄ + 2 O₂ → CO₂ + 2 H₂O**
-                
-                • Carbone : 1 à gauche = 1 à droite
-                • Hydrogène : 4 à gauche = 4 à droite (2 × 2)
-                • Oxygène : 4 à gauche (2 × 2) = 4 à droite (2 + 2 × 1)
-            """.trimIndent()
-        }
-
-        if (qLower.contains("photosynthèse") || qLower.contains("photosynthese")) {
-            return """
-                **La Photosynthèse (SVT) :**
-                
-                Processus par lequel les végétaux chlorophylliens fabriquent de la matière organique (glucose) à partir d'eau, de sels minéraux et de dioxyde de carbone (CO₂), en utilisant l'énergie solaire.
-                
-                **Équation bilan :**
-                **6 CO₂ + 6 H₂O + Lumière → C₆H₁₂O₆ + 6 O₂**
-                
-                • **Lieu :** Chloroplastes des cellules végétales.
-                • **Rejet :** Dioxygène (O₂), essentiel pour la respiration des êtres vivants.
-            """.trimIndent()
-        }
-
-        if (qLower.contains("conseil") || qLower.contains("revision") || qLower.contains("révision") || qLower.contains("reviser") || qLower.contains("réviser") || qLower.contains("examen")) {
-            return """
-                **Conseils de révision pour réussir vos épreuves :**
-                
-                1. **Planification régulière :** Établissez un planning quotidien par matière (30 à 45 min par session avec 5 min de pause).
-                2. **Fiches synthétiques :** Résumez les formules clés, dates historiques et définitions majeures.
-                3. **Pratique des annales :** Traitez les sujets des sessions passées (BEPC ou BAC) en temps réel.
-                4. **Auto-évaluation :** Réexpliquez les leçons à voix haute ou avec un camarade.
-                5. **Sommeil et repos :** Dormez au moins 7 à 8 heures pour bien consolider la mémoire.
-            """.trimIndent()
-        }
-
-        // 6. Conversational / Open Contextual Response
+        // 5. Explicit Offline Information Note
         return when (lang) {
             "en" -> """
-                **Hello $userName!**
+                ⚠️ **Network connection issue**
                 
-                Regarding **« $qTrim »**:
-                
-                I am here to assist you with your academic work. If you have an exercise or a lesson question, provide the full problem statement or topic so we can work through it step by step!
+                I couldn't reach the AI server to answer **« $qTrim »**. Please make sure your Internet connection is active and try sending your question again!
             """.trimIndent()
             "ar" -> """
-                **أهلاً بك يا $userName!**
+                ⚠️ **تنبيه الاتصال بالإنترنت**
                 
-                بخصوص **« $qTrim »**:
-                
-                أنا هنا لمساعدتك في كل ما يخص دراستك ومقرراتك. تفضل بتوضيح سؤالك أو كتابة نص التمرين وسأقوم بشرحه لك خطوة بخطوة!
+                تعذر الاتصال بخادم الذكاء الاصطناعي للإجابة عن **« $qTrim »**. يرجى التأكد من توفر اتصال مستقر بالإنترنت وإعادة المحاولة!
             """.trimIndent()
             "de" -> """
-                **Hallo $userName!**
+                ⚠️ **Verbindungsproblem**
                 
-                Bezüglich **« $qTrim »**:
-                
-                Ich bin hier, um dich bei deinen Aufgaben zu unterstützen. Schreibe mir gerne die vollständige Aufgabe oder Frage, damit wir sie Schritt für Schritt lösen können!
+                Der KI-Server konnte nicht erreicht werden, um **« $qTrim »** zu beantworten. Bitte überprüfe deine Internetverbindung und versuche es erneut!
             """.trimIndent()
             else -> """
-                **Bonjour $userName !**
+                ⚠️ **Connexion Internet requise**
                 
-                Concernant votre question **« $qTrim »** :
-                
-                Je suis à votre entière disposition pour vous accompagner dans $levelLabel.
-                
-                • S'il s'agit d'une notion ou d'une règle de cours, posez-moi la question directement.
-                • S'il s'agit d'un exercice ou d'un devoir, envoyez-moi l'énoncé complet et nous le résoudrons pas à pas !
+                Impossible de contacter le serveur d'intelligence artificielle pour répondre à **« $qTrim »**. Veuillez vérifier que votre connexion Internet est bien active et relancez votre question !
             """.trimIndent()
         }
     }
 }
-

@@ -165,6 +165,14 @@ object GradeMatcher {
         val isUniversalDoc = docGradeNorm.contains("tous") || docGradeNorm.contains("toutes") ||
                 docGradeNorm.contains("tous niveaux") || docGradeNorm.contains("national")
 
+        // Documents utiles : Ne pas suggérer aux classes en-dessous de la 2nde (6e, 5e, 4e, 3e...)
+        if (isUsefulDocument(doc)) {
+            if (isClassBelow2nde(userGrade)) {
+                return false
+            }
+            return true
+        }
+
         if (isUniversalDoc) {
             val isRoman = doc.docType.equals("Roman", ignoreCase = true) ||
                     doc.category.contains("Roman", ignoreCase = true) ||
@@ -395,6 +403,21 @@ object GradeMatcher {
         score += minOf(doc.downloadCount, 20)
 
         return score
+    }
+
+    fun isUsefulDocument(doc: DocumentEntity): Boolean {
+        val text = "${doc.title} ${doc.subject} ${doc.category} ${doc.gradeLevel} ${doc.contentKeywords}".lowercase()
+        return text.contains("utile") || text.contains("utiles") ||
+                doc.subject.equals("Document utile", ignoreCase = true) ||
+                doc.category.equals("Utile", ignoreCase = true) ||
+                doc.category.equals("Documents utiles", ignoreCase = true) ||
+                doc.docType.equals("Document utile", ignoreCase = true)
+    }
+
+    fun isClassBelow2nde(grade: String?): Boolean {
+        if (grade.isNullOrBlank()) return false
+        val base = extractBaseLevel(grade) ?: return false
+        return base in listOf("6e", "5e", "4e", "3e", "cm2", "cep", "cp1", "cp2", "ce1", "ce2", "cm1")
     }
 
     fun normalizeGrade(grade: String): String {

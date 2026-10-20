@@ -28,9 +28,10 @@ import kotlinx.coroutines.launch
         UserSettingsEntity::class,
         SentNotificationLogEntity::class,
         DocumentRatingEntity::class,
-        SubjectEntity::class
+        SubjectEntity::class,
+        DocumentRequestEntity::class
     ],
-    version = 9,
+    version = 11,
     exportSchema = false
 )
 abstract class BibliobfDatabase : RoomDatabase() {
@@ -44,6 +45,7 @@ abstract class BibliobfDatabase : RoomDatabase() {
     abstract fun userSettingsDao(): UserSettingsDao
     abstract fun sentNotificationLogDao(): SentNotificationLogDao
     abstract fun subjectDao(): SubjectDao
+    abstract fun documentRequestDao(): DocumentRequestDao
 
     companion object {
         @Volatile
@@ -90,6 +92,35 @@ abstract class BibliobfDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `reports` ADD COLUMN `reporterUserName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `reports` ADD COLUMN `publisherId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `reports` ADD COLUMN `publisherName` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `document_requests` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `queryTitle` TEXT NOT NULL,
+                        `studentId` TEXT NOT NULL,
+                        `studentName` TEXT NOT NULL,
+                        `studentGrade` TEXT NOT NULL,
+                        `requestedAt` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `fulfilledDocId` TEXT DEFAULT NULL,
+                        `fulfilledDocTitle` TEXT DEFAULT NULL,
+                        `isNotified` INTEGER NOT NULL
+                    )
+                """)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_document_requests_requestedAt` ON `document_requests` (`requestedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_document_requests_queryTitle` ON `document_requests` (`queryTitle`)")
+            }
+        }
+
         fun getInstance(context: Context): BibliobfDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -97,7 +128,7 @@ abstract class BibliobfDatabase : RoomDatabase() {
                     BibliobfDatabase::class.java,
                     "bibliobf_database.db"
                 )
-                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .fallbackToDestructiveMigration()
                 .allowMainThreadQueries()
                 .build()

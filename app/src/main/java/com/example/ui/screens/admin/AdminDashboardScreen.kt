@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +53,7 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.StudentAvatar
 import com.example.ui.theme.*
 import com.example.util.PdfThumbnailHelper
 import kotlinx.coroutines.Dispatchers
@@ -81,8 +83,20 @@ fun AdminDashboardScreen(
         (allSubjectsList.map { it.name } + EducationTaxonomy.SUBJECTS).distinct().sorted()
     }
 
+    val allDocumentRequests by repository.getAllDocumentRequests().collectAsStateWithLifecycle(initialValue = emptyList())
+    val pendingRequestsCount by repository.getPendingDocumentRequestsCount().collectAsStateWithLifecycle(initialValue = 0)
+    val topRequestedDocs by repository.getTopRequestedDocuments(5).collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // --- Document Requests Management State ---
+    var requestFilterStatus by remember { mutableStateOf("ALL") } // "ALL", "PENDING", "FULFILLED"
+    var requestSearchQuery by remember { mutableStateOf("") }
+    var requestToFulfill by remember { mutableStateOf<com.example.data.model.DocumentRequestEntity?>(null) }
+    var selectedFulfillDocId by remember { mutableStateOf<String?>(null) }
+    var isFulfillingRequest by remember { mutableStateOf(false) }
+    var requestToDelete by remember { mutableStateOf<com.example.data.model.DocumentRequestEntity?>(null) }
+
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Vue d'ensemble", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Matières & Séries", "Signalements")
+    val tabTitles = listOf("Vue d'ensemble", "Demandes reçues", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Matières & Séries", "Signalements")
 
     val snackbarHostState = remember { SnackbarHostState() }
     val classifier = remember { AiDocClassifier() }
@@ -94,6 +108,7 @@ fun AdminDashboardScreen(
     // --- Search & Filter for Users tab ---
     var userSearchQuery by remember { mutableStateOf("") }
     var selectedUserGradeFilter by remember { mutableStateOf("Tous") }
+    var userSortBy by remember { mutableStateOf("SCORE") } // "SCORE", "TIME", "UPLOADS", "READS", "SHARES", "RECENT"
     var userToEdit by remember { mutableStateOf<UserEntity?>(null) }
     var userToDelete by remember { mutableStateOf<UserEntity?>(null) }
     var isDeletingUser by remember { mutableStateOf(false) }
@@ -113,6 +128,8 @@ fun AdminDashboardScreen(
     var notifMessage by remember { mutableStateOf("") }
     var notifSelectedDocId by remember { mutableStateOf<String?>(null) }
     var isSendingNotification by remember { mutableStateOf(false) }
+    var isScheduledNotif by remember { mutableStateOf(false) }
+    var scheduledPreset by remember { mutableStateOf("TONIGHT_1830") }
 
     // --- Subject Management State ---
     var subjectSearchQuery by remember { mutableStateOf("") }
@@ -194,9 +211,63 @@ fun AdminDashboardScreen(
         } catch (_: Exception) {}
     }
 
-    // Filtered Users
-    val filteredUsers = remember(userSummaries, userSearchQuery, selectedUserGradeFilter) {
-        userSummaries.filter { summary ->
+    // Check if external shared files arrived for mass import
+    LaunchedEffect(Unit) {
+        val shared = com.example.util.SharedImportManager.consumePendingUris()
+        if (shared.isNotEmpty()) {
+            coroutineScope.launch(Dispatchers.IO) {
+                val newItems = mutableListOf<AdminBatchPdfItem>()
+                for (uri in shared) {
+                    try {
+                        val fileName = getFileNameFromUri(context, uri) ?: "Document_${System.currentTimeMillis()}.pdf"
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                        val isValidPdf = bytes.size >= 4 &&
+                                bytes[0] == '%'.code.toByte() &&
+                                bytes[1] == 'P'.code.toByte() &&
+                                bytes[2] == 'D'.code.toByte() &&
+                                bytes[3] == 'F'.code.toByte()
+
+                        if (bytes.size in 51..(50 * 1024 * 1024) && isValidPdf) {
+                            val cleanName = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
+                            val classified = classifier.analyzeDocument(cleanName)
+                            val pageCount = PdfThumbnailHelper.getExactPageCount(context, bytes)
+                            val sizeMb = bytes.size / (1024.0 * 1024.0)
+                            val sizeFormatted = if (sizeMb >= 1.0) String.format(Locale.US, "%.1f Mo", sizeMb) else "${bytes.size / 1024} Ko"
+
+                            newItems.add(
+                                AdminBatchPdfItem(
+                                    originalFileName = fileName,
+                                    fileBytes = bytes,
+                                    title = cleanName.replace("_", " ").replace("-", " "),
+                                    subject = if (classified.subject.isNotBlank()) classified.subject else "Document utile",
+                                    gradeLevel = if (classified.gradeLevel.isNotBlank()) classified.gradeLevel else "Tous niveaux",
+                                    docType = classified.docType,
+                                    category = classified.category,
+                                    year = classified.year,
+                                    description = "Document officiel certifié par l'administrateur BiblioBF.",
+                                    pageCount = pageCount,
+                                    fileSizeFormatted = sizeFormatted
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.e("AdminBatch", "Erreur extraction PDF partagé: ${e.message}")
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    if (newItems.isNotEmpty()) {
+                        batchList.addAll(newItems)
+                        selectedTab = 5
+                        snackbarHostState.showSnackbar("${newItems.size} document(s) reçu(s) depuis l'extérieur !")
+                    }
+                }
+            }
+        }
+    }
+
+    // Filtered & Ranked Users
+    val filteredUsers = remember(userSummaries, userSearchQuery, selectedUserGradeFilter, userSortBy) {
+        val filtered = userSummaries.filter { summary ->
             val u = summary.user
             val matchesQuery = userSearchQuery.isBlank() ||
                     u.fullName.contains(userSearchQuery, ignoreCase = true) ||
@@ -205,6 +276,15 @@ fun AdminDashboardScreen(
                     u.city.contains(userSearchQuery, ignoreCase = true)
             val matchesGrade = selectedUserGradeFilter == "Tous" || u.gradeLevel.equals(selectedUserGradeFilter, ignoreCase = true)
             matchesQuery && matchesGrade
+        }
+        when (userSortBy) {
+            "SCORE" -> filtered.sortedByDescending { it.activityScore }
+            "TIME" -> filtered.sortedByDescending { it.totalReadingTimeSeconds }
+            "UPLOADS" -> filtered.sortedByDescending { it.uploadsCount }
+            "READS" -> filtered.sortedByDescending { it.readDocumentsCount }
+            "SHARES" -> filtered.sortedByDescending { it.downloadsCount }
+            "RECENT" -> filtered.sortedByDescending { it.user.createdAt }
+            else -> filtered.sortedByDescending { it.activityScore }
         }
     }
 
@@ -276,6 +356,35 @@ fun AdminDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        // Alert badge exclusively for admin for pending document requests
+                        if (pendingRequestsCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFEF4444).copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                                modifier = Modifier.clickable { selectedTab = 1 }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "$pendingRequestsCount req.",
+                                        color = Color(0xFFEF4444),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
                         // Switch to personal student account
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -363,11 +472,12 @@ fun AdminDashboardScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     val icon = when (index) {
                                         0 -> Icons.Filled.Insights
-                                        1 -> Icons.Filled.People
-                                        2 -> Icons.Filled.NotificationsActive
-                                        3 -> Icons.Filled.LibraryBooks
-                                        4 -> Icons.Filled.UploadFile
-                                        5 -> Icons.Filled.MenuBook
+                                        1 -> Icons.Filled.ContactSupport
+                                        2 -> Icons.Filled.People
+                                        3 -> Icons.Filled.NotificationsActive
+                                        4 -> Icons.Filled.LibraryBooks
+                                        5 -> Icons.Filled.UploadFile
+                                        6 -> Icons.Filled.MenuBook
                                         else -> Icons.Filled.Report
                                     }
                                     Icon(
@@ -384,6 +494,21 @@ fun AdminDashboardScreen(
                                         color = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
                                         maxLines = 1
                                     )
+                                    if (index == 1 && pendingRequestsCount > 0) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFEF4444)
+                                        ) {
+                                            Text(
+                                                text = "$pendingRequestsCount",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -504,6 +629,148 @@ fun AdminDashboardScreen(
                                 }
                             }
 
+                            // Widget Demandes de documents en attente
+                            item {
+                                LiquidGlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 16.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContactSupport,
+                                                    contentDescription = null,
+                                                    tint = if (pendingRequestsCount > 0) Color(0xFFEF4444) else ElectricBlueGlow,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Demandes de documents ($pendingRequestsCount en attente)",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = if (pendingRequestsCount > 0)
+                                                    "Des élèves ont cherché des documents introuvables. Traitez-les pour les rendre disponibles."
+                                                else
+                                                    "Toutes les demandes de documents d'élèves ont été traitées.",
+                                                fontSize = 11.sp,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(10.dp))
+
+                                        Button(
+                                            onClick = { selectedTab = 1 },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (pendingRequestsCount > 0) Color(0xFFEF4444) else ElectricBluePrimary
+                                            ),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Consulter", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Widget Top des documents les plus recherchés
+                            if (topRequestedDocs.isNotEmpty()) {
+                                item {
+                                    LiquidGlassCard(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        cornerRadius = 16.dp
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.TrendingUp,
+                                                contentDescription = null,
+                                                tint = Color(0xFFF59E0B),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Top des documents les plus recherchés par les élèves",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            topRequestedDocs.forEachIndexed { rank, stat ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
+                                                    border = BorderStroke(0.6.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                            Surface(
+                                                                shape = CircleShape,
+                                                                color = when (rank) {
+                                                                    0 -> Color(0xFFF59E0B)
+                                                                    1 -> Color(0xFF94A3B8)
+                                                                    2 -> Color(0xFFB45309)
+                                                                    else -> ElectricBluePrimary
+                                                                },
+                                                                modifier = Modifier.size(20.dp)
+                                                            ) {
+                                                                Box(contentAlignment = Alignment.Center) {
+                                                                    Text(
+                                                                        text = "${rank + 1}",
+                                                                        fontSize = 10.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = Color.White
+                                                                    )
+                                                                }
+                                                            }
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                text = stat.queryTitle,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = ElectricBluePrimary.copy(alpha = 0.15f)
+                                                        ) {
+                                                            Text(
+                                                                text = "${stat.requestCount} demande(s)",
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = ElectricBlueGlow,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             item {
                                 LiquidGlassCard(
                                     modifier = Modifier.fillMaxWidth(),
@@ -525,27 +792,36 @@ fun AdminDashboardScreen(
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
-                                            Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Élèves", fontSize = 12.sp)
+                                            Icon(Icons.Filled.ContactSupport, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Demandes", fontSize = 11.5.sp)
                                         }
                                         OutlinedButton(
                                             onClick = { selectedTab = 2 },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
-                                            Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Notifier", fontSize = 12.sp)
+                                            Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Élèves", fontSize = 11.5.sp)
                                         }
                                         OutlinedButton(
-                                            onClick = { selectedTab = 4 },
+                                            onClick = { selectedTab = 3 },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Notifier", fontSize = 11.5.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { selectedTab = 5 },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
                                             Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Import PDF", fontSize = 12.sp)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Import", fontSize = 11.5.sp)
                                         }
                                     }
                                 }
@@ -554,7 +830,357 @@ fun AdminDashboardScreen(
                     }
 
                     1 -> {
-                        // TAB 1: GESTION DES ÉLÈVES INSCRITS, TEMPS D'ÉTUDE & CONTRÔLE
+                        // TAB 1: DEMANDES DE DOCUMENTS DES ÉLÈVES (REQUÊTES SÉCURISÉES ADMIN)
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            // En-tête explicatif
+                            item {
+                                LiquidGlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 18.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContactSupport,
+                                                    contentDescription = null,
+                                                    tint = ElectricBlueGlow,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Demandes de Documents des Élèves",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Titres et sujets recherchés par les élèves et introuvables. Traitez ces demandes pour alerter automatiquement l'élève dès la disponibilité.",
+                                                fontSize = 11.5.sp,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                        if (pendingRequestsCount > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color(0xFFEF4444).copy(alpha = 0.2f),
+                                                border = BorderStroke(1.dp, Color(0xFFEF4444))
+                                            ) {
+                                                Text(
+                                                    text = "$pendingRequestsCount en attente",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFEF4444),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Statistiques clés des requêtes
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Total requêtes",
+                                        value = "${allDocumentRequests.size}",
+                                        color = ElectricBlueGlow,
+                                        icon = Icons.Filled.Inbox,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "En attente",
+                                        value = "$pendingRequestsCount",
+                                        color = if (pendingRequestsCount > 0) Color(0xFFEF4444) else Color(0xFF10B981),
+                                        icon = Icons.Filled.PendingActions,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Disponibles",
+                                        value = "${allDocumentRequests.count { it.status == "FULFILLED" }}",
+                                        color = Color(0xFF10B981),
+                                        icon = Icons.Filled.CheckCircle,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            // Top 5 des documents les plus recherchés
+                            item {
+                                LiquidGlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 16.dp
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.TrendingUp,
+                                            contentDescription = null,
+                                            tint = Color(0xFFF59E0B),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Top des documents les plus recherchés",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    if (topRequestedDocs.isEmpty()) {
+                                        Text(
+                                            text = "Aucune recherche répétée enregistrée pour l'instant.",
+                                            fontSize = 11.5.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        )
+                                    } else {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            topRequestedDocs.forEachIndexed { rank, stat ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
+                                                    border = BorderStroke(0.6.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                            Surface(
+                                                                shape = CircleShape,
+                                                                color = when (rank) {
+                                                                    0 -> Color(0xFFF59E0B)
+                                                                    1 -> Color(0xFF94A3B8)
+                                                                    2 -> Color(0xFFB45309)
+                                                                    else -> ElectricBluePrimary
+                                                                },
+                                                                modifier = Modifier.size(20.dp)
+                                                            ) {
+                                                                Box(contentAlignment = Alignment.Center) {
+                                                                    Text(
+                                                                        text = "${rank + 1}",
+                                                                        fontSize = 10.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = Color.White
+                                                                    )
+                                                                }
+                                                            }
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                text = stat.queryTitle,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = ElectricBluePrimary.copy(alpha = 0.15f)
+                                                        ) {
+                                                            Text(
+                                                                text = "${stat.requestCount} demande(s)",
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = ElectricBlueGlow,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Filtres et barre de recherche
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = requestSearchQuery,
+                                        onValueChange = { requestSearchQuery = it },
+                                        placeholder = { Text("Filtrer par titre, élève ou classe...") },
+                                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = ElectricBlueGlow) },
+                                        trailingIcon = {
+                                            if (requestSearchQuery.isNotBlank()) {
+                                                IconButton(onClick = { requestSearchQuery = "" }) {
+                                                    Icon(Icons.Filled.Clear, contentDescription = "Effacer", tint = Color.Gray)
+                                                }
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        listOf(
+                                            "ALL" to "Toutes (${allDocumentRequests.size})",
+                                            "PENDING" to "En attente ($pendingRequestsCount)",
+                                            "FULFILLED" to "Disponibles (${allDocumentRequests.count { it.status == "FULFILLED" }})"
+                                        ).forEach { (statusKey, label) ->
+                                            val isSel = requestFilterStatus == statusKey
+                                            FilterChip(
+                                                selected = isSel,
+                                                onClick = { requestFilterStatus = statusKey },
+                                                label = { Text(label, fontSize = 11.5.sp) },
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Liste des demandes filtrées
+                            val filteredRequests = allDocumentRequests.filter { req ->
+                                val matchesStatus = when (requestFilterStatus) {
+                                    "PENDING" -> req.status == "PENDING"
+                                    "FULFILLED" -> req.status == "FULFILLED"
+                                    else -> true
+                                }
+                                val q = requestSearchQuery.trim().lowercase()
+                                val matchesSearch = q.isBlank() ||
+                                    req.queryTitle.lowercase().contains(q) ||
+                                    req.studentName.lowercase().contains(q) ||
+                                    req.studentGrade.lowercase().contains(q)
+                                matchesStatus && matchesSearch
+                            }
+
+                            if (filteredRequests.isEmpty()) {
+                                item {
+                                    EmptyStateView(
+                                        icon = Icons.Filled.Inbox,
+                                        title = "Aucune demande trouvée",
+                                        description = "Toutes les demandes de documents ont été traitées ou aucun filtre ne correspond.",
+                                        modifier = Modifier.padding(vertical = 32.dp)
+                                    )
+                                }
+                            } else {
+                                items(filteredRequests, key = { it.id }) { req ->
+                                    val isPending = req.status == "PENDING"
+                                    LiquidGlassCard(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        cornerRadius = 14.dp
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "« ${req.queryTitle} »",
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                    )
+                                                    Spacer(modifier = Modifier.height(3.dp))
+                                                    Text(
+                                                        text = "Demandé par : ${req.studentName} • Classe : ${req.studentGrade}",
+                                                        fontSize = 11.5.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    )
+                                                    Text(
+                                                        text = "Date : ${java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE).format(java.util.Date(req.requestedAt))}",
+                                                        fontSize = 10.5.sp,
+                                                        color = if (isDark) DarkTextTertiary else LightTextTertiary
+                                                    )
+                                                }
+
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isPending) Color(0xFFEF4444).copy(alpha = 0.15f) else Color(0xFF10B981).copy(alpha = 0.15f),
+                                                    border = BorderStroke(1.dp, if (isPending) Color(0xFFEF4444).copy(alpha = 0.4f) else Color(0xFF10B981).copy(alpha = 0.4f))
+                                                ) {
+                                                    Text(
+                                                        text = if (isPending) "En attente" else "Disponible",
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isPending) Color(0xFFEF4444) else Color(0xFF10B981),
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            if (!isPending && !req.fulfilledDocTitle.isNullOrBlank()) {
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Text(
+                                                    text = "Document associé : « ${req.fulfilledDocTitle} »",
+                                                    fontSize = 11.5.sp,
+                                                    color = Color(0xFF10B981),
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(10.dp))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { requestToDelete = req },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BibliobfRed),
+                                                    modifier = Modifier.height(34.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Supprimer", fontSize = 11.sp)
+                                                }
+
+                                                if (isPending) {
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Button(
+                                                        onClick = {
+                                                            requestToFulfill = req
+                                                            selectedFulfillDocId = null
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Marquer disponible", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        // TAB 2: GESTION DES ÉLÈVES INSCRITS, TEMPS D'ÉTUDE & CONTRÔLE
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -597,10 +1223,43 @@ fun AdminDashboardScreen(
                                 }
                             }
 
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Sort by Activity row (Classement des élèves)
+                            Text(
+                                "Classement & Tri d'activité :",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val sortOptions = listOf(
+                                    "SCORE" to "🏆 Score global",
+                                    "TIME" to "⏱ Temps d'étude",
+                                    "UPLOADS" to "📤 Importations",
+                                    "READS" to "📖 Lectures",
+                                    "SHARES" to "📥 Partages",
+                                    "RECENT" to "📅 Date d'inscription"
+                                )
+                                items(sortOptions) { (key, label) ->
+                                    val isSelected = userSortBy == key
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { userSortBy = key },
+                                        label = { Text(label, fontSize = 10.5.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = if (key == "SCORE") BibliobfOrange else ElectricBluePrimary,
+                                            selectedLabelColor = Color.White
+                                        )
+                                    )
+                                }
+                            }
+
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Text(
-                                "${filteredUsers.size} élève(s) inscrit(s)",
+                                "${filteredUsers.size} élève(s) classé(s)",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isDark) DarkTextSecondary else LightTextSecondary
@@ -619,8 +1278,16 @@ fun AdminDashboardScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(filteredUsers, key = { "user_${it.user.id}" }) { summary ->
+                                    itemsIndexed(filteredUsers, key = { _, it -> "user_${it.user.id}" }) { index, summary ->
                                         val u = summary.user
+                                        val rank = index + 1
+                                        val rankMedal = when (rank) {
+                                            1 -> "🥇"
+                                            2 -> "🥈"
+                                            3 -> "🥉"
+                                            else -> "#$rank"
+                                        }
+
                                         LiquidGlassCard(
                                             modifier = Modifier.fillMaxWidth(),
                                             cornerRadius = 14.dp
@@ -629,22 +1296,47 @@ fun AdminDashboardScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                // User Avatar
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(42.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (u.role == "ADMIN") BibliobfPurple.copy(alpha = 0.2f) else ElectricBluePrimary.copy(alpha = 0.2f)),
-                                                    contentAlignment = Alignment.Center
+                                                // Rank badge
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = when (rank) {
+                                                        1 -> Color(0xFFFFD700).copy(alpha = 0.25f)
+                                                        2 -> Color(0xFFC0C0C0).copy(alpha = 0.25f)
+                                                        3 -> Color(0xFFCD7F32).copy(alpha = 0.25f)
+                                                        else -> ElectricBluePrimary.copy(alpha = 0.1f)
+                                                    },
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        when (rank) {
+                                                            1 -> Color(0xFFFFD700)
+                                                            2 -> Color(0xFFC0C0C0)
+                                                            3 -> Color(0xFFCD7F32)
+                                                            else -> ElectricBluePrimary.copy(alpha = 0.3f)
+                                                        }
+                                                    ),
+                                                    modifier = Modifier.size(32.dp)
                                                 ) {
-                                                    Icon(
-                                                        if (u.role == "ADMIN") Icons.Filled.AdminPanelSettings else Icons.Filled.Person,
-                                                        contentDescription = null,
-                                                        tint = if (u.role == "ADMIN") BibliobfPurple else ElectricBlueGlow
-                                                    )
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            text = rankMedal,
+                                                            fontSize = if (rank <= 3) 14.sp else 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        )
+                                                    }
                                                 }
 
-                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+
+                                                // Real User Profile Picture (Compressed Miniature or Initiales)
+                                                StudentAvatar(
+                                                    photoUri = u.profilePhotoUri,
+                                                    fullName = u.fullName,
+                                                    size = 44.dp,
+                                                    borderWidth = 1.5.dp
+                                                )
+
+                                                Spacer(modifier = Modifier.width(10.dp))
 
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -689,29 +1381,32 @@ fun AdminDashboardScreen(
                                             HorizontalDivider(color = if (isDark) DarkGlassBorder else LightGlassBorder, thickness = 0.5.dp)
                                             Spacer(modifier = Modifier.height(8.dp))
 
-                                            // Real Stats Badges Row for this user
+                                            // Real Stats Badges Grid for this user: Temps, Lectures, Uploads, Partages
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 // Real Time Spent
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = BibliobfOrange.copy(alpha = 0.15f),
-                                                    border = BorderStroke(1.dp, BibliobfOrange.copy(alpha = 0.4f))
+                                                    border = BorderStroke(1.dp, BibliobfOrange.copy(alpha = 0.4f)),
+                                                    modifier = Modifier.weight(1f)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Icon(Icons.Filled.Timer, contentDescription = null, tint = BibliobfOrange, modifier = Modifier.size(13.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(Icons.Filled.Timer, contentDescription = null, tint = BibliobfOrange, modifier = Modifier.size(12.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
                                                         Text(
-                                                            text = "Temps: ${formatStudyTime(summary.totalReadingTimeSeconds.toLong())}",
-                                                            fontSize = 11.sp,
+                                                            text = formatStudyTime(summary.totalReadingTimeSeconds.toLong()),
+                                                            fontSize = 10.5.sp,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = BibliobfOrange
+                                                            color = BibliobfOrange,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
                                                 }
@@ -720,40 +1415,67 @@ fun AdminDashboardScreen(
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = ElectricBluePrimary.copy(alpha = 0.15f),
-                                                    border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.4f))
+                                                    border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.4f)),
+                                                    modifier = Modifier.weight(1f)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Icon(Icons.Filled.AutoStories, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(13.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(Icons.Filled.AutoStories, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(12.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
                                                         Text(
                                                             text = "${summary.readDocumentsCount} lu(s)",
-                                                            fontSize = 11.sp,
+                                                            fontSize = 10.5.sp,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = ElectricBlueGlow
+                                                            color = ElectricBlueGlow,
+                                                            maxLines = 1
                                                         )
                                                     }
                                                 }
 
-                                                // Downloads count
+                                                // Uploads / Importations count
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = BibliobfGreen.copy(alpha = 0.15f),
+                                                    border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.4f)),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(Icons.Filled.UploadFile, contentDescription = null, tint = BibliobfGreen, modifier = Modifier.size(12.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text(
+                                                            text = "${summary.uploadsCount} publ.",
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = BibliobfGreen,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+
+                                                // Downloads / Shares count
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = BibliobfPurple.copy(alpha = 0.15f),
-                                                    border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.4f))
+                                                    border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.4f)),
+                                                    modifier = Modifier.weight(1f)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Icon(Icons.Filled.Download, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(13.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(Icons.Filled.Share, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(12.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
                                                         Text(
-                                                            text = "${summary.downloadsCount} téléch.",
-                                                            fontSize = 11.sp,
+                                                            text = "${summary.downloadsCount} part.",
+                                                            fontSize = 10.5.sp,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = BibliobfPurple
+                                                            color = BibliobfPurple,
+                                                            maxLines = 1
                                                         )
                                                     }
                                                 }
@@ -772,27 +1494,27 @@ fun AdminDashboardScreen(
                                                         notifTargetType = "USER"
                                                         notifTargetUser = u
                                                         notifTitle = "Message personnel à ${u.fullName}"
-                                                        selectedTab = 2
+                                                        selectedTab = 3
                                                     },
-                                                    modifier = Modifier.weight(1f),
+                                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 36.dp),
                                                     shape = RoundedCornerShape(10.dp),
-                                                    contentPadding = PaddingValues(vertical = 4.dp)
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                                                 ) {
                                                     Icon(Icons.Filled.Send, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(13.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Notifier", fontSize = 11.sp, color = ElectricBlueGlow, fontWeight = FontWeight.Bold)
+                                                    Text("Notifier", fontSize = 11.sp, color = ElectricBlueGlow, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
 
                                                 // Edit User
                                                 OutlinedButton(
                                                     onClick = { userToEdit = u },
-                                                    modifier = Modifier.weight(1f),
+                                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 36.dp),
                                                     shape = RoundedCornerShape(10.dp),
-                                                    contentPadding = PaddingValues(vertical = 4.dp)
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                                                 ) {
                                                     Icon(Icons.Filled.Edit, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(13.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Modifier", fontSize = 11.sp, color = BibliobfPurple, fontWeight = FontWeight.Bold)
+                                                    Text("Modifier", fontSize = 11.sp, color = BibliobfPurple, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
 
                                                 // Delete User
@@ -813,7 +1535,7 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    2 -> {
+                    3 -> {
                         // TAB 2: CENTRE DE NOTIFICATIONS CIBLÉES & ENVOI RÉEL
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
@@ -1119,11 +1841,132 @@ fun AdminDashboardScreen(
                                         }
                                     }
 
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    // 3. Moment de diffusion (Immédiat ou Programmation hors des cours)
+                                    Text(
+                                        "3. Moment d'envoi & Planification :",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (!isScheduledNotif) SlateBluePrimary.copy(alpha = 0.2f) else if (isDark) Color(0x33FFFFFF) else Color(0x11000000),
+                                            border = BorderStroke(1.dp, if (!isScheduledNotif) SlateBluePrimary else Color.Transparent),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { isScheduledNotif = false }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(Icons.Filled.Bolt, contentDescription = null, tint = if (!isScheduledNotif) SlateBluePrimary else Color.Gray, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    "Immédiat",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (!isScheduledNotif) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (!isScheduledNotif) SlateBluePrimary else if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isScheduledNotif) ElectricBluePrimary.copy(alpha = 0.2f) else if (isDark) Color(0x33FFFFFF) else Color(0x11000000),
+                                            border = BorderStroke(1.dp, if (isScheduledNotif) ElectricBluePrimary else Color.Transparent),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { isScheduledNotif = true }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(Icons.Filled.Schedule, contentDescription = null, tint = if (isScheduledNotif) ElectricBlueGlow else Color.Gray, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    "Programmer",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isScheduledNotif) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isScheduledNotif) ElectricBlueGlow else if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (isScheduledNotif) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text(
+                                            "Heure programmée (adaptée aux élèves hors heures de cours) :",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        val schedulePresets = listOf(
+                                            "TONIGHT_1830" to "Ce soir à 18h30 (Après les cours)",
+                                            "TONIGHT_1930" to "Ce soir à 19h30 (Heure des devoirs)",
+                                            "TOMORROW_1830" to "Demain à 18h30",
+                                            "SATURDAY_1800" to "Samedi à 18h00 (Fin de semaine)"
+                                        )
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            schedulePresets.forEach { (presetKey, presetLabel) ->
+                                                val isSelected = scheduledPreset == presetKey
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isSelected) ElectricBluePrimary.copy(alpha = 0.15f) else Color.Transparent,
+                                                    border = BorderStroke(1.dp, if (isSelected) ElectricBluePrimary else if (isDark) Color(0x22FFFFFF) else Color(0x22000000)),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { scheduledPreset = presetKey }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            if (isSelected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
+                                                            contentDescription = null,
+                                                            tint = if (isSelected) ElectricBlueGlow else Color.Gray,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            presetLabel,
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (isSelected) ElectricBlueGlow else if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     Spacer(modifier = Modifier.height(16.dp))
 
                                     LiquidGlassButton(
-                                        text = if (isSendingNotification) "Envoi et diffusion en cours..." else "Diffuser la notification",
-                                        icon = if (isSendingNotification) null else Icons.Filled.Send,
+                                        text = if (isSendingNotification) {
+                                            "Diffusion en cours..."
+                                        } else if (isScheduledNotif) {
+                                            "Programmer la notification"
+                                        } else {
+                                            "Diffuser la notification"
+                                        },
+                                        icon = if (isSendingNotification) null else if (isScheduledNotif) Icons.Filled.Schedule else Icons.Filled.Send,
                                         isLoading = isSendingNotification,
                                         onClick = {
                                             if (notifTitle.isBlank() || notifMessage.isBlank()) {
@@ -1140,6 +1983,40 @@ fun AdminDashboardScreen(
                                                 return@LiquidGlassButton
                                             }
 
+                                            val targetTimestamp: Long? = if (isScheduledNotif) {
+                                                val cal = java.util.Calendar.getInstance()
+                                                when (scheduledPreset) {
+                                                    "TONIGHT_1830" -> {
+                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 18)
+                                                        cal.set(java.util.Calendar.MINUTE, 30)
+                                                        cal.set(java.util.Calendar.SECOND, 0)
+                                                        if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                                                    }
+                                                    "TONIGHT_1930" -> {
+                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 19)
+                                                        cal.set(java.util.Calendar.MINUTE, 30)
+                                                        cal.set(java.util.Calendar.SECOND, 0)
+                                                        if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                                                    }
+                                                    "TOMORROW_1830" -> {
+                                                        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 18)
+                                                        cal.set(java.util.Calendar.MINUTE, 30)
+                                                        cal.set(java.util.Calendar.SECOND, 0)
+                                                    }
+                                                    "SATURDAY_1800" -> {
+                                                        while (cal.get(java.util.Calendar.DAY_OF_WEEK) != java.util.Calendar.SATURDAY) {
+                                                            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                                                        }
+                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 18)
+                                                        cal.set(java.util.Calendar.MINUTE, 0)
+                                                        cal.set(java.util.Calendar.SECOND, 0)
+                                                        if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(java.util.Calendar.WEEK_OF_YEAR, 1)
+                                                    }
+                                                }
+                                                cal.timeInMillis
+                                            } else null
+
                                             isSendingNotification = true
                                             coroutineScope.launch {
                                                 val result = repository.adminSendTargetedNotification(
@@ -1150,13 +2027,19 @@ fun AdminDashboardScreen(
                                                     title = notifTitle.trim(),
                                                     message = notifMessage.trim(),
                                                     category = notifCategory,
-                                                    targetDocId = notifSelectedDocId
+                                                    targetDocId = notifSelectedDocId,
+                                                    scheduledFor = targetTimestamp
                                                 )
 
                                                 isSendingNotification = false
                                                 result.fold(
                                                     onSuccess = { count ->
-                                                        snackbarHostState.showSnackbar("Notification diffusée avec succès à $count élève(s) !")
+                                                        val msg = if (targetTimestamp != null) {
+                                                            "Notification programmée avec succès pour l'heure choisie !"
+                                                        } else {
+                                                            "Notification diffusée avec succès à $count élève(s) !"
+                                                        }
+                                                        snackbarHostState.showSnackbar(msg)
                                                         notifTitle = ""
                                                         notifMessage = ""
                                                     },
@@ -1173,8 +2056,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    3 -> {
-                        // TAB 3: GESTION COMPLÈTE & SUPPRESSION DES PDF
+                    4 -> {
+                        // TAB 4: GESTION COMPLÈTE & SUPPRESSION DES PDF
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1339,8 +2222,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    4 -> {
-                        // TAB 4: IMPORTATION MASSIVE DE VRAIS FICHIERS PDF DU TÉLÉPHONE
+                    5 -> {
+                        // TAB 5: IMPORTATION MASSIVE DE VRAIS FICHIERS PDF DU TÉLÉPHONE
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1487,7 +2370,7 @@ fun AdminDashboardScreen(
                                                     isProcessingBatchImport = false
                                                     batchList.clear()
                                                     snackbarHostState.showSnackbar("Succès ! $successCount document(s) PDF réel(s) envoyés et indexés.")
-                                                    selectedTab = 3
+                                                    selectedTab = 4
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
@@ -1498,8 +2381,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    5 -> {
-                        // TAB 5: GESTION DES MATIÈRES & PROGRAMMES SCOLAIRES / TECHNIQUES
+                    6 -> {
+                        // TAB 6: GESTION DES MATIÈRES & PROGRAMMES SCOLAIRES / TECHNIQUES
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1956,8 +2839,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    6 -> {
-                        // TAB 6: SIGNALEMENTS & MODÉRATION (was 5)
+                    7 -> {
+                        // TAB 7: SIGNALEMENTS & MODÉRATION (was 6)
                         if (reports.isEmpty()) {
                             EmptyStateView(
                                 icon = Icons.Filled.CheckCircle,
@@ -1974,32 +2857,36 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         cornerRadius = 14.dp
                                     ) {
+                                        val reporterDisplay = report.reporterUserName.ifBlank {
+                                            userSummaries.firstOrNull { it.user.id == report.reporterUserId }?.user?.fullName ?: "Élève (ID: ${report.reporterUserId})"
+                                        }
+                                        val publisherDisplay = report.publisherName.ifBlank {
+                                            allDocs.firstOrNull { it.id == report.docId }?.authorName ?: "Auteur BiblioBF"
+                                        }
+
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.Top
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    "Signalement : ${report.reason}",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp,
-                                                    color = BibliobfRed
-                                                )
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(
-                                                    "Document ID: ${report.docId}",
-                                                    fontSize = 11.sp,
-                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                )
-                                                if (report.details.isNotBlank()) {
-                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(Icons.Filled.ReportProblem, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
-                                                        report.details,
-                                                        fontSize = 12.sp,
-                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        "Motif : ${report.reason}",
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 13.5.sp,
+                                                        color = BibliobfRed
                                                     )
                                                 }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    "📄 Document : ${report.docTitle.ifBlank { "ID: " + report.docId }}",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
                                             }
 
                                             Surface(
@@ -2012,6 +2899,66 @@ fun AdminDashboardScreen(
                                                     color = BibliobfOrange,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        // Reporter & Publisher Info Cards
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = ElectricBluePrimary.copy(alpha = 0.12f),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Filled.Person, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Column {
+                                                        Text("Signalé par", fontSize = 9.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                                                        Text(reporterDisplay, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = BibliobfPurple.copy(alpha = 0.12f),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Filled.UploadFile, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Column {
+                                                        Text("Publié par", fontSize = 9.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                                                        Text(publisherDisplay, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BibliobfPurple, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (report.details.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    "Détails : ${report.details}",
+                                                    fontSize = 11.5.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                    modifier = Modifier.padding(8.dp)
                                                 )
                                             }
                                         }
@@ -2163,8 +3110,18 @@ fun AdminDashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    // Photo de profil de l'élève
+                    StudentAvatar(
+                        photoUri = targetUser.profilePhotoUri,
+                        fullName = targetUser.fullName,
+                        size = 64.dp,
+                        borderWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
@@ -2350,6 +3307,196 @@ fun AdminDashboardScreen(
                     onClick = { documentToDelete = null },
                     enabled = !isDeleting
                 ) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+
+    // --- Fulfill Document Request Dialog ---
+    requestToFulfill?.let { req ->
+        var fulfillDocTitle by remember(req.id) { mutableStateOf(req.queryTitle) }
+        var fulfillSearchQuery by remember { mutableStateOf("") }
+        val matchingCatalogDocs: List<DocumentEntity> = remember(fulfillSearchQuery, allDocs) {
+            if (fulfillSearchQuery.isBlank()) {
+                allDocs.filter { it.title.contains(req.queryTitle, ignoreCase = true) || it.subject.contains(req.queryTitle, ignoreCase = true) }.take(6)
+            } else {
+                allDocs.filter { it.title.contains(fulfillSearchQuery, ignoreCase = true) || it.subject.contains(fulfillSearchQuery, ignoreCase = true) }.take(6)
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { if (!isFulfillingRequest) requestToFulfill = null },
+            icon = {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(28.dp))
+            },
+            title = {
+                Text("Rendre le document disponible", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Requête de l'élève « ${req.studentName} » (${req.studentGrade}) :",
+                        fontSize = 12.5.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ElectricBluePrimary.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "« ${req.queryTitle} »",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ElectricBlueGlow,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = fulfillDocTitle,
+                        onValueChange = { fulfillDocTitle = it },
+                        label = { Text("Titre officiel du document") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        text = "Associer à un document du catalogue :",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    OutlinedTextField(
+                        value = fulfillSearchQuery,
+                        onValueChange = { fulfillSearchQuery = it },
+                        placeholder = { Text("Rechercher dans le catalogue...", fontSize = 11.sp) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (matchingCatalogDocs.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            matchingCatalogDocs.forEach { doc: DocumentEntity ->
+                                val isSelected = selectedFulfillDocId == doc.id
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSelected) Color(0xFF10B981).copy(alpha = 0.15f) else (if (isDark) Color(0x221E293B) else Color(0xFFF1F5F9)),
+                                    border = BorderStroke(1.dp, if (isSelected) Color(0xFF10B981) else Color.Transparent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedFulfillDocId = if (isSelected) null else doc.id
+                                            if (!isSelected) {
+                                                fulfillDocTitle = doc.title
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = {
+                                                selectedFulfillDocId = if (isSelected) null else doc.id
+                                                if (!isSelected) fulfillDocTitle = doc.title
+                                            }
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(doc.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${doc.subject} • ${doc.gradeLevel}", fontSize = 10.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "L'élève recevra automatiquement une alerte dès sa prochaine connexion l'invitant à consulter son document.",
+                        fontSize = 11.sp,
+                        color = Color(0xFF10B981),
+                        lineHeight = 15.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isFulfillingRequest = true
+                        coroutineScope.launch {
+                            val finalDocId = selectedFulfillDocId ?: ""
+                            val finalTitle = fulfillDocTitle.trim().ifBlank { req.queryTitle }
+                            repository.fulfillDocumentRequest(
+                                requestId = req.id,
+                                docId = finalDocId,
+                                docTitle = finalTitle
+                            )
+                            isFulfillingRequest = false
+                            requestToFulfill = null
+                            snackbarHostState.showSnackbar("Document marqué disponible. L'élève a été notifié.")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    enabled = !isFulfillingRequest
+                ) {
+                    if (isFulfillingRequest) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Confirmer la disponibilité", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { requestToFulfill = null }, enabled = !isFulfillingRequest) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+
+    // --- Delete Document Request Confirmation Dialog ---
+    requestToDelete?.let { req ->
+        AlertDialog(
+            onDismissRequest = { requestToDelete = null },
+            icon = {
+                Icon(Icons.Filled.Delete, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(28.dp))
+            },
+            title = {
+                Text("Supprimer la demande", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            },
+            text = {
+                Text(
+                    "Voulez-vous supprimer définitivement la requête « ${req.queryTitle} » soumise par ${req.studentName} (${req.studentGrade}) ?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        coroutineScope.launch {
+                            repository.deleteDocumentRequest(req.id)
+                            requestToDelete = null
+                            snackbarHostState.showSnackbar("Demande de document supprimée.")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BibliobfRed)
+                ) {
+                    Text("Supprimer", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { requestToDelete = null }) {
                     Text("Annuler")
                 }
             }

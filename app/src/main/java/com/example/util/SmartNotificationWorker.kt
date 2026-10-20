@@ -35,7 +35,7 @@ class SmartNotificationWorker(
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     workRequest
                 )
                 Log.d(TAG, "Planification périodique des notifications intelligentes configurée.")
@@ -47,12 +47,11 @@ class SmartNotificationWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "Évaluation en arrière-plan des notifications intelligentes...")
             val result = SmartNotificationManager.evaluateAndSendSmartNotification(applicationContext)
-            Log.d(TAG, "Résultat de l'évaluation : envoyé=${result.sent}, motif='${result.reason}'")
+            Log.d(TAG, "Résultat évaluation notifications intelligentes: envoyé=${result.sent}, motif='${result.reason}'")
             Result.success()
         } catch (e: Exception) {
-            Log.w(TAG, "Erreur lors du travail SmartNotificationWorker : ${e.message}")
+            Log.w(TAG, "Erreur dans SmartNotificationWorker: ${e.message}")
             Result.retry()
         }
     }

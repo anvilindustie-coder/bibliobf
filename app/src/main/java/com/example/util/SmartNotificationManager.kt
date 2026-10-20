@@ -26,8 +26,9 @@ import java.util.UUID
 
 object SmartNotificationManager {
     private const val TAG = "SmartNotification"
-    private const val PREFS_ACTIVITY = "bibliobf_activity_prefs"
-    private const val KEY_LAST_ACTIVE = "key_last_app_active_time"
+    const val PREFS_ACTIVITY = "bibliobf_activity_prefs"
+    const val KEY_LAST_ACTIVE = "key_last_app_active_time"
+    const val KEY_PREVIOUS_SESSION_ACTIVE = "key_prev_session_active_time"
     private const val KEY_LAST_APPROACH = "key_last_psychological_approach"
 
     const val CHANNEL_STUDY = "bibliobf_study_reminders"
@@ -43,7 +44,16 @@ object SmartNotificationManager {
     fun recordAppActivity(context: Context) {
         try {
             val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
-            prefs.edit().putLong(KEY_LAST_ACTIVE, System.currentTimeMillis()).apply()
+            val now = System.currentTimeMillis()
+            val lastActive = prefs.getLong(KEY_LAST_ACTIVE, 0L)
+            val editor = prefs.edit()
+            // If more than 30 minutes since last activity, preserve previous session time
+            // so WelcomeBackManager can detect long absence when the user returns
+            if (lastActive > 0L && (now - lastActive) > 30 * 60 * 1000L) {
+                editor.putLong(KEY_PREVIOUS_SESSION_ACTIVE, lastActive)
+            }
+            editor.putLong(KEY_LAST_ACTIVE, now)
+            editor.apply()
         } catch (_: Exception) {}
     }
 
@@ -139,7 +149,14 @@ object SmartNotificationManager {
             val docDao = db.documentDao()
             val notifDao = db.notificationDao()
 
-            val targetUserId = userId ?: userDao.getAllUsersDirect().firstOrNull()?.id ?: "student_default"
+            val activeStoredId = try {
+                val authPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
+                authPrefs.getString("current_user_id", null)
+            } catch (_: Exception) {
+                null
+            }
+
+            val targetUserId = userId ?: activeStoredId ?: userDao.getAllUsersDirect().firstOrNull()?.id ?: "student_default"
             val user = userDao.getUserDirect(targetUserId) ?: UserEntity(
                 id = targetUserId,
                 fullName = "Élève",
@@ -164,23 +181,25 @@ object SmartNotificationManager {
             val currentHour = now.get(Calendar.HOUR_OF_DAY)
             val currentMinute = now.get(Calendar.MINUTE)
             val currentMinutesOfDay = currentHour * 60 + currentMinute
+            val dayOfWeek = now.get(Calendar.DAY_OF_WEEK) // SUNDAY=1, MONDAY=2, ... SATURDAY=7
 
-            // Verification 2: Quiet hours (strict quiet protection to never disturb at night)
-            if (!forceTest) {
-                val quietStartMin = parseTimeToMinutes(settings.quietStart, 21 * 60 + 30) // 21h30
-                val quietEndMin = parseTimeToMinutes(settings.quietEnd, 7 * 60) // 07h00
-                val inQuietPeriod = if (quietStartMin > quietEndMin) {
-                    currentMinutesOfDay >= quietStartMin || currentMinutesOfDay < quietEndMin
-                } else {
-                    currentMinutesOfDay in quietStartMin until quietEndMin
-                }
+            // Règle 1 : Protection absolue des heures de cours (Lundi au Samedi de 07h00 à 18h00)
+            val isSchoolDay = dayOfWeek in Calendar.MONDAY..Calendar.SATURDAY
+            val isClassHours = isSchoolDay && (currentMinutesOfDay in (7 * 60)..(18 * 60))
+            if (!forceTest && isClassHours) {
+                return@withContext SmartEvalResult(
+                    sent = false,
+                    reason = "Heures de cours (du lundi au samedi de 07h à 18h) : l'élève est en classe, notification bloquée pour ne pas le perturber."
+                )
+            }
 
-                if (inQuietPeriod) {
-                    return@withContext SmartEvalResult(
-                        sent = false,
-                        reason = "Période de repos nocturne active."
-                    )
-                }
+            // Règle 2 : Protection de la nuit et du sommeil (21h30 à 07h00)
+            val isNightHours = currentMinutesOfDay >= 21 * 60 + 30 || currentMinutesOfDay < 7 * 60
+            if (!forceTest && isNightHours) {
+                return@withContext SmartEvalResult(
+                    sent = false,
+                    reason = "Période de repos nocturne (21h30 à 07h00) : notification silencieuse."
+                )
             }
 
             // Calculate user absence / inactivity duration
@@ -191,19 +210,16 @@ object SmartNotificationManager {
                 36f // Treat as moderately absent if unknown
             }
 
-            // If user has been in the app less than 1.5 hours ago, don't interrupt them!
-            if (!forceTest && inactivityHours < 1.5f) {
+            // If user has been in the app less than 2 hours ago, don't interrupt them!
+            if (!forceTest && inactivityHours < 2f) {
                 return@withContext SmartEvalResult(
                     sent = false,
                     reason = "L'utilisateur était récemment dans l'application."
                 )
             }
 
-            // Adaptive Daily Frequency based on inactivity:
-            // - Active user (<12h absent): max 1 reminder per day
-            // - Moderate absence (12h - 36h): max 1-2 per day
-            // - Prolonged absence (>36h): max 2 per day at optimal hours, gentle & respectful
-            val maxAllowedToday = if (inactivityHours > 24f) 2 else 1
+            // Règle 3 : Strictement 1 seule notification intelligente par jour (jamais au hasard)
+            val maxAllowedToday = 1
 
             val startOfDay = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0)
@@ -216,7 +232,7 @@ object SmartNotificationManager {
             if (!forceTest && sentTodayCount >= maxAllowedToday) {
                 return@withContext SmartEvalResult(
                     sent = false,
-                    reason = "Nombre maximum de notifications bien dosé pour aujourd'hui ($sentTodayCount/$maxAllowedToday)."
+                    reason = "Une notification de révision a déjà été envoyée aujourd'hui. Limite de 1/jour respectée."
                 )
             }
 
@@ -248,7 +264,8 @@ object SmartNotificationManager {
                 grade = grade,
                 inactivityHours = inactivityHours,
                 currentHour = currentHour,
-                docDao = docDao
+                docDao = docDao,
+                lastActiveTime = lastActiveTime
             )
 
             // Send Android Notification
@@ -285,8 +302,8 @@ object SmartNotificationManager {
 
             try {
                 NotificationManagerCompat.from(context).notify(notifId, notification)
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Permission notifications non accordée: ${e.message}")
+            } catch (e: Throwable) {
+                Log.w("SmartNotification", "Notification non affichée ou permission non accordée: ${e.message}")
             }
 
             // Save in-app notification & log
@@ -337,8 +354,8 @@ object SmartNotificationManager {
     private fun pickPsychologicalApproach(inactivityHours: Float, previousApproach: String?): String {
         val pool = when {
             inactivityHours in 1.5f..24f -> listOf("MICRO_STEP", "CURIOSITY", "RECOMMENDATION")
-            inactivityHours in 24f..72f -> listOf("NO_GUILT", "MICRO_STEP", "PEER_MOMENTUM", "AI_HELP")
-            else -> listOf("NO_GUILT", "ASPIRATION", "MICRO_STEP", "AI_HELP", "CURIOSITY")
+            inactivityHours in 24f..48f -> listOf("NO_GUILT", "MICRO_STEP", "PEER_MOMENTUM", "AI_HELP")
+            else -> listOf("ABSENCE_REENGAGEMENT", "ABSENCE_REENGAGEMENT", "NO_GUILT", "ASPIRATION", "MICRO_STEP")
         }
         val candidates = pool.filter { it != previousApproach }.ifEmpty { pool }
         return candidates.random()
@@ -350,7 +367,8 @@ object SmartNotificationManager {
         grade: String,
         inactivityHours: Float,
         currentHour: Int,
-        docDao: com.example.data.local.DocumentDao
+        docDao: com.example.data.local.DocumentDao,
+        lastActiveTime: Long = 0L
     ): GeneratedMessage {
         val sampleDoc = try {
             val docs = docDao.getVerifiedDocumentsForGradeDirect(grade)
@@ -359,7 +377,46 @@ object SmartNotificationManager {
             null
         }
 
-        val greeting = if (currentHour in 6..12) "Bonjour $firstName ☀️" else if (currentHour in 13..17) "$firstName 📖" else "Bonsoir $firstName 🌙"
+        val greeting = if (currentHour in 6..12) "Bonjour $firstName" else if (currentHour in 13..17) "$firstName" else "Bonsoir $firstName"
+
+        // Handle specific long-absence re-engagement with actual new documents count
+        if (approach == "ABSENCE_REENGAGEMENT" || inactivityHours >= 48f) {
+            val sinceTime = if (lastActiveTime > 0L) lastActiveTime else (System.currentTimeMillis() - (inactivityHours * 3600 * 1000L).toLong())
+            val recentDocs = try {
+                docDao.getDocumentsPublishedSinceDirect(sinceTime).filter { doc ->
+                    doc.gradeLevel.equals(grade, ignoreCase = true) || doc.gradeLevel == "Tous niveaux"
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+            val scannedCount = recentDocs.count { it.imageUrisJson != null || it.id.startsWith("doc_scan_") }
+            val newCount = recentDocs.size
+            val daysAway = (inactivityHours / 24f).toInt().coerceAtLeast(2)
+
+            if (scannedCount > 0) {
+                val topScanned = recentDocs.firstOrNull { it.imageUrisJson != null || it.id.startsWith("doc_scan_") }
+                return GeneratedMessage(
+                    title = "Nouveaux sujets scannés en $grade",
+                    body = "$firstName, $scannedCount nouveau(x) sujet(s) et devoirs scannés sont disponibles pour ta classe. Viens t'exercer !",
+                    targetDocId = topScanned?.id ?: sampleDoc?.id
+                )
+            } else if (newCount > 0) {
+                val subjects = recentDocs.map { it.subject }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" et ")
+                val subjectDetail = if (subjects.isNotBlank()) " en $subjects" else ""
+                return GeneratedMessage(
+                    title = "Nouveaux documents pour ta classe",
+                    body = "$firstName, $newCount nouveau(x) document(s)$subjectDetail ont été ajoutés pour le niveau $grade.",
+                    targetDocId = recentDocs.firstOrNull()?.id ?: sampleDoc?.id
+                )
+            } else {
+                return GeneratedMessage(
+                    title = "Reprends tes révisions en $grade",
+                    body = "$firstName, cela fait $daysAway jours ! Prends 5 minutes pour réviser un sujet clé et garder le rythme.",
+                    targetDocId = sampleDoc?.id
+                )
+            }
+        }
 
         return when (approach) {
             "MICRO_STEP" -> {
@@ -382,7 +439,7 @@ object SmartNotificationManager {
                     "La reprise se fait pas à pas. Reviens découvrir une fiche simplifiée pour ta classe de $grade."
                 )
                 GeneratedMessage(
-                    title = "Reprends à ton rythme 🌿",
+                    title = "Reprends à ton rythme",
                     body = noGuiltMessages.random(),
                     targetDocId = sampleDoc?.id
                 )
@@ -396,7 +453,7 @@ object SmartNotificationManager {
                     "Un exercice souvent posé aux examens vient d'être partagé. Saurais-tu le résoudre ?"
                 )
                 GeneratedMessage(
-                    title = "Le savais-tu ? 💡",
+                    title = "Le savais-tu ?",
                     body = curiosityMessages.random(),
                     targetDocId = sampleDoc?.id
                 )
@@ -404,7 +461,7 @@ object SmartNotificationManager {
 
             "PEER_MOMENTUM" -> {
                 GeneratedMessage(
-                    title = "Dynamique de classe 👥",
+                    title = "Dynamique de classe",
                     body = "Plusieurs élèves de $grade révisent actuellement leurs annales sur BiblioBF. Rejoins le mouvement !",
                     targetDocId = sampleDoc?.id
                 )
@@ -412,7 +469,7 @@ object SmartNotificationManager {
 
             "AI_HELP" -> {
                 GeneratedMessage(
-                    title = "Besoin d'un coup de pouce ? 🤖",
+                    title = "Besoin d'un coup de pouce ?",
                     body = "Un problème ou un devoir difficile en cours ? Pose ta question à l'assistant pour une explication claire et bienveillante.",
                     targetDocId = sampleDoc?.id
                 )
@@ -425,7 +482,7 @@ object SmartNotificationManager {
                     "L'excellence est une habitude qui se construit un jour à la fois. Continue tes progrès !"
                 )
                 GeneratedMessage(
-                    title = "Cap sur tes objectifs 🎯",
+                    title = "Cap sur tes objectifs",
                     body = aspirationMessages.random(),
                     targetDocId = sampleDoc?.id
                 )

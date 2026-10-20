@@ -22,19 +22,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,6 +63,8 @@ fun AuthScreen(
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val isOnline by remember(context) { NetworkHelper.observeNetwork(context) }
         .collectAsStateWithLifecycle(initialValue = NetworkHelper.isOnline(context))
@@ -63,11 +72,13 @@ fun AuthScreen(
     var isSignUp by remember { mutableStateOf(initialIsSignUp) }
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
-    var gradeLevel by remember { mutableStateOf("3e") }
+    var gradeLevel by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("") }
     var schoolName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var isGradeDropdownExpanded by remember { mutableStateOf(false) }
+    var isCityDropdownExpanded by remember { mutableStateOf(false) }
     var isSchoolDropdownExpanded by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -75,32 +86,40 @@ fun AuthScreen(
     val isDark = ThemeState.isDarkMode
 
     val gradeLevels = EducationTaxonomy.GRADE_LEVELS
+    val cities = SchoolDirectory.CITIES
 
-    val filteredSchools = remember(schoolName) {
-        if (schoolName.isBlank()) {
-            SchoolDirectory.KAYA_SCHOOLS
-        } else {
-            val query = schoolName.trim().lowercase()
-            val matches = SchoolDirectory.KAYA_SCHOOLS.filter { it.lowercase().contains(query) }
-            if (matches.isEmpty()) listOf(schoolName) else matches
-        }
+    val filteredSchools = remember(schoolName, city) {
+        SchoolDirectory.searchSchools(schoolName, city)
     }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-                .testTag("screen_auth"),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                },
+            contentAlignment = Alignment.TopCenter
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .testTag("screen_auth"),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
             // Header Bar
             Row(
                 modifier = Modifier
@@ -130,7 +149,7 @@ fun AuthScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "🇧🇫 Burkina Faso",
+                            text = "Burkina Faso",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = SlateBluePrimary
@@ -205,6 +224,8 @@ fun AuthScreen(
                                 isSignUp = false
                                 errorMessage = null
                                 infoMessage = null
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             },
                         shape = RoundedCornerShape(10.dp),
                         color = if (!isSignUp) SlateBluePrimary else Color.Transparent
@@ -217,6 +238,8 @@ fun AuthScreen(
                                 text = "Se connecter",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = if (!isSignUp) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary)
                             )
                         }
@@ -230,6 +253,8 @@ fun AuthScreen(
                                 isSignUp = true
                                 errorMessage = null
                                 infoMessage = null
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             },
                         shape = RoundedCornerShape(10.dp),
                         color = if (isSignUp) SlateBluePrimary else Color.Transparent
@@ -242,6 +267,8 @@ fun AuthScreen(
                                 text = "S'inscrire",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = if (isSignUp) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary)
                             )
                         }
@@ -331,7 +358,13 @@ fun AuthScreen(
                             Icon(Icons.Filled.Person, contentDescription = null, tint = SlateBluePrimary)
                         },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -357,7 +390,16 @@ fun AuthScreen(
                             Icon(Icons.Filled.Badge, contentDescription = null, tint = SlateBluePrimary)
                         },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -375,13 +417,18 @@ fun AuthScreen(
                         // Classe Dropdown
                         ExposedDropdownMenuBox(
                             expanded = isGradeDropdownExpanded,
-                            onExpandedChange = { isGradeDropdownExpanded = !isGradeDropdownExpanded }
+                            onExpandedChange = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                isGradeDropdownExpanded = !isGradeDropdownExpanded
+                            }
                         ) {
                             OutlinedTextField(
                                 value = gradeLevel,
                                 onValueChange = {},
                                 readOnly = true,
-                                label = { Text("Classe actuelle") },
+                                label = { Text("Classe *") },
+                                placeholder = { Text("Sélectionnez votre classe") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isGradeDropdownExpanded) },
                                 leadingIcon = {
                                     Icon(Icons.Filled.School, contentDescription = null, tint = SlateBluePrimary)
@@ -407,6 +454,8 @@ fun AuthScreen(
                                         onClick = {
                                             gradeLevel = grade
                                             isGradeDropdownExpanded = false
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
                                         }
                                     )
                                 }
@@ -415,10 +464,60 @@ fun AuthScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Établissement avec suggestions des écoles de Kaya et du Burkina (OBLIGATOIRE)
+                        // Ville
                         ExposedDropdownMenuBox(
-                            expanded = isSchoolDropdownExpanded,
-                            onExpandedChange = { isSchoolDropdownExpanded = !isSchoolDropdownExpanded }
+                            expanded = isCityDropdownExpanded,
+                            onExpandedChange = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                isCityDropdownExpanded = !isCityDropdownExpanded
+                            }
+                        ) {
+                            OutlinedTextField(
+                                value = city,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Ville *") },
+                                placeholder = { Text("Sélectionnez votre ville") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isCityDropdownExpanded) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.LocationCity, contentDescription = null, tint = SlateBluePrimary)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .menuAnchor()
+                                    .fillMaxWidth()
+                                    .testTag("dropdown_auth_city"),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SlateBluePrimary,
+                                    focusedLabelColor = SlateBluePrimary
+                                )
+                            )
+
+                            ExposedDropdownMenu(
+                                expanded = isCityDropdownExpanded,
+                                onDismissRequest = { isCityDropdownExpanded = false }
+                            ) {
+                                cities.forEach { c ->
+                                    DropdownMenuItem(
+                                        text = { Text(c, fontWeight = FontWeight.Medium) },
+                                        onClick = {
+                                            city = c
+                                            isCityDropdownExpanded = false
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Établissement
+                        ExposedDropdownMenuBox(
+                            expanded = isSchoolDropdownExpanded && filteredSchools.isNotEmpty(),
+                            onExpandedChange = { isSchoolDropdownExpanded = it }
                         ) {
                             OutlinedTextField(
                                 value = schoolName,
@@ -428,13 +527,24 @@ fun AuthScreen(
                                     isSchoolDropdownExpanded = true
                                 },
                                 label = { Text("Établissement scolaire / Lycée *") },
-                                placeholder = { Text("Ex : Lycée Provincial de Kaya") },
+                                placeholder = { Text("Nom de l'établissement") },
                                 leadingIcon = {
                                     Icon(Icons.Filled.Apartment, contentDescription = null, tint = SlateBluePrimary)
                                 },
                                 trailingIcon = {
                                     ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSchoolDropdownExpanded)
                                 },
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        isSchoolDropdownExpanded = false
+                                    }
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true,
                                 modifier = Modifier
@@ -448,60 +558,20 @@ fun AuthScreen(
                             )
 
                             ExposedDropdownMenu(
-                                expanded = isSchoolDropdownExpanded,
+                                expanded = isSchoolDropdownExpanded && filteredSchools.isNotEmpty(),
                                 onDismissRequest = { isSchoolDropdownExpanded = false }
                             ) {
-                                filteredSchools.take(8).forEach { school ->
+                                filteredSchools.take(10).forEach { school ->
                                     DropdownMenuItem(
                                         text = {
-                                            Column {
-                                                Text(school, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            }
+                                            Text(school, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                         },
                                         onClick = {
                                             schoolName = school
                                             isSchoolDropdownExpanded = false
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
                                         }
-                                    )
-                                }
-                            }
-                        }
-
-                        // Quick suggestion pills for Kaya
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Suggestions rapides :",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isDark) DarkTextSecondary else LightTextSecondary
-                        )
-
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            items(listOf(
-                                "Lycée Provincial de Kaya",
-                                "Lycée Municipal de Kaya",
-                                "LPR Dr Joseph Issoufou Conombo",
-                                "Lycée Sainte Thérèse de Kaya",
-                                "Collège Privé Protestant (CPP)",
-                                "Lycée Philippe Zinda Kaboré"
-                            )) { quickSchool ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = SlateBluePrimary.copy(alpha = if (isDark) 0.18f else 0.1f),
-                                    border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.25f)),
-                                    modifier = Modifier.clickable {
-                                        schoolName = quickSchool
-                                    }
-                                ) {
-                                    Text(
-                                        text = quickSchool,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = SlateBluePrimary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -531,7 +601,16 @@ fun AuthScreen(
                             }
                         },
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         singleLine = true,
                         modifier = Modifier
@@ -600,6 +679,8 @@ fun AuthScreen(
                     // Submit Button
                     Button(
                         onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
                             val candidateName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
                             val isSpecialPrivilege = authRepository.checkAdminCredentials(candidateName, password)
 
@@ -616,8 +697,16 @@ fun AuthScreen(
                                     errorMessage = "Veuillez entrer votre nom de famille."
                                     return@Button
                                 }
+                                if (gradeLevel.isBlank()) {
+                                    errorMessage = "Veuillez choisir votre classe."
+                                    return@Button
+                                }
+                                if (city.isBlank()) {
+                                    errorMessage = "Veuillez choisir votre ville."
+                                    return@Button
+                                }
                                 if (schoolName.isBlank()) {
-                                    errorMessage = "Veuillez indiquer ou choisir votre établissement scolaire / lycée."
+                                    errorMessage = "Veuillez indiquer ou choisir votre établissement scolaire."
                                     return@Button
                                 }
                             } else {
@@ -643,7 +732,8 @@ fun AuthScreen(
                                         fullName = fullName,
                                         gradeLevel = gradeLevel,
                                         schoolName = schoolName.trim(),
-                                        password = password
+                                        password = password,
+                                        city = city
                                     )
                                 } else {
                                     authRepository.signInSimple(
@@ -677,7 +767,7 @@ fun AuthScreen(
                         enabled = !isLoading,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("btn_auth_submit"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -691,14 +781,18 @@ fun AuthScreen(
                                 text = if (isSignUp) "Création du compte..." else "Connexion en cours...",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         } else {
                             Text(
                                 text = if (isSignUp) "Créer mon compte scolaire" else "Se connecter",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -709,11 +803,12 @@ fun AuthScreen(
 
             // Footer
             Text(
-                text = "BiblioBF • Éducation & Numérique au Burkina Faso 🇧🇫",
+                text = "BiblioBF • Éducation & Numérique au Burkina Faso",
                 fontSize = 11.sp,
                 color = if (isDark) DarkTextSecondary else LightTextSecondary
             )
         }
     }
+}
 }
 

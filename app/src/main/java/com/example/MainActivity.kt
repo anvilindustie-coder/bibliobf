@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,6 +16,7 @@ import com.example.data.repository.BibliobfRepository
 import com.example.ui.navigation.BibliobfNavGraph
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.CloudSyncWorker
+import com.example.util.SharedImportManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +30,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // Handle documents shared from outside the application
+        handleIncomingIntent(intent)
 
         // Initialize Database and Repositories with fail-safe boundaries
         try {
@@ -64,24 +70,22 @@ class MainActivity : ComponentActivity() {
             userSettingsDao = database.userSettingsDao(),
             sentNotificationLogDao = database.sentNotificationLogDao(),
             supabaseService = supabaseService,
-            subjectDao = database.subjectDao()
+            subjectDao = database.subjectDao(),
+            documentRequestDao = database.documentRequestDao()
         )
 
-        // Background initializations with fail-safe error boundaries
-        try {
-            CloudSyncWorker.schedulePeriodicSync(applicationContext)
-        } catch (e: Throwable) {
-            // Ignored if WorkManager unavailable
-        }
-        try {
-            com.example.util.SmartNotificationWorker.schedulePeriodicCheck(applicationContext)
-        } catch (e: Throwable) {
-            // Ignored if WorkManager unavailable
-        }
-        try {
-            com.example.util.TtsHelper.init(applicationContext)
-        } catch (e: Throwable) {
-            // Ignored if TTS unavailable
+        // Background initializations deferred off main thread to prevent startup freezes
+        lifecycleScope.launch(Dispatchers.Default) {
+            try {
+                CloudSyncWorker.schedulePeriodicSync(applicationContext)
+                com.example.util.SmartNotificationWorker.schedulePeriodicCheck(applicationContext)
+            } catch (_: Throwable) {}
+            try {
+                com.example.util.TtsHelper.init(applicationContext)
+            } catch (_: Throwable) {}
+            try {
+                com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
+            } catch (_: Throwable) {}
         }
 
         // Clean up any automatically generated novel documents per user request
@@ -115,8 +119,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                for (user in activeUsers) {
-                    repository.syncBroadcastNotifications(applicationContext, user)
+                val syncTargetUser = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
+                if (syncTargetUser != null) {
+                    repository.syncBroadcastNotifications(applicationContext, syncTargetUser)
                 }
                 repository.cleanOrphanedCaches(applicationContext)
             } catch (e: Throwable) {
@@ -136,8 +141,7 @@ class MainActivity : ComponentActivity() {
             // Safe fallback
         }
 
-        // Record student app activity for intelligent notifications
-        com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
+        // Record student app activity handled in background coroutine above
 
         setContent {
             MyApplicationTheme {
@@ -163,5 +167,66 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
+        com.example.util.AppStudyTimeTracker.startTracking(
+            scope = lifecycleScope,
+            repository = repository,
+            getCurrentUserId = { authRepository.currentUserId.value }
+        )
+    }
+
+    override fun onPause() {
+        super.onPause()
+        com.example.util.AppStudyTimeTracker.flushSession(
+            scope = lifecycleScope,
+            repository = repository,
+            getCurrentUserId = { authRepository.currentUserId.value }
+        )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+
+        // Extract targeted document from smart/broadcast notifications
+        val targetDocId = intent.getStringExtra("NAVIGATE_DOC_ID")
+            ?: intent.getStringExtra("EXTRA_TARGET_DOC_ID")
+        if (!targetDocId.isNullOrBlank()) {
+            com.example.util.PendingNotificationManager.setPendingDocId(targetDocId)
+        }
+
+        val action = intent.action
+        val uris = mutableListOf<Uri>()
+
+        try {
+            if (Intent.ACTION_SEND == action) {
+                @Suppress("DEPRECATION")
+                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.data
+                if (streamUri != null) {
+                    uris.add(streamUri)
+                }
+            } else if (Intent.ACTION_SEND_MULTIPLE == action) {
+                @Suppress("DEPRECATION")
+                val streamUris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                if (streamUris != null) {
+                    uris.addAll(streamUris.filterNotNull())
+                }
+            } else if (Intent.ACTION_VIEW == action) {
+                val dataUri = intent.data
+                if (dataUri != null) {
+                    uris.add(dataUri)
+                }
+            }
+        } catch (e: Throwable) {
+            android.util.Log.e("MainActivity", "Erreur extraction intent stream: ${e.message}")
+        }
+
+        if (uris.isNotEmpty()) {
+            SharedImportManager.setPendingUris(uris)
+        }
     }
 }

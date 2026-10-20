@@ -21,12 +21,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object AppSyncManager {
     private const val TAG = "AppSyncManager"
-    private const val BASE_POLL_INTERVAL_MS = 45_000L // 45 secondes
+    private const val BASE_POLL_INTERVAL_MS = 60_000L // 60 secondes en premier plan
     private const val MAX_BACKOFF_MS = 300_000L // 5 minutes
+    private const val CATALOG_SYNC_INTERVAL_MS = 10 * 60 * 1000L // Catalogue complet rafraîchi max toutes les 10 minutes
+    private const val ACCOUNT_CHECK_INTERVAL_MS = 15 * 60 * 1000L // Vérification compte max toutes les 15 minutes
 
     private var syncJob: Job? = null
     private val isSyncRunning = AtomicBoolean(false)
     private var currentBackoffMs = BASE_POLL_INTERVAL_MS
+    private var lastCatalogSyncTime = 0L
+    private var lastAccountCheckTime = 0L
 
     // Flow pour notifier l'UI si l'élève a été supprimé par l'administrateur
     private val _accountStatusEvents = MutableSharedFlow<AccountStatusEvent>(extraBufferCapacity = 5)
@@ -91,9 +95,11 @@ object AppSyncManager {
 
         try {
             val supabase = SupabaseService(context)
+            val now = System.currentTimeMillis()
 
-            // 1. Vérification de l'état du compte élève (si l'administrateur a supprimé le compte)
-            if (user.role != "ADMIN" && !user.id.startsWith("guest_")) {
+            // 1. Vérification de l'état du compte élève (espacée toutes les 15 minutes)
+            if (user.role != "ADMIN" && !user.id.startsWith("guest_") && (now - lastAccountCheckTime > ACCOUNT_CHECK_INTERVAL_MS)) {
+                lastAccountCheckTime = now
                 val exists = supabase.checkUserExists(user.id)
                 if (!exists) {
                     Log.w(TAG, "Compte utilisateur ${user.id} supprimé par l'administrateur.")
@@ -107,14 +113,17 @@ object AppSyncManager {
                 }
             }
 
-            // 2. Récupération des notifications diffusées par l'admin ciblées pour cet élève / sa classe
+            // 2. Récupération ultra-légère des nouvelles notifications (quelques octets)
             val newNotifsCount = repository.syncBroadcastNotifications(context, user)
             if (newNotifsCount > 0) {
                 _accountStatusEvents.tryEmit(AccountStatusEvent.NewNotificationReceived(newNotifsCount))
             }
 
-            // 3. Mise à jour incrémentale du catalogue
-            repository.syncFromCloud()
+            // 3. Mise à jour incrémentale du catalogue (toutes les 10 minutes maximum)
+            if (now - lastCatalogSyncTime > CATALOG_SYNC_INTERVAL_MS) {
+                lastCatalogSyncTime = now
+                repository.syncFromCloud()
+            }
 
             // 4. Synchronisation de la photo de profil si elle a été importée hors-ligne
             val localAvatar = ProfilePhotoManager.getLocalAvatarFile(context, user.id)

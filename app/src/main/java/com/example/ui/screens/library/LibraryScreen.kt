@@ -1,5 +1,6 @@
 package com.example.ui.screens.library
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +32,7 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.components.BookCoverCard
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.SkeletonLibraryGrid
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.*
 import com.example.util.DocumentExportHelper
@@ -54,26 +56,78 @@ fun LibraryScreen(
     val userGrade = currentUser?.gradeLevel ?: "3e"
     val isDark = ThemeState.isDarkMode
     val snackbarHostState = remember { SnackbarHostState() }
+    var isSyncing by remember { mutableStateOf(false) }
 
     val isOnline by remember(context) { NetworkHelper.observeNetwork(context) }.collectAsStateWithLifecycle(initialValue = NetworkHelper.isOnline(context))
-
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf(
-        AppStrings.t("library_tab_all"),
-        AppStrings.t("library_tab_downloads"),
-        AppStrings.t("library_tab_favorites"),
-        AppStrings.t("library_tab_my_uploads")
-    )
-
-    // Filter states
-    var selectedGradeFilter by remember { mutableStateOf("Ma classe") }
-    var selectedSubjectFilter by remember { mutableStateOf("Toutes") }
 
     val downloads by repository.getAllDownloads().collectAsStateWithLifecycle(initialValue = emptyList())
     val favoriteIds by repository.getUserFavoriteDocIds(userId).collectAsStateWithLifecycle(initialValue = emptyList())
     val allDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
     val myUploads by repository.getDocumentsByAuthorOrName(userId, currentUser?.fullName ?: "").collectAsStateWithLifecycle(initialValue = emptyList())
     val downloadStates by AppDownloadManager.downloadStates.collectAsStateWithLifecycle()
+    val readingHistory by repository.getUserReadingHistory(userId).collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val downloadedDocs = remember(allDocs, downloads) {
+        allDocs.filter { doc -> downloads.any { it.docId == doc.id } || PdfStorageManager.isPdfCached(context, doc.id) }
+    }
+
+    // Analyse comportementale de l'élève (matières favorites, lectures réelles, appétence pour les romans)
+    val userPreferredSubjects = remember(currentUser?.preferredSubjects) {
+        currentUser?.preferredSubjects?.split(",", ";")?.map { it.trim().lowercase() }?.filter { it.isNotBlank() } ?: emptyList()
+    }
+    val readDocIds = remember(readingHistory) { readingHistory.map { it.docId }.toSet() }
+    val userReadDocs = remember(allDocs, readDocIds) { allDocs.filter { it.id in readDocIds } }
+    val hasNovelReadingInterest = remember(userReadDocs, userPreferredSubjects) {
+        userReadDocs.any {
+            it.docType.equals("Roman", ignoreCase = true) ||
+            it.category.equals("Roman", ignoreCase = true) ||
+            it.category in com.example.data.model.EducationTaxonomy.NOVEL_GENRES
+        } || userPreferredSubjects.any { it.contains("roman") || it.contains("littérat") || it.contains("lecture") }
+    }
+
+    // When offline, do NOT show the "All documents" tab, show Downloads first!
+    val tabKeys = remember(isOnline) {
+        if (!isOnline) {
+            listOf("downloads", "favorites", "my_uploads")
+        } else {
+            listOf("all", "downloads", "favorites", "my_uploads")
+        }
+    }
+
+    var selectedTabKey by remember(isOnline) {
+        mutableStateOf(if (!isOnline) "downloads" else "all")
+    }
+
+    LaunchedEffect(isOnline) {
+        if (!isOnline && selectedTabKey == "all") {
+            selectedTabKey = "downloads"
+        }
+    }
+
+    // Multi-selection state for downloaded documents
+    var isSelectionMode by remember { mutableStateOf(false) }
+    val selectedDocIds = remember { mutableStateListOf<String>() }
+    var docToDeleteSingle by remember { mutableStateOf<com.example.data.model.DocumentEntity?>(null) }
+    var showBulkDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedDocIds.clear()
+        isSelectionMode = false
+    }
+
+    val tabTitles = tabKeys.map { key ->
+        when (key) {
+            "all" -> AppStrings.t("library_tab_all")
+            "downloads" -> if (!isOnline) "${AppStrings.t("library_tab_downloads")} (${downloadedDocs.size})" else AppStrings.t("library_tab_downloads")
+            "favorites" -> AppStrings.t("library_tab_favorites")
+            "my_uploads" -> AppStrings.t("library_tab_my_uploads")
+            else -> ""
+        }
+    }
+
+    // Filter states
+    var selectedGradeFilter by remember { mutableStateOf("Ma classe") }
+    var selectedSubjectFilter by remember { mutableStateOf("Toutes") }
 
     // Auto-sync on screen start when online
     LaunchedEffect(isOnline) {
@@ -82,14 +136,29 @@ fun LibraryScreen(
         }
     }
 
-    val downloadedDocs = remember(allDocs, downloads) {
-        allDocs.filter { doc -> downloads.any { it.docId == doc.id } || PdfStorageManager.isPdfCached(context, doc.id) }
-    }
-
-    // Filter documents
-    val filteredAllDocs = remember(allDocs, downloadedDocs, isOnline, selectedGradeFilter, selectedSubjectFilter, userGrade) {
+    // Filter and score documents based on behavioral affinity and title relevance
+    val filteredAllDocs = remember(
+        allDocs,
+        downloadedDocs,
+        isOnline,
+        selectedGradeFilter,
+        selectedSubjectFilter,
+        userGrade,
+        hasNovelReadingInterest,
+        userPreferredSubjects,
+        userReadDocs
+    ) {
         val baseDocs = if (!isOnline) downloadedDocs else allDocs
-        baseDocs.filter { doc ->
+        val filtered = baseDocs.filter { doc ->
+            val isNovel = doc.docType.equals("Roman", ignoreCase = true) ||
+                          doc.category.equals("Roman", ignoreCase = true) ||
+                          doc.category in com.example.data.model.EducationTaxonomy.NOVEL_GENRES
+
+            // Ne pas suggérer directement tous les romans si l'élève n'a pas manifesté d'intérêt pour la lecture de romans
+            if (isNovel && !hasNovelReadingInterest && selectedSubjectFilter == "Toutes" && selectedGradeFilter == "Ma classe") {
+                return@filter false
+            }
+
             val matchGrade = when (selectedGradeFilter) {
                 "Ma classe" -> GradeMatcher.matchesGrade(doc.gradeLevel, userGrade)
                 "Tous" -> true
@@ -97,6 +166,45 @@ fun LibraryScreen(
             }
             val matchSubject = selectedSubjectFilter == "Toutes" || doc.subject.contains(selectedSubjectFilter, ignoreCase = true)
             matchGrade && matchSubject
+        }
+
+        // Tri intelligent selon la pertinence du titre et le profil réel de l'élève
+        val readSubjects = userReadDocs.map { it.subject.lowercase() }.toSet()
+        filtered.sortedWith { docA, docB ->
+            fun calculateRelevance(doc: com.example.data.model.DocumentEntity): Float {
+                var score = 0f
+                val titleLower = doc.title.lowercase()
+                val subjectLower = doc.subject.lowercase()
+
+                // Pertinence du titre et adéquation aux examens du niveau
+                if (userGrade.contains("3e", ignoreCase = true) && (titleLower.contains("bepc") || titleLower.contains("brevet") || titleLower.contains("3e"))) score += 30f
+                if (userGrade.contains("Terminale", ignoreCase = true) && (titleLower.contains("bac") || titleLower.contains("terminale"))) score += 30f
+                if (userGrade.contains("1ère", ignoreCase = true) && (titleLower.contains("1ère") || titleLower.contains("première"))) score += 20f
+
+                // Formats à haute valeur ajoutée (Corrigés, Annales, Épreuves officielles)
+                if (doc.docType.contains("Corrigé", ignoreCase = true) || titleLower.contains("corrigé")) score += 25f
+                if (doc.docType in listOf("Examen", "Sujet", "Annales", "Devoir", "Composition")) score += 15f
+                if (doc.docType in listOf("Cours", "Fiche")) score += 10f
+
+                // Matières préférées de l'élève
+                if (userPreferredSubjects.any { subjectLower.contains(it) || it.contains(subjectLower) }) score += 25f
+
+                // Comportement de lecture : matières déjà lues
+                if (readSubjects.contains(subjectLower)) score += 20f
+
+                // Qualité et popularité
+                score += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
+                return score
+            }
+            calculateRelevance(docB).compareTo(calculateRelevance(docA))
+        }
+    }
+
+    val displayDocsForTab0 = remember(filteredAllDocs, downloadedDocs, isOnline) {
+        if (!isOnline) {
+            if (filteredAllDocs.isNotEmpty()) filteredAllDocs else downloadedDocs
+        } else {
+            filteredAllDocs
         }
     }
 
@@ -106,38 +214,126 @@ fun LibraryScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Ma Bibliothèque",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = if (allDocs.isNotEmpty()) "${allDocs.size} documents disponibles" else "Ressources pédagogiques 🇧🇫",
-                        fontSize = 11.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary
-                    )
-                }
-
-                IconButton(
-                    onClick = onNavigateToUpload,
-                    modifier = Modifier.testTag("btn_library_add")
+            if (isSelectionMode) {
+                // Contextual Selection Action Bar
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding(),
+                    color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
+                    shadowElevation = 4.dp
                 ) {
-                    Icon(
-                        Icons.Filled.AddCircle,
-                        contentDescription = "Ajouter un document",
-                        tint = SlateBluePrimary,
-                        modifier = Modifier.size(28.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    selectedDocIds.clear()
+                                    isSelectionMode = false
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Fermer la sélection",
+                                    tint = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${selectedDocIds.size} sélectionné${if (selectedDocIds.size > 1) "s" else ""}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Select All / Deselect All
+                            IconButton(
+                                onClick = {
+                                    if (selectedDocIds.size == downloadedDocs.size) {
+                                        selectedDocIds.clear()
+                                    } else {
+                                        selectedDocIds.clear()
+                                        selectedDocIds.addAll(downloadedDocs.map { it.id })
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (selectedDocIds.size == downloadedDocs.size && downloadedDocs.isNotEmpty()) Icons.Filled.Deselect else Icons.Filled.SelectAll,
+                                    contentDescription = "Tout sélectionner",
+                                    tint = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                )
+                            }
+
+                            // Share Action
+                            IconButton(
+                                onClick = {
+                                    val docsToShare = downloadedDocs.filter { selectedDocIds.contains(it.id) }
+                                    DocumentExportHelper.exportMultipleDocuments(context, docsToShare)
+                                },
+                                enabled = selectedDocIds.isNotEmpty()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = "Partager",
+                                    tint = if (selectedDocIds.isNotEmpty()) (if (isDark) SkyBlueLight else AcademicBluePrimary) else Color.Gray
+                                )
+                            }
+
+                            // Delete Action
+                            IconButton(
+                                onClick = { showBulkDeleteConfirmDialog = true },
+                                enabled = selectedDocIds.isNotEmpty()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Supprimer",
+                                    tint = if (selectedDocIds.isNotEmpty()) Color(0xFFEF4444) else Color.Gray
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = if (!isOnline) AppStrings.t("library_offline_mode") else AppStrings.t("library_title"),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = if (!isOnline) "${downloadedDocs.size} ${AppStrings.t("home_offline_section_title").lowercase()}" else if (allDocs.isNotEmpty()) "${allDocs.size} documents disponibles" else "Ressources pédagogiques du Burkina Faso",
+                            fontSize = 11.sp,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onNavigateToUpload,
+                        modifier = Modifier.testTag("btn_library_add")
+                    ) {
+                        Icon(
+                            Icons.Filled.AddCircle,
+                            contentDescription = "Ajouter un document",
+                            tint = SlateBluePrimary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             }
         }
@@ -148,6 +344,39 @@ fun LibraryScreen(
                 .padding(paddingValues)
                 .testTag("screen_library")
         ) {
+            // Offline banner alert when not connected
+            if (!isOnline) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFEF4444).copy(alpha = if (isDark) 0.16f else 0.10f),
+                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Mode hors-ligne • Affichage prioritaire de tes téléchargements (${downloadedDocs.size})",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+                        )
+                    }
+                }
+            }
+
             // Tab Selector
             Surface(
                 modifier = Modifier
@@ -163,12 +392,13 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceAround
                 ) {
                     tabTitles.forEachIndexed { index, title ->
-                        val isSelected = selectedTab == index
+                        val tabKey = tabKeys[index]
+                        val isSelected = selectedTabKey == tabKey
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedTab = index },
+                                .clickable { selectedTabKey = tabKey },
                             shape = RoundedCornerShape(8.dp),
                             color = if (isSelected) SlateBluePrimary else Color.Transparent
                         ) {
@@ -189,8 +419,8 @@ fun LibraryScreen(
                 }
             }
 
-            // Filter Chips for "Tous les cours" tab
-            if (selectedTab == 0) {
+            // Filter Chips for "Tous les cours" tab (only shown when online and "all" tab is selected)
+            if (selectedTabKey == "all") {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                     // Grade Level Filter Chips
                     Row(
@@ -205,7 +435,7 @@ fun LibraryScreen(
                                 selected = selectedGradeFilter == grade,
                                 onClick = { selectedGradeFilter = grade },
                                 label = { Text(chipLabel, fontSize = 11.sp, fontWeight = if (selectedGradeFilter == grade) FontWeight.Bold else FontWeight.Normal) },
-                                modifier = Modifier.height(30.dp)
+                                modifier = Modifier.heightIn(min = 32.dp)
                             )
                         }
                     }
@@ -223,7 +453,7 @@ fun LibraryScreen(
                                 selected = selectedSubjectFilter == subj,
                                 onClick = { selectedSubjectFilter = subj },
                                 label = { Text(subj, fontSize = 11.sp) },
-                                modifier = Modifier.height(30.dp)
+                                modifier = Modifier.heightIn(min = 32.dp)
                             )
                         }
                     }
@@ -231,18 +461,32 @@ fun LibraryScreen(
             }
 
             // Tab Content
-            when (selectedTab) {
-                0 -> {
-                    // All Documents (2-column Book Cover Grid)
-                    if (filteredAllDocs.isEmpty()) {
+            when (selectedTabKey) {
+                "all" -> {
+                    // All Documents
+                    if (!isOnline) {
+                        EmptyStateView(
+                            icon = Icons.Filled.CloudOff,
+                            title = AppStrings.t("no_internet_title"),
+                            description = "Tu es actuellement en mode hors-ligne. L'ensemble des documents en ligne nécessite une connexion Internet active.",
+                            actionButtonText = "${AppStrings.t("btn_view_downloads")} (${downloadedDocs.size})",
+                            onAction = {
+                                selectedTabKey = "downloads"
+                            }
+                        )
+                    } else if (allDocs.isEmpty() || isSyncing) {
+                        SkeletonLibraryGrid(isDark = isDark)
+                    } else if (displayDocsForTab0.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.Filled.School,
-                            title = "Aucun document trouvé",
-                            description = "Modifiez vos filtres ou effectuez une recherche pour voir les cours disponibles.",
-                            actionButtonText = "Actualiser",
+                            title = AppStrings.t("search_no_results"),
+                            description = AppStrings.t("search_no_results_desc"),
+                            actionButtonText = AppStrings.t("action_retry"),
                             onAction = {
                                 coroutineScope.launch {
+                                    isSyncing = true
                                     repository.syncFromCloud()
+                                    isSyncing = false
                                 }
                             }
                         )
@@ -254,7 +498,7 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(filteredAllDocs, key = { "all_${it.id}" }) { doc ->
+                            items(displayDocsForTab0, key = { "all_${it.id}" }) { doc ->
                                 val isFav = favoriteIds.contains(doc.id)
                                 BookCoverCard(
                                     document = doc,
@@ -271,15 +515,15 @@ fun LibraryScreen(
                     }
                 }
 
-                1 -> {
+                "downloads" -> {
                     // Downloads (Offline)
                     val activeDownloads = downloadStates.filter { it.value !is DownloadStatus.Idle && it.value !is DownloadStatus.Completed }
 
                     if (downloadedDocs.isEmpty() && activeDownloads.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.Filled.CloudDownload,
-                            title = "Aucun téléchargement hors ligne",
-                            description = "Téléchargez des cours et des sujets pour pouvoir réviser même sans connexion internet."
+                            title = AppStrings.t("library_empty_downloads"),
+                            description = AppStrings.t("library_empty_downloads_desc")
                         )
                     } else {
                         LazyVerticalGrid(
@@ -387,30 +631,70 @@ fun LibraryScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Icon(Icons.Filled.OfflinePin, contentDescription = null, tint = SlateBluePrimary)
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text(
-                                            text = "${downloadedDocs.size} documents enregistrés hors ligne",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SlateBluePrimary
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.OfflinePin, contentDescription = null, tint = SlateBluePrimary)
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = "${downloadedDocs.size} documents enregistrés hors ligne",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SlateBluePrimary
+                                            )
+                                        }
+
+                                        if (!isSelectionMode && downloadedDocs.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = {
+                                                    isSelectionMode = true
+                                                    selectedDocIds.clear()
+                                                }
+                                            ) {
+                                                Text("Sélectionner", fontSize = 11.sp, color = SlateBluePrimary, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
                                     }
                                 }
                             }
 
                             items(downloadedDocs, key = { "dl_${it.id}" }) { doc ->
                                 val isFav = favoriteIds.contains(doc.id)
+                                val isSelected = selectedDocIds.contains(doc.id)
                                 BookCoverCard(
                                     document = doc,
-                                    onClick = { onNavigateToDetail(doc.id) },
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            if (isSelected) {
+                                                selectedDocIds.remove(doc.id)
+                                                if (selectedDocIds.isEmpty()) isSelectionMode = false
+                                            } else {
+                                                selectedDocIds.add(doc.id)
+                                            }
+                                        } else {
+                                            onNavigateToDetail(doc.id)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        isSelectionMode = true
+                                        if (!selectedDocIds.contains(doc.id)) {
+                                            selectedDocIds.add(doc.id)
+                                        } else {
+                                            selectedDocIds.remove(doc.id)
+                                            if (selectedDocIds.isEmpty()) isSelectionMode = false
+                                        }
+                                    },
+                                    isSelectionMode = isSelectionMode,
+                                    isSelected = isSelected,
                                     isFavorite = isFav,
                                     onToggleFavorite = {
                                         coroutineScope.launch {
                                             repository.toggleFavorite(userId, doc.id)
                                         }
+                                    },
+                                    onDeleteDownload = {
+                                        docToDeleteSingle = doc
                                     }
                                 )
                             }
@@ -418,7 +702,7 @@ fun LibraryScreen(
                     }
                 }
 
-                2 -> {
+                "favorites" -> {
                     // Favorites (2-column Book Cover Grid)
                     if (favoriteDocs.isEmpty()) {
                         EmptyStateView(
@@ -450,7 +734,7 @@ fun LibraryScreen(
                     }
                 }
 
-                3 -> {
+                "my_uploads" -> {
                     // My Uploads / Shares (2-column Book Cover Grid)
                     if (myUploads.isEmpty()) {
                         EmptyStateView(
@@ -486,5 +770,67 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    // Confirmation dialog for single download deletion
+    if (docToDeleteSingle != null) {
+        val target = docToDeleteSingle!!
+        AlertDialog(
+            onDismissRequest = { docToDeleteSingle = null },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Color(0xFFEF4444)) },
+            title = { Text("Supprimer le document ?", fontWeight = FontWeight.Bold) },
+            text = { Text("Voulez-vous supprimer \"${target.title}\" de vos téléchargements hors-ligne ?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        coroutineScope.launch {
+                            repository.removeDownload(context, userId, target.id)
+                            docToDeleteSingle = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
+                ) {
+                    Text("Supprimer", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { docToDeleteSingle = null }) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+
+    // Confirmation dialog for bulk download deletion
+    if (showBulkDeleteConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirmDialog = false },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Color(0xFFEF4444)) },
+            title = { Text("Supprimer la sélection ?", fontWeight = FontWeight.Bold) },
+            text = { Text("Voulez-vous supprimer ces ${selectedDocIds.size} documents de vos téléchargements hors-ligne ?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toDelete = selectedDocIds.toList()
+                        coroutineScope.launch {
+                            toDelete.forEach { id ->
+                                repository.removeDownload(context, userId, id)
+                            }
+                            selectedDocIds.clear()
+                            isSelectionMode = false
+                            showBulkDeleteConfirmDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
+                ) {
+                    Text("Supprimer tout", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirmDialog = false }) {
+                    Text("Annuler")
+                }
+            }
+        )
     }
 }

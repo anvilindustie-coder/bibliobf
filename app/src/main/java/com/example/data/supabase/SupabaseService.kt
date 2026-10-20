@@ -396,7 +396,6 @@ class SupabaseService(private val context: Context) {
                     }
                     if (!avatarPayload.isNullOrBlank()) {
                         put("avatar_url", avatarPayload)
-                        put("photo_url", avatarPayload)
                     }
                 }
             }
@@ -1014,7 +1013,8 @@ class SupabaseService(private val context: Context) {
         title: String,
         message: String,
         category: String,
-        targetDocId: String?
+        targetDocId: String?,
+        scheduledFor: Long? = null
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val json = JSONObject().apply {
@@ -1027,6 +1027,9 @@ class SupabaseService(private val context: Context) {
                 put("category", category)
                 put("target_doc_id", targetDocId ?: "")
                 put("created_at", System.currentTimeMillis())
+                if (scheduledFor != null && scheduledFor > 0L) {
+                    put("scheduled_for", scheduledFor)
+                }
             }
 
             val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
@@ -1050,8 +1053,9 @@ class SupabaseService(private val context: Context) {
     suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String): List<JSONObject> = withContext(Dispatchers.IO) {
         try {
             val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
+            val sevenDaysAgo = System.currentTimeMillis() - (7L * 24 * 3600 * 1000L)
             val request = Request.Builder()
-                .url("$SUPABASE_URL/rest/v1/broadcast_notifications?select=*&order=created_at.desc&limit=50")
+                .url("$SUPABASE_URL/rest/v1/broadcast_notifications?select=id,title,message,category,target_type,target_grade,target_user_id,target_doc_id,created_at,scheduled_for&created_at=gte.$sevenDaysAgo&order=created_at.desc&limit=10")
                 .addHeader("apikey", SUPABASE_ANON_KEY)
                 .addHeader("Authorization", authHeader)
                 .get()

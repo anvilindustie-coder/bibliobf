@@ -102,6 +102,9 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE gradeLevel = :gradeLevel AND isHidden = 0 ORDER BY publicationDateMillis DESC")
     suspend fun getVerifiedDocumentsForGradeDirect(gradeLevel: String): List<DocumentEntity>
 
+    @Query("SELECT * FROM documents WHERE isHidden = 0 AND publicationDateMillis > :sinceMillis ORDER BY publicationDateMillis DESC")
+    suspend fun getDocumentsPublishedSinceDirect(sinceMillis: Long): List<DocumentEntity>
+
     @Query("SELECT * FROM documents WHERE isHidden = 0 ORDER BY publicationDateMillis DESC")
     suspend fun getAllVisibleDocumentsDirect(): List<DocumentEntity>
 
@@ -576,4 +579,43 @@ interface SubjectDao {
     suspend fun getSubjectCount(): Int
 }
 
+data class TopSearchStat(
+    val queryTitle: String,
+    val requestCount: Int
+)
 
+@Dao
+interface DocumentRequestDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRequest(request: DocumentRequestEntity)
+
+    @Query("SELECT * FROM document_requests ORDER BY requestedAt DESC")
+    fun getAllRequests(): Flow<List<DocumentRequestEntity>>
+
+    @Query("SELECT * FROM document_requests ORDER BY requestedAt DESC")
+    suspend fun getAllRequestsDirect(): List<DocumentRequestEntity>
+
+    @Query("SELECT * FROM document_requests WHERE status = 'PENDING' ORDER BY requestedAt DESC")
+    fun getPendingRequests(): Flow<List<DocumentRequestEntity>>
+
+    @Query("SELECT * FROM document_requests WHERE studentId = :studentId ORDER BY requestedAt DESC")
+    fun getRequestsForStudent(studentId: String): Flow<List<DocumentRequestEntity>>
+
+    @Query("SELECT * FROM document_requests WHERE studentId = :studentId AND status = 'FULFILLED' AND isNotified = 0")
+    suspend fun getUnnotifiedFulfilledRequests(studentId: String): List<DocumentRequestEntity>
+
+    @Query("UPDATE document_requests SET isNotified = 1 WHERE id = :requestId")
+    suspend fun markRequestNotified(requestId: String)
+
+    @Query("UPDATE document_requests SET status = 'FULFILLED', fulfilledDocId = :docId, fulfilledDocTitle = :docTitle WHERE id = :requestId")
+    suspend fun markRequestFulfilled(requestId: String, docId: String, docTitle: String)
+
+    @Query("SELECT queryTitle, COUNT(*) as requestCount FROM document_requests GROUP BY LOWER(TRIM(queryTitle)) ORDER BY requestCount DESC LIMIT :limit")
+    fun getTopRequestedQueries(limit: Int = 5): Flow<List<TopSearchStat>>
+
+    @Query("SELECT COUNT(*) FROM document_requests WHERE status = 'PENDING'")
+    fun getPendingCount(): Flow<Int>
+
+    @Query("DELETE FROM document_requests WHERE id = :requestId")
+    suspend fun deleteRequestById(requestId: String)
+}

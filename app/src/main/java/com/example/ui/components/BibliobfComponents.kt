@@ -147,11 +147,16 @@ fun BibliobfBottomBar(
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isHome = currentRoute == "home" || currentRoute == null
+                val isSearch = currentRoute == "search" || currentRoute?.startsWith("search") == true
+                val isLib = currentRoute == "library" || currentRoute?.startsWith("library") == true
+                val isProf = currentRoute == "profile" || currentRoute?.startsWith("profile") == true
+
                 BottomNavGlassItem(
                     title = AppStrings.t("nav_home"),
                     icon = Icons.Filled.Home,
                     unselectedIcon = Icons.Outlined.Home,
-                    isSelected = currentRoute == "home",
+                    isSelected = isHome,
                     onClick = { onNavigate("home") },
                     testTag = "nav_home"
                 )
@@ -160,7 +165,7 @@ fun BibliobfBottomBar(
                     title = AppStrings.t("nav_search"),
                     icon = Icons.Filled.Search,
                     unselectedIcon = Icons.Outlined.Search,
-                    isSelected = currentRoute == "search",
+                    isSelected = isSearch,
                     onClick = { onNavigate("search") },
                     testTag = "nav_search"
                 )
@@ -191,7 +196,7 @@ fun BibliobfBottomBar(
                     title = AppStrings.t("nav_library"),
                     icon = Icons.Filled.CollectionsBookmark,
                     unselectedIcon = Icons.Outlined.CollectionsBookmark,
-                    isSelected = currentRoute == "library",
+                    isSelected = isLib,
                     onClick = { onNavigate("library") },
                     testTag = "nav_library"
                 )
@@ -200,7 +205,7 @@ fun BibliobfBottomBar(
                     title = AppStrings.t("nav_profile"),
                     icon = Icons.Filled.Person,
                     unselectedIcon = Icons.Outlined.Person,
-                    isSelected = currentRoute == "profile",
+                    isSelected = isProf,
                     onClick = { onNavigate("profile") },
                     testTag = "nav_profile"
                 )
@@ -597,7 +602,8 @@ fun LiquidGlassButton(
         Box(
             modifier = Modifier
                 .background(gradient)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             if (isLoading) {

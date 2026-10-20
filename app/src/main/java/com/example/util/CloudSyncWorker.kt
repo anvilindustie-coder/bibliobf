@@ -30,17 +30,16 @@ class CloudSyncWorker(
             try {
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .setRequiresBatteryNotLow(true)
                     .build()
 
-                val syncRequest = PeriodicWorkRequestBuilder<CloudSyncWorker>(1, TimeUnit.HOURS)
+                val syncRequest = PeriodicWorkRequestBuilder<CloudSyncWorker>(15, TimeUnit.MINUTES)
                     .setConstraints(constraints)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                     .build()
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     syncRequest
                 )
             } catch (e: Throwable) {
@@ -69,9 +68,16 @@ class CloudSyncWorker(
             )
 
             val syncedCount = repo.syncFromCloud()
-            val allUsers = db.userDao().getAllUsersDirect()
-            for (user in allUsers) {
-                repo.syncBroadcastNotifications(applicationContext, user)
+            val activeStoredId = try {
+                val authPrefs = applicationContext.getSharedPreferences("bibliobf_auth", android.content.Context.MODE_PRIVATE)
+                authPrefs.getString("current_user_id", null)
+            } catch (_: Exception) {
+                null
+            }
+            val activeUser = (if (activeStoredId != null) db.userDao().getUserDirect(activeStoredId) else null)
+                ?: db.userDao().getAllUsersDirect().firstOrNull()
+            if (activeUser != null) {
+                repo.syncBroadcastNotifications(applicationContext, activeUser)
             }
             Log.d(TAG, "Synchronisation terminée avec succès : $syncedCount documents et notifications vérifiées.")
             Result.success()

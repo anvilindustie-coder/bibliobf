@@ -26,8 +26,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +57,8 @@ fun ProfileSetupScreen(
     onComplete: () -> Unit
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
     val isDark = ThemeState.isDarkMode
@@ -333,10 +338,11 @@ fun ProfileSetupScreen(
 
                         Spacer(modifier = Modifier.width(14.dp))
 
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             OutlinedButton(
                                 onClick = { imagePickerLauncher.launch("image/*") },
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 border = BorderStroke(1.dp, ElectricBlueGlow.copy(alpha = 0.6f))
                             ) {
                                 Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(16.dp))
@@ -345,7 +351,9 @@ fun ProfileSetupScreen(
                                     text = if (selectedPhotoUri != null) "Changer la photo" else "Choisir une photo",
                                     fontSize = 12.sp,
                                     color = ElectricBlueGlow,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -382,6 +390,16 @@ fun ProfileSetupScreen(
                         placeholder = { Text("Ex: Kaya, Ouagadougou...") },
                         leadingIcon = { Icon(Icons.Filled.Place, contentDescription = null, tint = ElectricBlueGlow) },
                         modifier = Modifier.fillMaxWidth().testTag("input_setup_city"),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -402,7 +420,11 @@ fun ProfileSetupScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isSelected) ElectricBluePrimary.copy(alpha = 0.3f) else (if (isDark) Color(0x221E293B) else Color(0x33E2E8F0)),
                                 border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder)),
-                                modifier = Modifier.clickable { city = c }
+                                modifier = Modifier.clickable {
+                                    city = c
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
                             ) {
                                 Text(
                                     text = c,
@@ -442,7 +464,11 @@ fun ProfileSetupScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isSelected) BibliobfPurple.copy(alpha = 0.3f) else (if (isDark) Color(0x221E293B) else Color(0x44F1F5F9)),
                                 border = BorderStroke(1.dp, if (isSelected) BibliobfPurple else (if (isDark) DarkGlassBorder else LightGlassBorder)),
-                                modifier = Modifier.clickable { selectedSeries = s }
+                                modifier = Modifier.clickable {
+                                    selectedSeries = s
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
                             ) {
                                 Text(
                                     text = s,
@@ -515,6 +541,8 @@ fun ProfileSetupScreen(
                                 color = if (isSelected) ElectricBluePrimary.copy(alpha = 0.35f) else (if (isDark) Color(0x221E293B) else Color(0x33E2E8F0)),
                                 border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder)),
                                 modifier = Modifier.clickable {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
                                     selectedSubjects = if (isSelected) {
                                         selectedSubjects - sub
                                     } else {
@@ -559,6 +587,8 @@ fun ProfileSetupScreen(
                 LiquidGlassButton(
                     text = if (isLoading) "Enregistrement..." else "Enregistrer et continuer",
                     onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         val currentFullName = currentUser?.fullName?.takeIf { it.isNotBlank() } ?: "Élève"
                         val currentSchool = currentUser?.schoolName?.takeIf { it.isNotBlank() } ?: "Lycée de $city"
                         isLoading = true
@@ -576,6 +606,9 @@ fun ProfileSetupScreen(
                             )
                             isLoading = false
                             if (result.isSuccess) {
+                                currentUser?.id?.let { uid ->
+                                    com.example.util.AcademicProgressionManager.markAccountInitialized(context, uid)
+                                }
                                 onComplete()
                             } else {
                                 errorMessage = result.exceptionOrNull()?.message ?: "Erreur d'enregistrement."

@@ -91,20 +91,7 @@ object DatabaseSeeder {
             )
         }
 
-        // 3. Seed Notifications
-        val notifications = listOf(
-            NotificationEntity(
-                id = "notif_welcome",
-                userId = "student_mohamed_1",
-                title = "Bienvenue sur BiblioBF !",
-                message = "Explore les épreuves officielles et cours disponibles et commence tes révisions personnalisées.",
-                type = "RECOMMENDATION",
-                timestamp = System.currentTimeMillis() - 86400000L * 2,
-                isRead = false,
-                targetDocId = null
-            )
-        )
-        notificationDao.insertNotifications(notifications)
+        // Notifications: No fake or automatic notifications are seeded. Only real notifications from Supabase are displayed.
     }
 
     private fun buildSampleMathBepcPdfJson(): String {

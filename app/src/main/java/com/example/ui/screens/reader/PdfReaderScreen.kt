@@ -208,53 +208,51 @@ fun PdfReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                // PDF Icon badge
                 Surface(
-                    shape = CircleShape,
-                    color = BibliobfRed.copy(alpha = 0.12f),
-                    modifier = Modifier.size(90.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(64.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Outlined.PictureAsPdf,
                             contentDescription = null,
                             tint = BibliobfRed,
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(36.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
                     text = document?.title ?: "Document PDF",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "La lecture des fichiers PDF s'effectue dans l'application externe de votre choix (Google Drive, Adobe Acrobat, WPS Office, etc.).",
-                    fontSize = 14.sp,
+                    text = "${document?.gradeLevel ?: ""} • ${document?.subject ?: ""}",
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 20.sp
+                    textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 if (isPreparingPdf) {
                     CircularProgressIndicator(
                         color = SlateBluePrimary,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(32.dp),
                         strokeWidth = 3.dp
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -270,35 +268,35 @@ fun PdfReaderScreen(
                             onClick = { launchExternalChooser(file) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
-                                .shadow(6.dp, RoundedCornerShape(14.dp)),
-                            shape = RoundedCornerShape(14.dp),
+                                .height(50.dp)
+                                .shadow(2.dp, RoundedCornerShape(12.dp)),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = SlateBluePrimary)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.OpenInNew,
                                 contentDescription = null,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Ouvrir dans mon lecteur PDF",
+                                text = "Ouvrir",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     OutlinedButton(
                         onClick = onNavigateBack,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Retour à la bibliothèque", fontWeight = FontWeight.SemiBold)
+                        Text("Retour", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

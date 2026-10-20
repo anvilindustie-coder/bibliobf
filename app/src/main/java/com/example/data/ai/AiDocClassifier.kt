@@ -21,7 +21,8 @@ class AiDocClassifier {
 
     fun analyzeDocument(
         fileName: String,
-        contentSample: String = ""
+        contentSample: String = "",
+        userGrade: String? = null
     ): ClassificationResult {
         val rawName = fileName.replace(".pdf", "", ignoreCase = true)
             .replace(".jpg", "", ignoreCase = true)
@@ -43,9 +44,10 @@ class AiDocClassifier {
             .replace("ù", "u")
             .replace("û", "u")
 
-        // 1. Year Detection (2015 to 2028)
-        val yearRegex = """\b(20[1-2][0-9])\b""".toRegex()
-        val yearMatch = yearRegex.find(combinedText)?.value?.toIntOrNull() ?: 2025
+        // 1. Year Detection (2015 to 2030, fallback to current calendar year from phone)
+        val currentPhoneYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        val yearRegex = """\b(20[1-3][0-9])\b""".toRegex()
+        val yearMatch = yearRegex.find(combinedText)?.value?.toIntOrNull() ?: currentPhoneYear
 
         // 2. Session / Tour / Period Detection
         var sessionTour = "Session Normale"
@@ -60,8 +62,8 @@ class AiDocClassifier {
         }
 
         // 3. Grade Level & Series Detection (handling all typos & spaces: 1e, 1ere, 6eme, sixieme, troisieme, f1..f4, g1, g2, etc.)
-        var grade = "3e"
-        var gradeConfidence = 0.5f
+        var grade = ""
+        var gradeConfidence = 0.0f
 
         when {
             // Technical Terminales
@@ -233,9 +235,15 @@ class AiDocClassifier {
             }
         }
 
+        // If no grade recognized, default to user's grade or leave empty (do NOT force 3e)
+        if (grade.isBlank()) {
+            grade = userGrade?.takeIf { it.isNotBlank() } ?: ""
+            gradeConfidence = if (grade.isNotBlank()) 0.7f else 0.0f
+        }
+
         // 4. Subject Detection (Tolerates "S V T", "math", "mat", "mathematique", "sciences pc", "pc", "spc", etc.)
-        var subject = "Mathématiques"
-        var subjectConfidence = 0.5f
+        var subject = ""
+        var subjectConfidence = 0.0f
 
         // Token clean-up for space-separated acronyms e.g. "s v t" -> "svt", "s p c" -> "spc", "h g" -> "hg", "p c" -> "pc"
         val normalizedCombined = combinedText
@@ -456,6 +464,12 @@ class AiDocClassifier {
             }
         }
 
+        // If subject is still undetermined, mark as 'Document utile' without guessing randomly
+        if (subject.isBlank()) {
+            subject = "Document utile"
+            subjectConfidence = if (combinedText.contains("utile")) 0.9f else 0.4f
+        }
+
         // 5. Document Type Detection
         var docType = "Sujet d'examen"
         when {
@@ -465,10 +479,11 @@ class AiDocClassifier {
             combinedText.contains("devoir") || combinedText.contains("composition") || combinedText.contains("evaluation") || combinedText.contains("interrogation") -> docType = "Devoir"
             combinedText.contains("blanc") -> docType = "Examen Blanc"
             combinedText.contains("fiche") || combinedText.contains("synthese") || combinedText.contains("formulaire") -> docType = "Fiche de révision"
+            subject == "Document utile" -> docType = "Document utile"
         }
 
         // 6. Category
-        var category = "Général"
+        var category = if (subject == "Document utile") "Utile" else "Général"
         when {
             combinedText.contains("bepc") -> category = "BEPC"
             combinedText.contains("bac") || grade.startsWith("Terminale") || grade.startsWith("Tle") -> {
@@ -483,6 +498,7 @@ class AiDocClassifier {
             combinedText.contains("bts") || grade.startsWith("BTS") -> category = "BTS"
             combinedText.contains("composition") || combinedText.contains("devoir") -> category = "Composition"
             combinedText.contains("concours") -> category = "Concours Directs"
+            combinedText.contains("utile") || combinedText.contains("utiles") -> category = "Utile"
         }
 
         // 7. Duration and Coeff estimation
@@ -508,8 +524,13 @@ class AiDocClassifier {
         }
 
         var candidateTitle = capitalizedTokens.joinToString(" ")
-        if (candidateTitle.length < 6 || candidateTitle.equals("Document", ignoreCase = true)) {
-            candidateTitle = "$subject • $grade ($yearMatch)"
+        if (candidateTitle.length < 5 || candidateTitle.equals("Document", ignoreCase = true)) {
+            candidateTitle = when {
+                subject.isNotBlank() && grade.isNotBlank() && subject != "Document utile" -> "$subject • $grade ($yearMatch)"
+                subject.isNotBlank() && subject != "Document utile" -> "$subject ($yearMatch)"
+                rawName.isNotBlank() -> rawName
+                else -> "Document utile ($yearMatch)"
+            }
         }
 
         val isUncertain = (gradeConfidence < 0.75f || subjectConfidence < 0.75f)

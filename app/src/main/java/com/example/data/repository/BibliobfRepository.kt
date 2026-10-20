@@ -28,7 +28,8 @@ class BibliobfRepository(
     private val userSettingsDao: UserSettingsDao? = null,
     private val sentNotificationLogDao: SentNotificationLogDao? = null,
     private val supabaseService: SupabaseService? = null,
-    private val subjectDao: SubjectDao? = null
+    private val subjectDao: SubjectDao? = null,
+    private val documentRequestDao: DocumentRequestDao? = null
 ) {
     companion object {
         private const val TAG = "BibliobfRepository"
@@ -337,7 +338,9 @@ class BibliobfRepository(
         var deducedType = selectedDocType
         val cleanQuery = rawQuery.trim().lowercase()
 
-        if (deducedGrade == null) {
+        val isUsefulSearch = cleanQuery.contains("utile") || cleanQuery.contains("utiles")
+
+        if (deducedGrade == null && !isUsefulSearch) {
             when {
                 cleanQuery.contains("troisième") || cleanQuery.contains("troisieme") || cleanQuery.contains(" 3e") || cleanQuery.startsWith("3e") -> deducedGrade = "3e"
                 cleanQuery.contains("terminale") || cleanQuery.contains(" tle") || cleanQuery.startsWith("tle") -> deducedGrade = "Terminale"
@@ -352,7 +355,7 @@ class BibliobfRepository(
             }
         }
 
-        if (deducedSubject == null) {
+        if (deducedSubject == null && !isUsefulSearch) {
             when {
                 cleanQuery.contains("math") || cleanQuery.contains("équation") || cleanQuery.contains("equation") || cleanQuery.contains("fraction") || cleanQuery.contains("géométrie") -> deducedSubject = "Mathématiques"
                 cleanQuery.contains("français") || cleanQuery.contains("francais") || cleanQuery.contains("rédaction") || cleanQuery.contains("grammaire") -> deducedSubject = "Français"
@@ -769,11 +772,20 @@ class BibliobfRepository(
     // REPORT DOCUMENT
     // -------------------------------------------------------------
     suspend fun reportDocument(userId: String, docId: String, docTitle: String, reason: String, details: String) {
+        val reporterUser = userDao.getUserDirect(userId)
+        val reporterName = reporterUser?.fullName ?: "Utilisateur ($userId)"
+        val doc = documentDao.getDocumentByIdDirect(docId)
+        val publisherId = doc?.authorId ?: ""
+        val publisherName = doc?.authorName ?: "Auteur inconnu"
+
         val report = ReportEntity(
             id = "rep_${System.currentTimeMillis()}",
             docId = docId,
-            docTitle = docTitle,
+            docTitle = doc?.title ?: docTitle,
             reporterUserId = userId,
+            reporterUserName = reporterName,
+            publisherId = publisherId,
+            publisherName = publisherName,
             reason = reason,
             details = details,
             timestamp = System.currentTimeMillis(),
@@ -975,6 +987,39 @@ class BibliobfRepository(
         syncAndRefreshBadges(userId)
     }
 
+    /**
+     * Enregistre le temps réel passé par l'élève dans l'application (temps d'étude et de révision).
+     * Comptabilisé jour par jour pour alimenter les statistiques réelles, le pic hebdomadaire,
+     * les badges d'assiduité et la section admin « Élèves & Temps ».
+     */
+    suspend fun recordAppStudySession(userId: String, elapsedSeconds: Int) = withContext(Dispatchers.IO) {
+        if (elapsedSeconds <= 0 || userId.isBlank()) return@withContext
+        val dayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val docSessionId = "app_study_session_$dayKey"
+        val existing = readingDao.getProgressDirect(userId, docSessionId)
+        val now = System.currentTimeMillis()
+        if (existing != null) {
+            val updated = existing.copy(
+                readingTimeSeconds = existing.readingTimeSeconds + elapsedSeconds,
+                lastReadTimestamp = now
+            )
+            readingDao.saveReadingProgress(updated)
+        } else {
+            val newProgress = com.example.data.model.ReadingProgressEntity(
+                id = "study_${userId}_$dayKey",
+                userId = userId,
+                docId = docSessionId,
+                lastPageRead = 1,
+                totalPages = 1,
+                isCompleted = true,
+                lastReadTimestamp = now,
+                readingTimeSeconds = elapsedSeconds
+            )
+            readingDao.saveReadingProgress(newProgress)
+        }
+        syncAndRefreshBadges(userId)
+    }
+
     fun get7DaysReadingActivity(userId: String): Flow<List<DayActivityStats>> =
         readingDao.getUserReadingHistory(userId).map { history ->
             val cal = Calendar.getInstance()
@@ -998,7 +1043,7 @@ class BibliobfRepository(
                 val dateLabel = dateMonthFormat.format(dayCal.time)
 
                 val entriesForDay = history.filter { it.lastReadTimestamp >= startOfDay && it.lastReadTimestamp <= endOfDay }
-                val minutes = entriesForDay.sumOf { (it.readingTimeSeconds / 60).coerceAtLeast(0) }
+                val minutes = (entriesForDay.sumOf { it.readingTimeSeconds.toLong() } / 60L).toInt()
                 val docsCount = entriesForDay.size
 
                 DayActivityStats(
@@ -1013,14 +1058,12 @@ class BibliobfRepository(
             }
 
             val maxMinutes = last7Days.maxOfOrNull { it.minutesSpent } ?: 0
-            if (maxMinutes > 0) {
-                last7Days.map { day ->
-                    day.copy(isPeak = day.minutesSpent == maxMinutes)
-                }
-            } else {
-                last7Days.map { day ->
-                    day.copy(isPeak = day.isToday)
-                }
+            val peakDayKey = if (maxMinutes > 0) {
+                last7Days.filter { it.minutesSpent == maxMinutes }.lastOrNull()?.dayKey
+            } else null
+
+            last7Days.map { day ->
+                day.copy(isPeak = day.dayKey == peakDayKey)
             }
         }
 
@@ -1091,17 +1134,21 @@ class BibliobfRepository(
         return combine(
             userDao.getAllUsers(),
             readingDao.getAllReadingProgress(),
-            interactionDao.getAllDownloads()
-        ) { users, progressList, downloadsList ->
+            interactionDao.getAllDownloads(),
+            documentDao.getAdminAllDocuments()
+        ) { users, progressList, downloadsList, docsList ->
             val progressByUser = progressList.groupBy { it.userId }
             val downloadsByUser = downloadsList.groupBy { it.userId }
+            val uploadsByUser = docsList.groupBy { it.authorId }
 
             users.map { user ->
                 val userProgress = progressByUser[user.id] ?: emptyList()
                 val userDownloads = downloadsByUser[user.id] ?: emptyList()
+                val userUploads = uploadsByUser[user.id] ?: emptyList()
                 val totalTime = userProgress.sumOf { it.readingTimeSeconds }
                 val readCount = userProgress.size
                 val downloadCount = userDownloads.size
+                val uploadCount = userUploads.size
                 val lastActive = userProgress.maxOfOrNull { it.lastReadTimestamp } ?: user.createdAt
 
                 AdminUserSummary(
@@ -1109,6 +1156,8 @@ class BibliobfRepository(
                     totalReadingTimeSeconds = totalTime,
                     readDocumentsCount = readCount,
                     downloadsCount = downloadCount,
+                    uploadsCount = uploadCount,
+                    sharesCount = downloadCount,
                     lastActiveTimestamp = lastActive
                 )
             }
@@ -1123,7 +1172,8 @@ class BibliobfRepository(
         title: String,
         message: String,
         category: String = "SYSTEM",
-        targetDocId: String? = null
+        targetDocId: String? = null,
+        scheduledFor: Long? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         try {
             val allUsers = userDao.getAllUsersDirect()
@@ -1147,35 +1197,38 @@ class BibliobfRepository(
             }
 
             val now = System.currentTimeMillis()
+            val isScheduledFuture = scheduledFor != null && scheduledFor > now
+
             val notifEntities = recipients.map { user ->
                 NotificationEntity(
                     id = "notif_admin_${System.currentTimeMillis()}_${user.id.takeLast(6)}",
                     userId = user.id,
                     title = title,
                     message = message,
-                    timestamp = now,
+                    timestamp = if (isScheduledFuture) scheduledFor!! else now,
                     type = category,
                     targetDocId = targetDocId,
                     isRead = false
                 )
             }
 
-            notificationDao.insertNotifications(notifEntities)
-
-            // Trigger real Android phone notification
-            try {
-                NotificationManagerHelper.sendSystemNotification(
-                    context = context,
-                    title = title,
-                    message = message,
-                    category = category,
-                    targetDocId = targetDocId
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "Notification system warning: ${e.message}")
+            // If immediate, insert in local DB and trigger notification directly
+            if (!isScheduledFuture) {
+                notificationDao.insertNotifications(notifEntities)
+                try {
+                    NotificationManagerHelper.sendSystemNotification(
+                        context = context,
+                        title = title,
+                        message = message,
+                        category = category,
+                        targetDocId = targetDocId
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Notification system warning: ${e.message}")
+                }
             }
 
-            // Sync with Supabase cloud if configured
+            // Sync with Supabase cloud if configured (stores scheduled_for if future)
             try {
                 supabaseService?.broadcastNotification(
                     targetType = targetType,
@@ -1184,7 +1237,8 @@ class BibliobfRepository(
                     title = title,
                     message = message,
                     category = category,
-                    targetDocId = targetDocId
+                    targetDocId = targetDocId,
+                    scheduledFor = scheduledFor
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "Supabase broadcast notification sync warning: ${e.message}")
@@ -1201,8 +1255,17 @@ class BibliobfRepository(
         try {
             val cloudNotifs = supabaseService?.fetchBroadcastNotifications(user.gradeLevel, user.id) ?: emptyList()
             var newCount = 0
+            val now = System.currentTimeMillis()
+
             for (item in cloudNotifs) {
                 val notifId = item.optString("id")
+                val scheduledFor = item.optLong("scheduled_for", 0L)
+
+                // Règle de programmation : si le message est programmé pour le futur, on ne l'affiche pas encore !
+                if (scheduledFor > 0L && scheduledFor > now) {
+                    continue
+                }
+
                 if (notifId.isNotBlank()) {
                     val existing = notificationDao.getNotificationById(user.id, notifId)
                     if (existing == null) {
@@ -1225,13 +1288,17 @@ class BibliobfRepository(
                         notificationDao.insertNotification(entity)
                         newCount++
 
-                        NotificationManagerHelper.sendSystemNotification(
-                            context = context,
-                            title = title,
-                            message = message,
-                            category = category,
-                            targetDocId = targetDocId
-                        )
+                        val alreadyShownOnDevice = NotificationManagerHelper.hasNotificationBeenShownOnDevice(context, notifId)
+                        if (!alreadyShownOnDevice) {
+                            NotificationManagerHelper.sendSystemNotification(
+                                context = context,
+                                uniqueId = notifId,
+                                title = title,
+                                message = message,
+                                category = category,
+                                targetDocId = targetDocId
+                            )
+                        }
                     }
                 }
             }
@@ -1492,5 +1559,105 @@ class BibliobfRepository(
 
     suspend fun clearChatHistory(userId: String) {
         chatMessageDao.clearHistoryForUser(userId)
+    }
+
+    // -------------------------------------------------------------
+    // STUDENT MISSING DOCUMENT REQUESTS & ADMIN ALERTS
+    // -------------------------------------------------------------
+    suspend fun requestMissingDocument(
+        queryTitle: String,
+        studentId: String,
+        studentName: String,
+        studentGrade: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanTitle = queryTitle.trim()
+        if (cleanTitle.isBlank()) return@withContext false
+
+        val reqId = "req_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}"
+        val request = DocumentRequestEntity(
+            id = reqId,
+            queryTitle = cleanTitle,
+            studentId = studentId,
+            studentName = studentName.ifBlank { "Élève ($studentGrade)" },
+            studentGrade = studentGrade.ifBlank { "Non renseignée" },
+            requestedAt = System.currentTimeMillis(),
+            status = "PENDING"
+        )
+        documentRequestDao?.insertRequest(request)
+
+        // Notify admin exclusively (NOT the student!)
+        val notifId = "admin_notif_${System.currentTimeMillis()}_${(100..999).random()}"
+        val adminNotification = NotificationEntity(
+            id = notifId,
+            userId = "admin",
+            title = "Nouvelle demande de document",
+            message = "${request.studentName} ($studentGrade) a demandé : « $cleanTitle »",
+            type = "ADMIN_REQUEST",
+            timestamp = System.currentTimeMillis(),
+            isRead = false,
+            targetDocId = null
+        )
+        notificationDao.insertNotification(adminNotification)
+
+        // Also notify all users registered with role ADMIN
+        val adminUsers = userDao.getAllUsersDirect().filter { it.role.equals("ADMIN", ignoreCase = true) }
+        for (adminUser in adminUsers) {
+            notificationDao.insertNotification(
+                adminNotification.copy(
+                    id = "admin_notif_${adminUser.id}_${System.currentTimeMillis()}",
+                    userId = adminUser.id
+                )
+            )
+        }
+
+        true
+    }
+
+    fun getAllDocumentRequests(): Flow<List<DocumentRequestEntity>> =
+        documentRequestDao?.getAllRequests() ?: flowOf(emptyList())
+
+    suspend fun getAllDocumentRequestsDirect(): List<DocumentRequestEntity> = withContext(Dispatchers.IO) {
+        documentRequestDao?.getAllRequestsDirect() ?: emptyList()
+    }
+
+    fun getPendingDocumentRequests(): Flow<List<DocumentRequestEntity>> =
+        documentRequestDao?.getPendingRequests() ?: flowOf(emptyList())
+
+    fun getPendingDocumentRequestsCount(): Flow<Int> =
+        documentRequestDao?.getPendingCount() ?: flowOf(0)
+
+    fun getTopRequestedDocuments(limit: Int = 5): Flow<List<TopSearchStat>> =
+        documentRequestDao?.getTopRequestedQueries(limit) ?: flowOf(emptyList())
+
+    suspend fun fulfillDocumentRequest(requestId: String, docId: String, docTitle: String) = withContext(Dispatchers.IO) {
+        documentRequestDao?.markRequestFulfilled(requestId, docId, docTitle)
+
+        // Find request to notify the student that the document is now available!
+        val req = documentRequestDao?.getAllRequestsDirect()?.firstOrNull { it.id == requestId }
+        if (req != null) {
+            val studentNotif = NotificationEntity(
+                id = "doc_avail_${System.currentTimeMillis()}_${(100..999).random()}",
+                userId = req.studentId,
+                title = "Document disponible !",
+                message = "Le document « $docTitle » que vous avez demandé est maintenant disponible dans la bibliothèque.",
+                type = "DOCUMENT_AVAILABLE",
+                timestamp = System.currentTimeMillis(),
+                isRead = false,
+                targetDocId = docId
+            )
+            notificationDao.insertNotification(studentNotif)
+        }
+    }
+
+    suspend fun getUnnotifiedFulfilledRequestsForStudent(studentId: String): List<DocumentRequestEntity> = withContext(Dispatchers.IO) {
+        documentRequestDao?.getUnnotifiedFulfilledRequests(studentId) ?: emptyList()
+    }
+
+    suspend fun markRequestNotified(requestId: String) = withContext(Dispatchers.IO) {
+        documentRequestDao?.markRequestNotified(requestId)
+    }
+
+    suspend fun deleteDocumentRequest(requestId: String) = withContext(Dispatchers.IO) {
+        documentRequestDao?.deleteRequestById(requestId)
     }
 }

@@ -64,4 +64,63 @@ object DocumentExportHelper {
             }
         }
     }
+
+    fun exportMultipleDocuments(context: Context, docs: List<DocumentEntity>) {
+        if (docs.isEmpty()) return
+        if (docs.size == 1) {
+            exportDocument(context, docs.first())
+            return
+        }
+
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                Toast.makeText(context, "Préparation de ${docs.size} fichiers...", Toast.LENGTH_SHORT).show()
+
+                val uris = withContext(Dispatchers.IO) {
+                    val exportDir = File(context.cacheDir, "exports")
+                    if (!exportDir.exists()) exportDir.mkdirs()
+
+                    val resultUris = ArrayList<Uri>()
+                    for (doc in docs) {
+                        var file = PdfStorageManager.getLocalFile(context, doc.id)
+                        if (file == null || !file.exists()) {
+                            val res = PdfStorageManager.downloadPdf(context, doc) {}
+                            file = res.getOrNull()
+                        }
+                        if (file != null && file.exists()) {
+                            val safeTitle = doc.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
+                            val exportFile = File(exportDir, "BiblioBF_${doc.gradeLevel}_${safeTitle}_${doc.id.takeLast(4)}.pdf")
+                            file.copyTo(exportFile, overwrite = true)
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                exportFile
+                            )
+                            resultUris.add(uri)
+                        }
+                    }
+                    resultUris
+                }
+
+                if (uris.isEmpty()) {
+                    Toast.makeText(context, "Aucun fichier n'a pu être préparé pour le partage.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+
+                val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "application/pdf"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    putExtra(Intent.EXTRA_SUBJECT, "BiblioBF : ${docs.size} documents partagés")
+                    putExtra(Intent.EXTRA_TEXT, "Voici ${docs.size} documents partagés depuis l'application BiblioBF.")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+
+                val chooser = Intent.createChooser(shareIntent, "Partager ${uris.size} documents vers...")
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(chooser)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Erreur lors du partage : ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 }

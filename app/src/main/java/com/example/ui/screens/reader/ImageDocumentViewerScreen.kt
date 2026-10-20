@@ -311,20 +311,19 @@ fun ImageDocumentViewerScreen(
             }
 
             // Quick Floating Action for AI Tutor
-            ExtendedFloatingActionButton(
+            FloatingActionButton(
                 onClick = {
                     val prompt = "Peux-tu m'aider à comprendre et résoudre cette épreuve de ${document.subject} (${document.gradeLevel}) étape par étape ?"
                     onOpenAiAssistant(document.id, prompt)
                 },
                 containerColor = SlateBluePrimary,
                 contentColor = Color.White,
+                shape = CircleShape,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 16.dp)
             ) {
-                Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Résoudre avec l'IA", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Icon(Icons.Filled.Psychology, contentDescription = "Tuteur IA", modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -441,18 +440,19 @@ fun ImageDocumentViewerScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Infos auteur & pages
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Partagé par : ${document.authorName.ifBlank { "Élève BiblioBF" }}",
+                        text = "Auteur : ${document.authorName.ifBlank { "Élève BiblioBF" }}",
                         fontSize = 12.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true
                     )
                     Text(
                         text = "$pageCount page(s)",
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = SlateBluePrimary
                     )

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
@@ -48,19 +49,49 @@ fun BibliobfNavGraph(
 
     var showGradePicker by remember { mutableStateOf(false) }
     val currentUser by authRepository.getCurrentUserFlow().collectAsState(initial = null)
+    val sharedUris by com.example.util.SharedImportManager.pendingSharedUris.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Direct routing if documents are shared from outside the application
+    LaunchedEffect(sharedUris.size) {
+        if (sharedUris.isNotEmpty()) {
+            val user = currentUser ?: authRepository.getCurrentUser()
+            if (user?.role == "ADMIN") {
+                navController.navigate(Screen.AdminDashboard.route) {
+                    launchSingleTop = true
+                }
+            } else {
+                navController.navigate(Screen.Upload.createRoute(false, false)) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+
+    // Direct routing to document when tapped from a smart notification
+    val pendingNotifDocId by com.example.util.PendingNotificationManager.pendingDocId.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingNotifDocId) {
+        val targetId = pendingNotifDocId
+        if (!targetId.isNullOrBlank()) {
+            com.example.util.PendingNotificationManager.consumePendingDocId()
+            navController.navigate(Screen.DocumentDetail.createRoute(targetId)) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     // Start destination is the animated Splash Screen
     val startDestination = Screen.Splash.route
 
-    // Show Bottom Bar only on standard main screens
-    val bottomBarRoutes = listOf(
-        Screen.Home.route,
-        Screen.Search.route,
-        Screen.Upload.route,
-        Screen.Library.route,
-        Screen.Profile.route
+    // Show Bottom Bar on standard main screens
+    val shouldShowBottomBar = currentRoute != null && (
+        currentRoute == Screen.Home.route ||
+        currentRoute == Screen.Search.route ||
+        currentRoute.startsWith("search") ||
+        currentRoute == Screen.Upload.route ||
+        currentRoute.startsWith("upload") ||
+        currentRoute == Screen.Library.route ||
+        currentRoute == Screen.Profile.route
     )
-    val shouldShowBottomBar = currentRoute in bottomBarRoutes
 
     Scaffold(
         bottomBar = {
@@ -68,10 +99,58 @@ fun BibliobfNavGraph(
                 BibliobfBottomBar(
                     currentRoute = currentRoute,
                     onNavigate = { route ->
-                        navController.navigate(route) {
-                            popUpTo(Screen.Home.route) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
+                        when (route) {
+                            "home", Screen.Home.route -> {
+                                if (currentRoute != Screen.Home.route) {
+                                    navController.navigate(Screen.Home.route) {
+                                        popUpTo(Screen.Home.route) { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                            "search", Screen.Search.route -> {
+                                if (currentRoute != Screen.Search.route && currentRoute?.startsWith("search") != true) {
+                                    navController.navigate(Screen.Search.createRoute()) {
+                                        popUpTo(Screen.Home.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            }
+                            "upload", Screen.Upload.route -> {
+                                if (currentRoute != Screen.Upload.route && currentRoute?.startsWith("upload") != true) {
+                                    navController.navigate(Screen.Upload.createRoute()) {
+                                        popUpTo(Screen.Home.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            }
+                            "library", Screen.Library.route -> {
+                                if (currentRoute != Screen.Library.route) {
+                                    navController.navigate(Screen.Library.route) {
+                                        popUpTo(Screen.Home.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            }
+                            "profile", Screen.Profile.route -> {
+                                if (currentRoute != Screen.Profile.route) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(Screen.Home.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            }
+                            else -> {
+                                navController.navigate(route) {
+                                    popUpTo(Screen.Home.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
                         }
                     }
                 )
@@ -258,6 +337,7 @@ fun BibliobfNavGraph(
 
                     SearchScreen(
                         repository = repository,
+                        authRepository = authRepository,
                         initialQuery = q,
                         initialGrade = g,
                         initialSubject = s,

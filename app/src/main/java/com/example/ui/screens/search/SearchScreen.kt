@@ -35,6 +35,7 @@ import com.example.ui.components.DocumentCard
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.SkeletonSearchList
 import com.example.ui.theme.*
 import com.example.util.PdfThumbnailHelper
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +45,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SearchScreen(
     repository: BibliobfRepository,
+    authRepository: com.example.data.repository.AuthRepository? = null,
     initialQuery: String? = null,
     initialGrade: String? = null,
     initialSubject: String? = null,
@@ -53,6 +55,10 @@ fun SearchScreen(
     onNavigateToDetail: (String) -> Unit,
     onNavigateToReader: (String, Int) -> Unit
 ) {
+    val currentUser by (authRepository?.getCurrentUserFlow() ?: kotlinx.coroutines.flow.flowOf(null)).collectAsStateWithLifecycle(initialValue = null)
+    val studentId = currentUser?.id ?: "student_guest"
+    val studentName = currentUser?.fullName ?: "Élève"
+
     var searchQuery by remember(initialQuery) { mutableStateOf(initialQuery ?: "") }
     var selectedGrade by remember(initialGrade) { mutableStateOf<String?>(initialGrade) }
     var selectedSubject by remember(initialSubject) { mutableStateOf<String?>(initialSubject) }
@@ -61,6 +67,8 @@ fun SearchScreen(
     var selectedYear by remember { mutableStateOf<Int?>(null) }
     val context = LocalContext.current
     var sortBy by remember { mutableStateOf(SortOption.RECENT) }
+    var isRequestingDoc by remember { mutableStateOf(false) }
+    var requestedQuerySent by remember { mutableStateOf<String?>(null) }
 
     val subjectsFromDb by repository.getAllSubjects().collectAsStateWithLifecycle(initialValue = emptyList())
     val allSubjectOptions = remember(subjectsFromDb) {
@@ -84,7 +92,7 @@ fun SearchScreen(
         label = "spin_angle_search"
     )
 
-    // Tab state: "Tous", "Sujets Scannés 📸", "Devoirs & Compo", "Sujets", "Corrigés", "Cours"
+    // Tab state: "Tous", "Sujets Scannés", "Devoirs & Compo", "Sujets", "Corrigés", "Cours"
     var activeTab by remember(initialDocType) {
         mutableStateOf(
             when (initialDocType) {
@@ -128,7 +136,7 @@ fun SearchScreen(
         } else {
             rawSearchResults
         }
-        val tabFiltered = if (activeTab == "Sujets Scannés 📸") {
+        val tabFiltered = if (activeTab == "Sujets Scannés") {
             base.filter { it.imageUrisJson != null || it.id.startsWith("doc_scan_") || it.docType in listOf("Devoir", "Composition", "Examen Blanc") }
         } else if (activeTab == "Devoirs & Compo") {
             base.filter { it.docType in listOf("Devoir", "Composition", "Examen Blanc") || it.category in listOf("Composition", "Devoir") }
@@ -308,6 +316,51 @@ fun SearchScreen(
                     }
                 }
 
+                // Banner alert when offline / mobile data without connection
+                if (!isOnline) {
+                    item {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 5.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFEF4444).copy(alpha = if (isDark) 0.18f else 0.10f),
+                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudOff,
+                                    contentDescription = null,
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(9.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = com.example.ui.i18n.AppStrings.t("no_internet_title"),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
+                                    )
+                                    Text(
+                                        text = if (allDownloads.isNotEmpty())
+                                            "${com.example.ui.i18n.AppStrings.t("no_internet_search_desc")} (${allDownloads.size} ${com.example.ui.i18n.AppStrings.t("home_offline_section_title").lowercase()})"
+                                        else
+                                            com.example.ui.i18n.AppStrings.t("no_internet_search_desc"),
+                                        fontSize = 11.sp,
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // -------------------------------------------------------------
                 // QUICK SUGGESTIONS: SCHOOLS & EXAM SHORTCUTS
                 // -------------------------------------------------------------
@@ -320,15 +373,15 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
-                            "📸 Scannés" to "doc_scan",
-                            "🏛️ Lycée Kaya" to "Kaya",
-                            "🏛️ Lycée Zinda" to "Zinda",
-                            "🏛️ Lycée Bogodogo" to "Bogodogo",
-                            "🏛️ Lycée Montaigne" to "Montaigne",
-                            "🎯 BEPC (3e)" to "BEPC",
-                            "🎓 BAC (Terminale)" to "BAC",
-                            "📝 Devoirs" to "Devoir",
-                            "📑 Compositions" to "Composition"
+                            "Scannés" to "doc_scan",
+                            "Lycée Kaya" to "Kaya",
+                            "Lycée Zinda" to "Zinda",
+                            "Lycée Bogodogo" to "Bogodogo",
+                            "Lycée Montaigne" to "Montaigne",
+                            "BEPC (3e)" to "BEPC",
+                            "BAC (Terminale)" to "BAC",
+                            "Devoirs" to "Devoir",
+                            "Compositions" to "Composition"
                         ).forEach { (label, queryToken) ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -338,7 +391,7 @@ fun SearchScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         if (queryToken == "doc_scan") {
-                                            activeTab = "Sujets Scannés 📸"
+                                            activeTab = "Sujets Scannés"
                                         } else if (queryToken == "BEPC") {
                                             selectedGrade = "3e"
                                             searchQuery = "BEPC"
@@ -373,7 +426,7 @@ fun SearchScreen(
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("Tous", "Sujets Scannés 📸", "Devoirs & Compo", "Sujets", "Corrigés", "Cours").forEach { tab ->
+                        listOf("Tous", "Sujets Scannés", "Devoirs & Compo", "Sujets", "Corrigés", "Cours").forEach { tab ->
                             val isSelected = activeTab == tab
                             Surface(
                                 modifier = Modifier
@@ -549,25 +602,227 @@ fun SearchScreen(
                 }
 
                 // -------------------------------------------------------------
-                // RESULTS LIST OR EMPTY STATE
+                // RESULTS LIST, SKELETON LOADER, OR EMPTY STATE
                 // -------------------------------------------------------------
-                if (searchResults.isEmpty()) {
+                if (isSyncing) {
                     item {
-                        EmptyStateView(
-                            icon = Icons.Filled.SearchOff,
-                            title = "Aucun document trouvé",
-                            description = "Essaie d'élargir ta recherche ou réinitialise les filtres pour voir d'autres niveaux et matières.",
-                            actionButtonText = "Réinitialiser les filtres",
-                            onAction = {
-                                searchQuery = ""
-                                selectedGrade = null
-                                selectedSubject = null
-                                selectedDocType = null
-                                selectedCategory = null
-                                selectedYear = null
-                                activeTab = "Tous"
+                        SkeletonSearchList(isDark = isDark)
+                    }
+                } else if (searchResults.isEmpty()) {
+                    item {
+                        if (!isOnline) {
+                            EmptyStateView(
+                                icon = Icons.Filled.CloudOff,
+                                title = com.example.ui.i18n.AppStrings.t("no_internet_title"),
+                                description = if (allDownloads.isNotEmpty()) {
+                                    "${com.example.ui.i18n.AppStrings.t("no_internet_search_desc")} Aucun de tes ${allDownloads.size} documents téléchargés ne correspond à ces critères."
+                                } else {
+                                    com.example.ui.i18n.AppStrings.t("no_internet_desc")
+                                },
+                                actionButtonText = if (allDownloads.isNotEmpty()) com.example.ui.i18n.AppStrings.t("btn_view_downloads") else com.example.ui.i18n.AppStrings.t("action_retry"),
+                                onAction = {
+                                    if (allDownloads.isNotEmpty()) {
+                                        searchQuery = ""
+                                        selectedGrade = null
+                                        selectedSubject = null
+                                        selectedDocType = null
+                                        selectedCategory = null
+                                        activeTab = "Tous"
+                                    } else {
+                                        coroutineScope.launch {
+                                            if (com.example.util.NetworkHelper.canReachServer(context)) {
+                                                repository.syncFromCloud()
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        } else if (searchQuery.isNotBlank()) {
+                            val cleanQuery = searchQuery.trim()
+                            val hasAlreadyRequested = requestedQuerySent == cleanQuery.lowercase()
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isDark) Color(0xFF1E293B) else Color.White
+                                    ),
+                                    border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(CircleShape)
+                                                .background(ElectricBluePrimary.copy(alpha = 0.15f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MenuBook,
+                                                contentDescription = null,
+                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(14.dp))
+
+                                        Text(
+                                            text = "Ce document n'est pas encore disponible",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        Text(
+                                            text = "Aucun résultat pour « $cleanQuery ». Cliquez sur le bouton ci-dessous pour transmettre votre requête à l'équipe pédagogique.",
+                                            fontSize = 12.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                            lineHeight = 17.sp
+                                        )
+
+                                        Spacer(modifier = Modifier.height(18.dp))
+
+                                        Button(
+                                            onClick = {
+                                                if (!hasAlreadyRequested && !isRequestingDoc) {
+                                                    isRequestingDoc = true
+                                                    coroutineScope.launch {
+                                                        val studentGrade = currentUser?.gradeLevel ?: selectedGrade ?: "Non renseignée"
+                                                        val ok = repository.requestMissingDocument(
+                                                            queryTitle = cleanQuery,
+                                                            studentId = studentId,
+                                                            studentName = studentName,
+                                                            studentGrade = studentGrade
+                                                        )
+                                                        isRequestingDoc = false
+                                                        if (ok) {
+                                                            requestedQuerySent = cleanQuery.lowercase()
+                                                            snackbarHostState.showSnackbar(
+                                                                message = "Le document demandé sera disponible bientôt.",
+                                                                duration = SnackbarDuration.Short
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (hasAlreadyRequested) Color(0xFF10B981) else AcademicBluePrimary
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("btn_request_missing_document"),
+                                            enabled = !isRequestingDoc
+                                        ) {
+                                            if (isRequestingDoc) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    color = Color.White,
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Envoi de la requête...",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            } else if (hasAlreadyRequested) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Demande envoyée",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Send,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Demander ce document",
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                TextButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        selectedGrade = null
+                                        selectedSubject = null
+                                        selectedDocType = null
+                                        selectedCategory = null
+                                        selectedYear = null
+                                        activeTab = "Tous"
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Réinitialiser les filtres",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                    )
+                                }
                             }
-                        )
+                        } else {
+                            EmptyStateView(
+                                icon = Icons.Filled.SearchOff,
+                                title = com.example.ui.i18n.AppStrings.t("search_no_results"),
+                                description = com.example.ui.i18n.AppStrings.t("search_no_results_desc"),
+                                actionButtonText = "Réinitialiser les filtres",
+                                onAction = {
+                                    searchQuery = ""
+                                    selectedGrade = null
+                                    selectedSubject = null
+                                    selectedDocType = null
+                                    selectedCategory = null
+                                    selectedYear = null
+                                    activeTab = "Tous"
+                                }
+                            )
+                        }
                     }
                 } else {
                     items(searchResults, key = { it.id }) { doc ->

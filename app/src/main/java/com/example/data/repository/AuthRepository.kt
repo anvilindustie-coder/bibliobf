@@ -218,12 +218,14 @@ class AuthRepository(
         fullName: String,
         gradeLevel: String,
         schoolName: String,
-        password: String
+        password: String,
+        city: String = "Kaya"
     ): Result<UserEntity> = withContext(Dispatchers.IO) {
         val cleanName = fullName.trim()
         val cleanGrade = gradeLevel.trim().ifBlank { "3e" }
         val cleanSchool = schoolName.trim()
         val cleanPass = password.trim()
+        val cleanCity = city.trim().ifBlank { "Kaya" }
 
         if (cleanName.isBlank()) {
             return@withContext Result.failure(Exception("Veuillez saisir votre nom et prénom."))
@@ -252,7 +254,8 @@ class AuthRepository(
             if (existingLocal.password.isBlank() || existingLocal.password == hashed || existingLocal.password == cleanPass) {
                 val updatedUser = existingLocal.copy(
                     gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else existingLocal.gradeLevel,
-                    schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingLocal.schoolName
+                    schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingLocal.schoolName,
+                    city = if (cleanCity.isNotBlank()) cleanCity else existingLocal.city
                 )
                 val synced = try {
                     supabaseService.syncProfile(updatedUser)
@@ -278,7 +281,8 @@ class AuthRepository(
             if (existingCloud.password.isBlank() || existingCloud.password == hashed || existingCloud.password == cleanPass) {
                 val userToSave = existingCloud.copy(
                     gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else existingCloud.gradeLevel,
-                    schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingCloud.schoolName
+                    schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingCloud.schoolName,
+                    city = if (cleanCity.isNotBlank()) cleanCity else existingCloud.city
                 )
                 val synced = try {
                     supabaseService.syncProfile(userToSave)
@@ -325,7 +329,7 @@ class AuthRepository(
             password = hashPassword(cleanPass),
             gradeLevel = cleanGrade,
             schoolName = cleanSchool,
-            city = "Ouagadougou",
+            city = cleanCity,
             seriesOrOption = detectedSeries,
             preferredSubjects = "",
             role = "USER", // Rôle USER systématique : aucun privilège admin par défaut

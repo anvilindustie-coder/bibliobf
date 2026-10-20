@@ -106,25 +106,6 @@ fun ProfileScreen(
         }
     }
 
-    // Dynamic Time-of-day, Day-of-week, and Academic Season Motivation Engine
-    val studentFirstName = currentUser?.firstName?.takeIf { it.isNotBlank() }
-        ?: currentUser?.fullName?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }
-        ?: AppStrings.t("profile_student_default")
-
-    val calendar = remember { Calendar.getInstance() }
-    val currentMonth = remember { calendar.get(Calendar.MONTH) } // 0 = Jan, 11 = Dec
-    val currentDayOfWeek = remember { calendar.get(Calendar.DAY_OF_WEEK) } // 1 = Sun, 2 = Mon ... 7 = Sat
-    val currentHour = remember { calendar.get(Calendar.HOUR_OF_DAY) }
-
-    val motivationData = remember(studentFirstName, currentMonth, currentDayOfWeek, currentHour) {
-        generateDynamicMotivation(
-            studentName = studentFirstName,
-            month = currentMonth,
-            dayOfWeek = currentDayOfWeek,
-            hour = currentHour
-        )
-    }
-
     LiquidGlassBackground {
         Scaffold(
             containerColor = Color.Transparent
@@ -157,24 +138,14 @@ fun ProfileScreen(
                 item {
                     ProfileHeroCard(
                         currentUser = currentUser,
+                        activeStreakDays = userStats.activeStreakDays,
                         isDark = isDark,
                         onAvatarClick = { imagePickerLauncher.launch("image/*") }
                     )
                 }
 
                 // -------------------------------------------------------------
-                // 3. DYNAMIC MOTIVATIONAL BANNER (AU-DESSUS DES STATISTIQUES)
-                // -------------------------------------------------------------
-                item {
-                    DynamicMotivationBanner(
-                        motivationData = motivationData,
-                        activeStreakDays = userStats.activeStreakDays,
-                        isDark = isDark
-                    )
-                }
-
-                // -------------------------------------------------------------
-                // 4. STATISTIQUES AVEC GRAPHIQUE DES PICS SUR 7 JOURS
+                // 3. STATISTIQUES AVEC GRAPHIQUE DES PICS SUR 7 JOURS
                 // -------------------------------------------------------------
                 item {
                     WeeklyActivityGraphSection(
@@ -269,7 +240,7 @@ private fun ProfileHeaderRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Espace personnel & Performance scolaire",
+                text = "Profil & Activité",
                 fontSize = 12.sp,
                 color = if (isDark) DarkTextSecondary else LightTextSecondary,
                 maxLines = 1,
@@ -330,6 +301,7 @@ private fun ProfileHeaderRow(
 @Composable
 private fun ProfileHeroCard(
     currentUser: com.example.data.model.UserEntity?,
+    activeStreakDays: Int,
     isDark: Boolean,
     onAvatarClick: () -> Unit
 ) {
@@ -342,14 +314,14 @@ private fun ProfileHeroCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Student Avatar
             StudentAvatar(
                 photoUri = currentUser?.profilePhotoUri,
                 fullName = currentUser?.fullName,
-                size = 88.dp,
+                size = 84.dp,
                 borderWidth = 2.5.dp,
                 showEditBadge = true,
                 onEditClick = onAvatarClick,
@@ -361,24 +333,24 @@ private fun ProfileHeroCard(
             // Full Name
             Text(
                 text = currentUser?.fullName?.ifBlank { "Élève BiblioBF" } ?: "Élève BiblioBF",
-                fontSize = 19.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Black,
                 color = if (isDark) DarkTextPrimary else LightTextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(modifier = Modifier.height(3.dp))
-
-            // School & City (Unified text with natural wrapping to avoid vertical squishing on narrow screens)
+            // School & City
             val school = currentUser?.schoolName?.takeIf { it.isNotBlank() }
             val city = currentUser?.city?.takeIf { it.isNotBlank() }
             val schoolAndCity = when {
                 school != null && city != null -> "$school • $city"
                 school != null -> school
                 city != null -> city
-                else -> "Établissement scolaire • Burkina Faso"
+                else -> "Établissement scolaire"
             }
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -388,7 +360,7 @@ private fun ProfileHeroCard(
                     .padding(horizontal = 14.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.AccountBalance,
+                    imageVector = Icons.Filled.School,
                     contentDescription = null,
                     tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
                     modifier = Modifier.size(14.dp)
@@ -399,79 +371,54 @@ private fun ProfileHeroCard(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 16.sp
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Grade & Role Badges (with Flow/flexible wrap support for small screens)
+            // Badges Row: Grade & Streak centered
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 // Grade Pill
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
                     border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD))
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.School,
-                            contentDescription = null,
-                            tint = if (isDark) SkyBlueLight else SkyBlueOnContainer,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Classe : ${currentUser?.gradeLevel ?: "3e"}",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDark) SkyBlueLight else SkyBlueOnContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Classe : ${currentUser?.gradeLevel ?: "3e"}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) SkyBlueLight else SkyBlueOnContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
 
-                // Member / Contributor / Admin Status Pill
-                if (currentUser?.role == "ADMIN") {
+                // Streak Badge (cleanly placed next to grade without squeezing)
+                if (activeStreakDays > 0) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0xFF331414) else Color(0xFFFEE2E2),
-                        border = BorderStroke(1.dp, if (isDark) Color(0xFF7F1D1D) else Color(0xFFFCA5A5))
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = if (isDark) 0.20f else 0.12f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f))
                     ) {
-                        Text(
-                            text = "👑 Administrateur",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                        )
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF10B981).copy(alpha = if (isDark) 0.18f else 0.12f),
-                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f))
-                    ) {
-                        Text(
-                            text = "🇧🇫 Candidat Officiel",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF10B981),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🔥", fontSize = 11.sp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Série $activeStreakDays j",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF59E0B)
+                            )
+                        }
                     }
                 }
             }
@@ -480,270 +427,7 @@ private fun ProfileHeroCard(
 }
 
 // =============================================================================
-// 3. DYNAMIC MOTIVATION BANNER (AU-DESSUS DES STATISTIQUES)
-// =============================================================================
-private data class MotivationPayload(
-    val timeSlotTag: String,
-    val timeSlotIcon: ImageVector,
-    val greeting: String,
-    val seasonAdvice: String,
-    val dayChallengeTitle: String,
-    val dayChallengeDesc: String
-)
-
-private fun generateDynamicMotivation(
-    studentName: String,
-    month: Int,
-    dayOfWeek: Int,
-    hour: Int
-): MotivationPayload {
-    // 1. Time slot greeting & tag
-    val (slotTag, slotIcon, greeting) = when (hour) {
-        in 5..8 -> Triple(
-            "🌅 AUBE DORÉE • ÉCOUTE ET MÉMORISATION",
-            Icons.Filled.WbSunny,
-            "Bonjour $studentName ! Le calme matinal est le meilleur allié pour assimiler les formules et définitions clés."
-        )
-        in 9..11 -> Triple(
-            "☀️ MATINÉE D'EXCELLENCE",
-            Icons.Filled.LightMode,
-            "Belle matinée $studentName ! Concentre-toi sur tes exercices les plus techniques en Mathématiques et Sciences."
-        )
-        in 12..14 -> Triple(
-            "🥗 PAUSE MÉRIDIENNE STUDIEUSE",
-            Icons.Filled.Restaurant,
-            "Bon après-midi $studentName ! 15 minutes de lecture aujourd'hui ancrent durablement les leçons du matin."
-        )
-        in 15..17 -> Triple(
-            "⚡ APRÈS-MIDI D'APPLICATION",
-            Icons.Filled.Bolt,
-            "Après-midi studieuse $studentName ! Entraîne-toi sur des sujets d'annales corrigés pour maîtriser la méthode."
-        )
-        in 18..21 -> Triple(
-            "🌙 SOIRÉE DE CONSOLIDATION",
-            Icons.Filled.Nightlight,
-            "Bonsoir $studentName ! Revois tes fiches de synthèse avant de te reposer pour une mémorisation optimale."
-        )
-        else -> Triple(
-            "✨ VEILLÉE DU MAJOR",
-            Icons.Filled.Bedtime,
-            "Bonsoir $studentName ! Belle détermination nocturne, mais veille à bien dormir pour recharger tes neurones !"
-        )
-    }
-
-    // 2. Academic Season Advice (Burkina Faso National School Calendar)
-    val seasonAdvice = when (month) {
-        Calendar.SEPTEMBER, Calendar.OCTOBER ->
-            "📅 Rentrée des classes : Installe dès aujourd'hui une discipline quotidienne. Les premiers devoirs déterminent la confiance de l'année."
-        Calendar.NOVEMBER, Calendar.DECEMBER ->
-            "📅 Première étape décisive : Fin du 1er trimestre en vue. Révise les chapitres fondamentaux pour assurer une excellente moyenne."
-        Calendar.JANUARY, Calendar.FEBRUARY ->
-            "📅 Deuxième trimestre : Le marathon des champions. Chaque heure d'étude te rapproche de l'excellence scolaire."
-        Calendar.MARCH, Calendar.APRIL ->
-            "📅 Période des examens blancs : C'est le moment de s'entraîner en conditions réelles sur les annales de BEPC & BAC !"
-        Calendar.MAY, Calendar.JUNE ->
-            "📅 Sprint final des examens nationaux : Reste serein, concentré et confiant. Tu as tout pour décrocher ton diplôme avec Mention !"
-        else ->
-            "📅 Vacances instructives : Maintiens ta curiosité éveillée et prends de l'avance sur les matières clés de la classe supérieure."
-    }
-
-    // 3. Day of week challenge (To make user come back every day)
-    val (challengeTitle, challengeDesc) = when (dayOfWeek) {
-        Calendar.MONDAY -> Pair(
-            "🎯 Défi du Lundi : Impulsion de Semaine",
-            "Consulte au moins 2 nouveaux documents pour bien lancer ta semaine d'apprentissage !"
-        )
-        Calendar.TUESDAY -> Pair(
-            "🎯 Défi du Mardi : Rigueur Scientifique",
-            "Résous un sujet de Mathématiques ou de Sciences (PC / SVT) pas à pas."
-        )
-        Calendar.WEDNESDAY -> Pair(
-            "🎯 Défi du Mercredi : Mi-parcours des Champions",
-            "Atteins 20 minutes d'étude aujourd'hui pour valider ta régularité."
-        )
-        Calendar.THURSDAY -> Pair(
-            "🎯 Défi du Jeudi : Maîtrise Littéraire",
-            "Lis une fiche de Français, Philosophie ou Histoire-Géo pour enrichir ta culture."
-        )
-        Calendar.FRIDAY -> Pair(
-            "🎯 Défi du Vendredi : Bilan Hebdomadaire",
-            "Passe en revue toutes les fiches clés abordées cette semaine en classe."
-        )
-        Calendar.SATURDAY -> Pair(
-            "🎯 Défi du Samedi : Épreuve Chronométrée",
-            "Plonge-toi dans une annale d'examen officielle complète sans distraction."
-        )
-        else -> Pair(
-            "🎯 Défi du Dimanche : Préparation Sereine",
-            "Organise tes révisions et prépare tes cours pour attaquer la semaine en tête."
-        )
-    }
-
-    return MotivationPayload(
-        timeSlotTag = slotTag,
-        timeSlotIcon = slotIcon,
-        greeting = greeting,
-        seasonAdvice = seasonAdvice,
-        dayChallengeTitle = challengeTitle,
-        dayChallengeDesc = challengeDesc
-    )
-}
-
-@Composable
-private fun DynamicMotivationBanner(
-    motivationData: MotivationPayload,
-    activeStreakDays: Int,
-    isDark: Boolean
-) {
-    LiquidGlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        cornerRadius = 20.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-        ) {
-            // Top Badge Row: Time Slot + Streak Counter
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = ElectricBluePrimary.copy(alpha = if (isDark) 0.22f else 0.12f),
-                    border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.45f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = motivationData.timeSlotIcon,
-                            contentDescription = null,
-                            tint = ElectricBlueGlow,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = motivationData.timeSlotTag,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ElectricBlueGlow,
-                            letterSpacing = 0.4.sp
-                        )
-                    }
-                }
-
-                // Daily Streak Badge (Flamme d'assiduité)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFF59E0B).copy(alpha = if (isDark) 0.20f else 0.12f),
-                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🔥", fontSize = 12.sp)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Série $activeStreakDays j",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color(0xFFF59E0B)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Greeting text
-            Text(
-                text = motivationData.greeting,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isDark) DarkTextPrimary else LightTextPrimary
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Academic Season Context Card
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isDark) Color(0x331E293B) else Color(0x15007AFF),
-                border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = motivationData.seasonAdvice,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Daily Interactive Academic Quest
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF10B981).copy(alpha = if (isDark) 0.14f else 0.08f),
-                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF10B981).copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = Color(0xFF10B981),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = motivationData.dayChallengeTitle,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF10B981)
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = motivationData.dayChallengeDesc,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = if (isDark) DarkTextPrimary else LightTextPrimary
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-// =============================================================================
-// 4. WEEKLY ACTIVITY GRAPH SECTION (PICS SUR 7 JOURS)
+// 3. STATISTIQUES & SUIVI DE RÉVISION (GRAPHIQUE DES PICS SUR 7 JOURS)
 // =============================================================================
 @Composable
 private fun WeeklyActivityGraphSection(
@@ -764,31 +448,24 @@ private fun WeeklyActivityGraphSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "Statistiques & Pics de Révision",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Black,
-                    color = if (isDark) DarkTextPrimary else LightTextPrimary
-                )
-                Text(
-                    text = "Suivi visuel de vos temps d'étude sur 7 jours",
-                    fontSize = 11.5.sp,
-                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                )
-            }
+            Text(
+                text = "Statistiques",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+                color = if (isDark) DarkTextPrimary else LightTextPrimary
+            )
 
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = ElectricBluePrimary.copy(alpha = if (isDark) 0.2f else 0.12f),
-                border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.4f))
+                border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.35f))
             ) {
                 Text(
-                    text = "7 Derniers Jours",
-                    fontSize = 10.5.sp,
+                    text = "7 jours",
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = ElectricBlueGlow,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
@@ -801,64 +478,58 @@ private fun WeeklyActivityGraphSection(
             cornerRadius = 20.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Peak summary pill
                 val peakDay = activityData.firstOrNull { it.isPeak }
-                val maxMinutes = peakDay?.minutesSpent ?: 0
+                val weeklyMinutes = activityData.sumOf { it.minutesSpent }
+                val formattedWeekly = when {
+                    weeklyMinutes >= 60 -> {
+                        val hours = weeklyMinutes / 60
+                        val remainingMinutes = weeklyMinutes % 60
+                        if (remainingMinutes > 0) "$hours h $remainingMinutes min" else "$hours h"
+                    }
+                    weeklyMinutes > 0 -> "$weeklyMinutes min"
+                    else -> "0 min"
+                }
 
+                // Header info with weekly study time
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFF59E0B).copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.TrendingUp,
-                                contentDescription = null,
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = if (maxMinutes > 0) "Pic hebdomadaire : $maxMinutes min (${peakDay?.dayName})" else "Activité de révision",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) DarkTextPrimary else LightTextPrimary
-                            )
-                            Text(
-                                text = "Temps total d'étude : ${userStats.readingTimeMinutes} min",
-                                fontSize = 10.5.sp,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0284C7).copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-
-                    if (maxMinutes > 0) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFF59E0B).copy(alpha = 0.18f),
-                            border = BorderStroke(0.8.dp, Color(0xFFF59E0B).copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = "🔥 Jour de Pic",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFF59E0B),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Temps de la semaine : $formattedWeekly",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Temps total : ${userStats.readingTimeMinutes} min",
+                            fontSize = 11.sp,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // Interactive 7-Day Bar Chart
                 SevenDayBarChart(
@@ -873,9 +544,9 @@ private fun WeeklyActivityGraphSection(
                 // Highlighted day details if user tapped a bar
                 val selectedDay = activityData.firstOrNull { it.dayKey == selectedDayKey }
                 if (selectedDay != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = (if (selectedDay.isPeak) Color(0xFFF59E0B) else ElectricBluePrimary).copy(alpha = if (isDark) 0.18f else 0.10f),
                         border = BorderStroke(1.dp, (if (selectedDay.isPeak) Color(0xFFF59E0B) else ElectricBluePrimary).copy(alpha = 0.4f)),
                         modifier = Modifier.fillMaxWidth()
@@ -883,46 +554,46 @@ private fun WeeklyActivityGraphSection(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "${selectedDay.dayName} (${selectedDay.dateLabel})",
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isDark) DarkTextPrimary else LightTextPrimary
                             )
                             Text(
-                                text = "${selectedDay.minutesSpent} min • ${selectedDay.docsReadCount} docs consultés",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Black,
+                                text = "${selectedDay.minutesSpent} min • ${selectedDay.docsReadCount} docs",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = if (selectedDay.isPeak) Color(0xFFF59E0B) else ElectricBlueGlow
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // 4 Grid Metric Cards (Temps, Lus, Téléversements, Favoris)
+                // 4 Grid Metric Cards (Temps, Lus, Partages, Téléchargés)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MetricMiniCard(
-                        title = "Temps Révision",
+                        title = "Temps",
                         value = if (userStats.readingTimeMinutes >= 60) "${userStats.readingTimeMinutes / 60}h ${userStats.readingTimeMinutes % 60}m" else "${userStats.readingTimeMinutes} min",
-                        subtitle = "Temps cumulé",
+                        subtitle = "Cumulé",
                         icon = Icons.Filled.Timer,
                         color = Color(0xFF0EA5E9),
                         isDark = isDark,
                         modifier = Modifier.weight(1f)
                     )
                     MetricMiniCard(
-                        title = "Documents Lus",
+                        title = "Lectures",
                         value = "${userStats.documentsReadCount}",
-                        subtitle = "Annales & fiches",
+                        subtitle = "Consultés",
                         icon = Icons.Filled.MenuBook,
                         color = Color(0xFF10B981),
                         isDark = isDark,
@@ -930,25 +601,25 @@ private fun WeeklyActivityGraphSection(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MetricMiniCard(
-                        title = "Téléversements",
+                        title = "Partages",
                         value = "${userStats.documentsPublishedCount}",
-                        subtitle = "Documents partagés",
+                        subtitle = "Publiés",
                         icon = Icons.Filled.CloudUpload,
                         color = Color(0xFF8B5CF6),
                         isDark = isDark,
                         modifier = Modifier.weight(1f)
                     )
                     MetricMiniCard(
-                        title = "Téléchargements",
+                        title = "Hors-ligne",
                         value = "${userStats.documentsDownloadedCount}",
-                        subtitle = "Mode hors-ligne",
+                        subtitle = "Téléchargés",
                         icon = Icons.Filled.Download,
                         color = Color(0xFFF59E0B),
                         isDark = isDark,
@@ -983,7 +654,9 @@ private fun SevenDayBarChart(
         )
     }
 
-    val maxMinutes = safeData.maxOfOrNull { it.minutesSpent }?.coerceAtLeast(30) ?: 30
+    val rawMax = safeData.maxOfOrNull { it.minutesSpent } ?: 0
+    // Dynamic adaptive ceiling with at least 35% headroom so bars never saturate at 100%
+    val chartCeilingMinutes = if (rawMax <= 0) 60 else maxOf(60, (rawMax * 1.35f).toInt())
 
     Row(
         modifier = Modifier
@@ -995,7 +668,12 @@ private fun SevenDayBarChart(
         safeData.forEach { day ->
             val isSelected = selectedKey == day.dayKey
             val isPeak = day.isPeak && day.minutesSpent > 0
-            val heightRatio = (day.minutesSpent.toFloat() / maxMinutes).coerceIn(0.12f, 1f)
+            val heightRatio = if (day.minutesSpent <= 0) {
+                0.06f
+            } else {
+                val normalizedRatio = (day.minutesSpent.toFloat() / chartCeilingMinutes).coerceIn(0f, 1f)
+                (0.12f + (normalizedRatio * 0.80f)).coerceIn(0.12f, 0.92f)
+            }
 
             val animatedHeightRatio by animateFloatAsState(
                 targetValue = heightRatio,
@@ -1010,33 +688,19 @@ private fun SevenDayBarChart(
                     .fillMaxHeight()
                     .clickable { onBarClick(day.dayKey) }
             ) {
-                // Peak Tag or Minutes Label above bar
+                // Minutes Label above bar
                 Box(
                     modifier = Modifier
                         .height(24.dp)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isPeak) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFFF59E0B),
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        ) {
-                            Text(
-                                text = "PIC",
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Black,
-                                color = Color.Black,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        }
-                    } else if (day.minutesSpent > 0) {
+                    if (day.minutesSpent > 0) {
                         Text(
                             text = "${day.minutesSpent}m",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            color = if (isPeak) (if (isDark) SkyBlueLight else AcademicBluePrimary) else (if (isDark) DarkTextSecondary else LightTextSecondary)
                         )
                     }
                 }
@@ -1204,35 +868,28 @@ private fun BadgesAccomplishmentSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "Badges & Trophées d'Étude",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Black,
-                    color = if (isDark) DarkTextPrimary else LightTextPrimary
-                )
-                Text(
-                    text = "Gagnés grâce aux lectures, partages et temps passé",
-                    fontSize = 11.5.sp,
-                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                )
-            }
+            Text(
+                text = "Badges",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+                color = if (isDark) DarkTextPrimary else LightTextPrimary
+            )
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color(0xFFF59E0B).copy(alpha = if (isDark) 0.22f else 0.15f),
                 border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🏆", fontSize = 12.sp)
+                    Text("🏆", fontSize = 11.sp)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "$unlockedCount / $totalCount",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Black,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
                         color = Color(0xFFF59E0B)
                     )
                 }
@@ -1248,7 +905,7 @@ private fun BadgesAccomplishmentSection(
         ) {
             item {
                 BadgeFilterChip(
-                    label = "Tous ($totalCount)",
+                    label = "Tous",
                     isSelected = selectedCategory == "ALL",
                     onClick = { onSelectCategory("ALL") },
                     isDark = isDark
@@ -1256,7 +913,7 @@ private fun BadgesAccomplishmentSection(
             }
             item {
                 BadgeFilterChip(
-                    label = "📚 Lectures",
+                    label = "Lectures",
                     isSelected = selectedCategory == "READ",
                     onClick = { onSelectCategory("READ") },
                     isDark = isDark
@@ -1264,7 +921,7 @@ private fun BadgesAccomplishmentSection(
             }
             item {
                 BadgeFilterChip(
-                    label = "📤 Partages",
+                    label = "Partages",
                     isSelected = selectedCategory == "UPLOAD",
                     onClick = { onSelectCategory("UPLOAD") },
                     isDark = isDark
@@ -1272,7 +929,7 @@ private fun BadgesAccomplishmentSection(
             }
             item {
                 BadgeFilterChip(
-                    label = "⏱️ Temps d'étude",
+                    label = "Temps",
                     isSelected = selectedCategory == "TIME",
                     onClick = { onSelectCategory("TIME") },
                     isDark = isDark
@@ -1280,7 +937,7 @@ private fun BadgesAccomplishmentSection(
             }
             item {
                 BadgeFilterChip(
-                    label = "🔥 Assiduité",
+                    label = "Séries",
                     isSelected = selectedCategory == "STREAK",
                     onClick = { onSelectCategory("STREAK") },
                     isDark = isDark
@@ -1621,7 +1278,7 @@ private fun NationalExamObjectiveCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "La constance fait la différence. Entraîne-toi régulièrement sur les fiches corrigées pour faire la fierté du Faso.",
+                    text = "La constance fait la différence. Entraîne-toi régulièrement pour progresser !",
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
                     color = if (isDark) DarkTextSecondary else LightTextSecondary

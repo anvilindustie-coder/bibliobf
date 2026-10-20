@@ -33,6 +33,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -213,40 +214,30 @@ fun AboutScreen(
 
                                 Spacer(modifier = Modifier.width(14.dp))
 
-                                Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "Créateur & Développeur",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = ElectricBlueGlow
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = BibliobfYellow.copy(alpha = 0.2f),
-                                            border = BorderStroke(0.8.dp, BibliobfYellow.copy(alpha = 0.6f))
-                                        ) {
-                                            Text(
-                                                text = "Auteur",
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = BibliobfYellow,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Créateur & Développeur",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ElectricBlueGlow,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = "Mohamed Mahi Sissaogo",
-                                        fontSize = 18.sp,
+                                        fontSize = 16.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Kaya, Burkina Faso ",
+                                        text = "Kaya, Burkina Faso",
                                         fontSize = 12.sp,
-                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -308,33 +299,21 @@ fun AboutScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "Soutenir l'Initiative BiblioBF",
-                                            fontSize = 17.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Color(0xFF10B981).copy(alpha = 0.18f),
-                                            border = BorderStroke(0.8.dp, Color(0xFF10B981).copy(alpha = 0.6f))
-                                        ) {
-                                            Text(
-                                                text = "Initiative Solidaire",
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF10B981),
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = "Soutenir BiblioBF",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = "Projet éducatif ouvert pour les élèves du Burkina Faso",
                                         fontSize = 12.sp,
-                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -867,8 +846,11 @@ private fun DonationUssdMethodCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -886,7 +868,8 @@ private fun DonationUssdMethodCard(
                             text = "N° $recipientNumber",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = brandColor
+                            color = brandColor,
+                            maxLines = 1
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Icon(
@@ -937,18 +920,21 @@ private fun DonationUssdMethodCard(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Code USSD (cliquer pour composer) :",
                                 fontSize = 9.sp,
-                                color = if (isDark) DarkTextTertiary else LightTextTertiary
+                                color = if (isDark) DarkTextTertiary else LightTextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = ussdCode,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Black,
                                 fontFamily = FontFamily.Monospace,
-                                color = brandColor
+                                color = brandColor,
+                                maxLines = 1
                             )
                         }
                     }
@@ -1019,8 +1005,11 @@ private fun DonationCopyMethodCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -1032,6 +1021,7 @@ private fun DonationCopyMethodCard(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = brandColor,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -1075,17 +1065,20 @@ private fun DonationCopyMethodCard(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Numéro (toucher pour copier) :",
                                 fontSize = 9.sp,
-                                color = if (isDark) DarkTextTertiary else LightTextTertiary
+                                color = if (isDark) DarkTextTertiary else LightTextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = transferNumber,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Black,
-                                color = brandColor
+                                color = brandColor,
+                                maxLines = 1
                             )
                         }
                     }

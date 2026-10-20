@@ -141,6 +141,9 @@ data class ReportEntity(
     val docId: String,
     val docTitle: String,
     val reporterUserId: String,
+    val reporterUserName: String = "",
+    val publisherId: String = "",
+    val publisherName: String = "",
     val reason: String, // mauvais niveau, mauvaise catégorie, document incomplet, erreur, doublon, contenu inapproprié, autre
     val details: String = "",
     val timestamp: Long = System.currentTimeMillis(),
@@ -280,5 +283,19 @@ data class SubjectEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-
-
+@Entity(
+    tableName = "document_requests",
+    indices = [Index(value = ["requestedAt"]), Index(value = ["queryTitle"])]
+)
+data class DocumentRequestEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val queryTitle: String,
+    val studentId: String,
+    val studentName: String,
+    val studentGrade: String,
+    val requestedAt: Long = System.currentTimeMillis(),
+    val status: String = "PENDING", // PENDING, FULFILLED, REJECTED
+    val fulfilledDocId: String? = null,
+    val fulfilledDocTitle: String? = null,
+    val isNotified: Boolean = false
+)

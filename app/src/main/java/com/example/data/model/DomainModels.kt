@@ -43,8 +43,13 @@ data class AdminUserSummary(
     val totalReadingTimeSeconds: Int = 0,
     val readDocumentsCount: Int = 0,
     val downloadsCount: Int = 0,
+    val uploadsCount: Int = 0,
+    val sharesCount: Int = 0,
     val lastActiveTimestamp: Long = 0L
-)
+) {
+    val activityScore: Int
+        get() = (totalReadingTimeSeconds / 60) * 2 + (readDocumentsCount * 5) + (uploadsCount * 25) + (downloadsCount * 3) + (sharesCount * 4)
+}
 
 data class AdminBatchPdfItem(
     val id: String = java.util.UUID.randomUUID().toString(),

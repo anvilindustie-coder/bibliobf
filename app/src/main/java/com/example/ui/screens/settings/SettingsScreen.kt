@@ -399,7 +399,7 @@ fun SettingsScreen(
                             iconTint = BibliobfCyan,
                             iconBg = BibliobfCyan.copy(alpha = 0.15f),
                             title = AppStrings.t("settings_category_language"),
-                            statusText = "${LanguageState.getLanguageItem().flagEmoji} ${LanguageState.getLanguageItem().nativeName}",
+                            statusText = "${LanguageState.getLanguageItem().nativeName} (${LanguageState.getLanguageItem().flagEmoji})",
                             isDark = isDark,
                             testTag = "btn_settings_language",
                             showDivider = true,
@@ -693,7 +693,7 @@ fun SettingsScreen(
     // 7. EDIT PROFILE DIALOG
     if (showEditProfileDialog) {
         val gradeLevels = EducationTaxonomy.GRADE_LEVELS
-        val cities = listOf("Ouagadougou", "Bobo-Dioulasso", "Koudougou", "Ouahigouya", "Banfora", "Kaya", "Fada N'Gourma", "Dédougou", "Tenkodogo")
+        val cities = SchoolDirectory.CITIES
         val seriesOptions = listOf("Enseignement Général", "Série A (Littéraire)", "Série D (Scientifique)", "Série C (Maths)", "Série G (Tertiaire)", "BEP / Technique")
         val availableSubjectsList = listOf(
             "Mathématiques", "Français", "SVT", "Physique-Chimie", "Histoire-Géographie",
@@ -708,7 +708,12 @@ fun SettingsScreen(
 
         var isGradeExpanded by remember { mutableStateOf(false) }
         var isCityExpanded by remember { mutableStateOf(false) }
+        var isSchoolExpanded by remember { mutableStateOf(false) }
         var isSeriesExpanded by remember { mutableStateOf(false) }
+
+        val dynamicFilteredSchools = remember(editSchoolName, editCity) {
+            SchoolDirectory.searchSchools(editSchoolName, editCity)
+        }
 
         AlertDialog(
             onDismissRequest = { showEditProfileDialog = false },
@@ -767,45 +772,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // Établissement
-                    item {
-                        OutlinedTextField(
-                            value = editSchoolName,
-                            onValueChange = { editSchoolName = it },
-                            label = { Text(AppStrings.t("field_school")) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    item {
-                        Text("Suggestions d'établissements (appuyez pour choisir) :", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(SchoolDirectory.KAYA_SCHOOLS) { school ->
-                                val isChosen = editSchoolName.trim().equals(school.trim(), ignoreCase = true)
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isChosen) ElectricBluePrimary else ElectricBluePrimary.copy(alpha = 0.15f),
-                                    border = BorderStroke(0.8.dp, if (isChosen) ElectricBlueGlow else ElectricBlueGlow.copy(alpha = 0.35f)),
-                                    modifier = Modifier.clickable { editSchoolName = school }
-                                ) {
-                                    Text(
-                                        text = school,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                        color = if (isChosen) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Ville
+                    // Ville / Localité
                     item {
                         ExposedDropdownMenuBox(
                             expanded = isCityExpanded,
@@ -828,6 +795,40 @@ fun SettingsScreen(
                                         onClick = {
                                             editCity = c
                                             isCityExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Établissement (avec autocomplétion dynamique par ville)
+                    item {
+                        ExposedDropdownMenuBox(
+                            expanded = isSchoolExpanded && dynamicFilteredSchools.isNotEmpty(),
+                            onExpandedChange = { isSchoolExpanded = it }
+                        ) {
+                            OutlinedTextField(
+                                value = editSchoolName,
+                                onValueChange = {
+                                    editSchoolName = it
+                                    isSchoolExpanded = true
+                                },
+                                label = { Text(AppStrings.t("field_school")) },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSchoolExpanded) },
+                                singleLine = true,
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = isSchoolExpanded && dynamicFilteredSchools.isNotEmpty(),
+                                onDismissRequest = { isSchoolExpanded = false }
+                            ) {
+                                dynamicFilteredSchools.take(8).forEach { school ->
+                                    DropdownMenuItem(
+                                        text = { Text(school, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
+                                        onClick = {
+                                            editSchoolName = school
+                                            isSchoolExpanded = false
                                         }
                                     )
                                 }
@@ -2269,7 +2270,19 @@ fun LanguageSettingsDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(item.flagEmoji, fontSize = 20.sp)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isChosen) AcademicBluePrimary.copy(alpha = 0.2f) else (if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)),
+                                    border = BorderStroke(1.dp, if (isChosen) AcademicBluePrimary else (if (isDark) DarkGlassBorder else Color(0xFFCBD5E1)))
+                                ) {
+                                    Text(
+                                        text = item.flagEmoji,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isChosen) AcademicBluePrimary else (if (isDark) DarkTextPrimary else LightTextPrimary),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(

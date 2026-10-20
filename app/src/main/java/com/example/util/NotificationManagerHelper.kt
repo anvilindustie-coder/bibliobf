@@ -44,18 +44,55 @@ object NotificationManagerHelper {
         }
     }
 
+    private const val TAG = "NotificationManagerHelper"
+    private const val PREFS_NOTIFICATIONS = "bibliobf_notifications_device_tracker"
+    private const val KEY_SHOWN_NOTIFS = "shown_system_notification_ids"
+
+    fun hasNotificationBeenShownOnDevice(context: Context, notifId: String): Boolean {
+        if (notifId.isBlank()) return false
+        val prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+        val shownSet = prefs.getStringSet(KEY_SHOWN_NOTIFS, emptySet()) ?: emptySet()
+        return shownSet.contains(notifId)
+    }
+
+    fun markNotificationAsShownOnDevice(context: Context, notifId: String) {
+        if (notifId.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+        val shownSet = prefs.getStringSet(KEY_SHOWN_NOTIFS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        shownSet.add(notifId)
+        // Keep set bounded to last 500 notifications so it never grows indefinitely
+        if (shownSet.size > 500) {
+            val trimmed = shownSet.toList().takeLast(300).toSet()
+            prefs.edit().putStringSet(KEY_SHOWN_NOTIFS, trimmed).apply()
+        } else {
+            prefs.edit().putStringSet(KEY_SHOWN_NOTIFS, shownSet).apply()
+        }
+    }
+
     fun sendSystemNotification(
         context: Context,
         notificationId: Int = (1..9999).random(),
+        uniqueId: String? = null,
         title: String,
         message: String,
         category: String = "SYSTEM",
         targetDocId: String? = null
     ) {
+        // If uniqueId is provided, enforce strict once-per-device delivery
+        if (!uniqueId.isNullOrBlank() && hasNotificationBeenShownOnDevice(context, uniqueId)) {
+            android.util.Log.d(TAG, "Notification $uniqueId has already been displayed on this device. Skipping duplicate.")
+            return
+        }
+
         createNotificationChannel(context)
 
         val isUrgent = category == "URGENT" || category == "EXAM_ALERT"
         val activeChannelId = if (isUrgent) CHANNEL_URGENT_ID else CHANNEL_ID
+        val finalNotificationId = if (!uniqueId.isNullOrBlank()) {
+            kotlin.math.abs(uniqueId.hashCode()) % 100000
+        } else {
+            notificationId
+        }
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -66,7 +103,7 @@ object NotificationManagerHelper {
         }
         val pendingIntent: PendingIntent = PendingIntent.getActivity(
             context,
-            notificationId,
+            finalNotificationId,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -83,7 +120,10 @@ object NotificationManagerHelper {
 
         try {
             with(NotificationManagerCompat.from(context)) {
-                notify(notificationId, builder.build())
+                notify(finalNotificationId, builder.build())
+            }
+            if (!uniqueId.isNullOrBlank()) {
+                markNotificationAsShownOnDevice(context, uniqueId)
             }
         } catch (e: SecurityException) {
             // Permission not granted or restricted
@@ -98,42 +138,6 @@ object NotificationManagerHelper {
         repository: BibliobfRepository,
         userId: String
     ) = withContext(Dispatchers.IO) {
-        val sampleReminders = listOf(
-            NotificationEntity(
-                id = "notif_study_1",
-                userId = userId,
-                title = " C'est l'heure de réviser !",
-                message = "Prenez 15 minutes aujourd'hui pour lire un cours ou réviser un sujet du BEPC / BAC sur BiblioBF.",
-                timestamp = System.currentTimeMillis() - 3600000,
-                type = "STUDY_REMINDER",
-                isRead = false
-            ),
-            NotificationEntity(
-                id = "notif_study_2",
-                userId = userId,
-                title = " Entraînement Mathématiques & SVT",
-                message = "De nouvelles annales et corrigés détaillés sont disponibles pour votre classe.",
-                timestamp = System.currentTimeMillis() - 7200000,
-                type = "RECOMMENDATION",
-                isRead = false
-            ),
-            NotificationEntity(
-                id = "notif_study_3",
-                userId = userId,
-                title = " Préparez vos examens officiels",
-                message = "Testez vos connaissances avec les sujets d'examens blancs et le tuteur d'apprentissage.",
-                timestamp = System.currentTimeMillis() - 86400000,
-                type = "EXAM_ALERT",
-                isRead = true
-            )
-        )
-
-        try {
-            for (notif in sampleReminders) {
-                repository.insertNotificationDirect(notif)
-            }
-        } catch (e: Exception) {
-            // Ignored
-        }
+        // No automatic or fake notifications injected; only real broadcast notifications are displayed.
     }
 }

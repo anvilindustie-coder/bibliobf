@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +37,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -103,13 +106,19 @@ fun UploadScreen(
     var novelAuthor by remember { mutableStateOf("") }
     var schoolOrigin by remember { mutableStateOf(currentUser?.schoolName ?: "") }
     var description by remember { mutableStateOf("") }
-    var selectedGrade by remember { mutableStateOf("3e") }
-    var selectedSubject by remember { mutableStateOf("Mathématiques") }
+    var selectedGrade by remember { mutableStateOf(currentUser?.gradeLevel ?: "") }
+    var selectedSubject by remember { mutableStateOf("") }
     var selectedDocType by remember { mutableStateOf("Sujet") }
     var selectedCategory by remember { mutableStateOf("BEPC") }
     var selectedNovelGenre by remember { mutableStateOf("Classique africain") }
     var selectedNovelTarget by remember { mutableStateOf("Recommandé élèves littéraires (Série A)") }
-    var selectedYear by remember { mutableStateOf(2025) }
+    var selectedYear by remember { mutableIntStateOf(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)) }
+
+    // Multi-PDF batch state for multiple documents selection/sharing
+    val batchUploadList = remember { mutableStateListOf<com.example.data.model.AdminBatchPdfItem>() }
+    var isProcessingBatch by remember { mutableStateOf(false) }
+    var batchProgressCurrent by remember { mutableIntStateOf(0) }
+    var batchProgressTotal by remember { mutableIntStateOf(0) }
 
     // PDF state
     var selectedFileName by remember { mutableStateOf<String?>(null) }
@@ -127,65 +136,44 @@ fun UploadScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
-    val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let {
-            selectedFileUri = it
-            
-            // Extract file name
-            var name = "Document.pdf"
-            context.contentResolver.query(it, null, null, null, null)?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex != -1 && cursor.moveToFirst()) {
-                    name = cursor.getString(nameIndex)
-                }
+    // Sync default grade with user profile if not yet set
+    LaunchedEffect(currentUser) {
+        if (selectedGrade.isBlank() && !currentUser?.gradeLevel.isNullOrBlank()) {
+            selectedGrade = currentUser?.gradeLevel ?: ""
+        }
+        if (schoolOrigin.isBlank() && !currentUser?.schoolName.isNullOrBlank()) {
+            schoolOrigin = currentUser?.schoolName ?: ""
+        }
+    }
+
+    fun processSingleUri(uri: Uri) {
+        selectedFileUri = uri
+        var name = "Document.pdf"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex != -1 && cursor.moveToFirst()) {
+                name = cursor.getString(nameIndex)
             }
-            selectedFileName = name
+        }
+        selectedFileName = name
 
-            // Read bytes securely with size and signature verification
-            try {
-                // Check size first from content resolver if available
-                var fileSize = 0L
-                context.contentResolver.query(it, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (sizeIndex != -1 && cursor.moveToFirst()) {
-                        fileSize = cursor.getLong(sizeIndex)
-                    }
-                }
-                if (fileSize > 35 * 1024 * 1024L) {
-                    throw Exception("Le fichier sélectionné dépasse la taille limite autorisée (35 Mo).")
-                }
-
-                val bytes = context.contentResolver.openInputStream(it)?.use { inputStream ->
-                    inputStream.readBytes()
-                }
-                if (bytes == null || bytes.size < 10) {
-                    throw Exception("Fichier vide ou inaccessible.")
-                }
-                // Verify standard PDF header magic bytes (%PDF)
-                val isValidPdfHeader = bytes.size >= 4 &&
-                        bytes[0] == '%'.code.toByte() &&
-                        bytes[1] == 'P'.code.toByte() &&
-                        bytes[2] == 'D'.code.toByte() &&
-                        bytes[3] == 'F'.code.toByte()
-                if (!isValidPdfHeader) {
-                    throw Exception("Le fichier sélectionné n'est pas un document PDF valide.")
-                }
-                selectedFileBytes = bytes
-            } catch (e: Exception) {
-                selectedFileName = null
-                selectedFileBytes = null
-                selectedFileUri = null
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar(e.message ?: "Erreur lors de la lecture du fichier PDF.")
-                }
-                return@let
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes == null || bytes.size < 4) {
+                throw Exception("Fichier inaccessible ou vide.")
             }
+            val isValidPdf = bytes.size >= 4 &&
+                    bytes[0] == '%'.code.toByte() &&
+                    bytes[1] == 'P'.code.toByte() &&
+                    bytes[2] == 'D'.code.toByte() &&
+                    bytes[3] == 'F'.code.toByte()
+            if (!isValidPdf) {
+                throw Exception("Le fichier sélectionné n'est pas un document PDF valide.")
+            }
+            selectedFileBytes = bytes
 
-            // If not in Roman mode, run AI analysis for auto-fill from file name and background PDF text extraction
             if (!isRomanMode) {
-                val analysis = classifier.analyzeDocument(name)
+                val analysis = classifier.analyzeDocument(name, userGrade = currentUser?.gradeLevel)
                 if (title.isBlank()) title = analysis.title
                 if (analysis.gradeLevel.isNotBlank()) selectedGrade = analysis.gradeLevel
                 if (analysis.subject.isNotBlank()) selectedSubject = analysis.subject
@@ -193,12 +181,10 @@ fun UploadScreen(
                 if (analysis.category.isNotBlank()) selectedCategory = analysis.category
                 selectedYear = analysis.year
 
-                // Run silent background OCR on the PDF pages to extract true text, topics, and description
                 coroutineScope.launch(Dispatchers.IO) {
                     try {
-                        val pdfBytes = selectedFileBytes ?: return@launch
                         val tempPdf = File(context.cacheDir, "temp_upload_${System.currentTimeMillis()}.pdf")
-                        FileOutputStream(tempPdf).use { it.write(pdfBytes) }
+                        FileOutputStream(tempPdf).use { it.write(bytes) }
                         val pdfOcrResult = OcrScannerHelper.processPdfFile(context, tempPdf)
                         tempPdf.delete()
 
@@ -222,6 +208,100 @@ fun UploadScreen(
                     title = name.removeSuffix(".pdf").replace("_", " ").replace("-", " ")
                 }
             }
+        } catch (e: Exception) {
+            selectedFileName = null
+            selectedFileBytes = null
+            selectedFileUri = null
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(e.message ?: "Erreur de lecture du PDF.")
+            }
+        }
+    }
+
+    fun processMultipleUris(uris: List<Uri>) {
+        if (uris.size == 1) {
+            batchUploadList.clear()
+            processSingleUri(uris.first())
+            return
+        }
+
+        coroutineScope.launch(Dispatchers.IO) {
+            val newItems = mutableListOf<com.example.data.model.AdminBatchPdfItem>()
+            for (uri in uris) {
+                try {
+                    var name = "Document_${System.currentTimeMillis()}.pdf"
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIndex != -1 && cursor.moveToFirst()) {
+                            name = cursor.getString(nameIndex)
+                        }
+                    }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    val isValidPdf = bytes.size >= 4 &&
+                            bytes[0] == '%'.code.toByte() &&
+                            bytes[1] == 'P'.code.toByte() &&
+                            bytes[2] == 'D'.code.toByte() &&
+                            bytes[3] == 'F'.code.toByte()
+
+                    if (bytes.size in 51..(40 * 1024 * 1024) && isValidPdf) {
+                        val cleanName = name.removeSuffix(".pdf").removeSuffix(".PDF")
+                        val classified = classifier.analyzeDocument(cleanName, userGrade = currentUser?.gradeLevel)
+                        val pageCount = com.example.util.PdfThumbnailHelper.getExactPageCount(context, bytes)
+                        val sizeMb = bytes.size / (1024.0 * 1024.0)
+                        val sizeFormatted = if (sizeMb >= 1.0) String.format(java.util.Locale.US, "%.1f Mo", sizeMb) else "${bytes.size / 1024} Ko"
+
+                        newItems.add(
+                            com.example.data.model.AdminBatchPdfItem(
+                                originalFileName = name,
+                                fileBytes = bytes,
+                                title = cleanName.replace("_", " ").replace("-", " "),
+                                subject = if (classified.subject.isNotBlank()) classified.subject else "Document utile",
+                                gradeLevel = if (classified.gradeLevel.isNotBlank()) classified.gradeLevel else (currentUser?.gradeLevel ?: "Tous niveaux"),
+                                docType = classified.docType,
+                                category = classified.category,
+                                year = classified.year,
+                                description = "Document partagé sur BiblioBF.",
+                                pageCount = pageCount,
+                                fileSizeFormatted = sizeFormatted
+                            )
+                        )
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.e("UploadScreen", "Erreur lecture PDF: ${e.message}")
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                if (newItems.isNotEmpty()) {
+                    batchUploadList.addAll(newItems)
+                    snackbarHostState.showSnackbar("${newItems.size} documents prêts à être vérifiés et publiés !")
+                }
+            }
+        }
+    }
+
+    // Check if external shared files arrived from outside the app
+    LaunchedEffect(Unit) {
+        val shared = com.example.util.SharedImportManager.consumePendingUris()
+        if (shared.isNotEmpty()) {
+            processMultipleUris(shared)
+        }
+    }
+
+    val multiPdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            processMultipleUris(uris)
+        }
+    }
+
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let {
+            batchUploadList.clear()
+            processSingleUri(it)
         }
     }
 
@@ -267,7 +347,14 @@ fun UploadScreen(
                 if (result.suggestedCategory.isNotBlank()) {
                     selectedCategory = result.suggestedCategory
                 }
-                selectedYear = result.suggestedYear
+                if (result.suggestedSchool.isNotBlank()) {
+                    schoolOrigin = result.suggestedSchool
+                } else if (schoolOrigin.isBlank() && !currentUser?.schoolName.isNullOrBlank()) {
+                    schoolOrigin = currentUser?.schoolName ?: ""
+                }
+                if (result.suggestedYear > 0) {
+                    selectedYear = result.suggestedYear
+                }
 
                 // Use the intelligent, template-free summary derived from actual topics
                 if (description.isBlank() && result.suggestedDescription.isNotBlank()) {
@@ -399,7 +486,7 @@ fun UploadScreen(
             TopAppBar(
                 title = { 
                     Text(
-                        if (isRomanMode) "Publier un Roman / Œuvre" else "Publier un document scolaire", 
+                        "Publier", 
                         fontWeight = FontWeight.ExtraBold
                     ) 
                 },
@@ -424,9 +511,9 @@ fun UploadScreen(
         ) {
             // Category selector toggle (Document Scolaire vs Roman / Œuvre Littéraire)
             Text(
-                text = "Que souhaites-tu partager aujourd'hui ?",
+                text = "Type",
                 fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -443,23 +530,28 @@ fun UploadScreen(
                         .clickable { isRomanMode = false }
                         .testTag("tab_upload_scolaire")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             Icons.Filled.School,
                             contentDescription = null,
                             tint = if (!isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Doc Scolaire",
-                            fontSize = 13.sp,
+                            text = "Scolaire",
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (!isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (!isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -472,23 +564,28 @@ fun UploadScreen(
                         .clickable { isRomanMode = true }
                         .testTag("tab_upload_roman")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             Icons.Filled.AutoStories,
                             contentDescription = null,
                             tint = if (isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Roman",
-                            fontSize = 13.5.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isRomanMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -498,7 +595,7 @@ fun UploadScreen(
 
             // SOURCE SELECTION: SCANNER vs FICHIER PDF
             Text(
-                text = "Méthode d'importation",
+                text = "Méthode",
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.5.sp,
                 color = MaterialTheme.colorScheme.onBackground
@@ -523,21 +620,27 @@ fun UploadScreen(
                         .testTag("tab_source_ocr_camera")
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             Icons.Filled.DocumentScanner,
                             contentDescription = null,
                             tint = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Scanner",
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else MaterialTheme.colorScheme.onSurface
+                            color = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -556,21 +659,27 @@ fun UploadScreen(
                         .testTag("tab_source_pdf_file")
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             Icons.Filled.PictureAsPdf,
                             contentDescription = null,
                             tint = if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Fichier PDF",
-                            fontSize = 13.sp,
+                            text = "Fichier",
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary else MaterialTheme.colorScheme.onSurface
+                            color = if (uploadSourceType == UploadSourceType.PDF_FILE) SlateBluePrimary else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -619,14 +728,15 @@ fun UploadScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AcademicBluePrimary),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_smart_scanner")
                             ) {
                                 Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Scanner", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Scanner", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
 
                             // Bouton Galerie
@@ -635,14 +745,15 @@ fun UploadScreen(
                                     multiImagePickerLauncher.launch("image/*")
                                 },
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_pick_gallery_scan")
                             ) {
                                 Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Galerie", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Galerie", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -809,33 +920,6 @@ fun UploadScreen(
                 // ==========================================
                 // SECTION ROMAN : SANS CLASSE NI MATIÈRE
                 // ==========================================
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFF0FDF4)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.MenuBook,
-                            contentDescription = null,
-                            tint = Color(0xFF15803D),
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Section Romans : Proposé et recommandé par les élèves (séries A et littéraires). Les classes et matières scolaires ne sont pas requises pour les romans.",
-                            fontSize = 12.sp,
-                            color = Color(0xFF166534),
-                            lineHeight = 16.sp
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -1013,8 +1097,8 @@ fun UploadScreen(
                 OutlinedTextField(
                     value = schoolOrigin,
                     onValueChange = { schoolOrigin = it },
-                    label = { Text("Lycée / Établissement scolaire d'origine (optionnel)") },
-                    placeholder = { Text("Ex: Lycée Provincial de Kaya, Lycée Zinda...") },
+                    label = { Text("Établissement") },
+                    placeholder = { Text("Nom de l'établissement") },
                     leadingIcon = {
                         Icon(Icons.Filled.Apartment, contentDescription = null, tint = SlateBluePrimary)
                     },
@@ -1083,107 +1167,109 @@ fun UploadScreen(
                         }
                     }
 
-                    isUploading = true
-                    coroutineScope.launch {
-                        try {
-                            val finalSubject = if (isRomanMode) "Littérature" else selectedSubject
-                            val finalGrade = if (isRomanMode) "Tous niveaux" else selectedGrade
-                            val finalDocType = if (isRomanMode) "Roman" else selectedDocType
-                            val finalCategory = if (isRomanMode) selectedNovelGenre else selectedCategory
-                            val finalAuthor = if (isRomanMode) novelAuthor.ifBlank { "Auteur inconnu" } else authorName
-                            val schoolPrefix = if (schoolOrigin.isNotBlank()) " • Lycée: ${schoolOrigin.trim()}" else ""
-                            val finalDesc = if (isRomanMode) {
-                                description.ifBlank { "Roman $selectedNovelGenre ($selectedNovelTarget) partagé et recommandé sur BiblioBF." }
-                            } else {
-                                (description.ifBlank { "Document pédagogique pour la classe de $selectedGrade en $selectedSubject." }) + schoolPrefix
-                            }
+                    // Snapshot values before immediately navigating away
+                    val finalSubject = if (isRomanMode) "Littérature" else selectedSubject
+                    val finalGrade = if (isRomanMode) "Tous niveaux" else selectedGrade
+                    val finalDocType = if (isRomanMode) "Roman" else selectedDocType
+                    val finalCategory = if (isRomanMode) selectedNovelGenre else selectedCategory
+                    val finalAuthor = if (isRomanMode) novelAuthor.ifBlank { "Auteur inconnu" } else authorName
+                    val schoolPrefix = if (schoolOrigin.isNotBlank()) " • Lycée: ${schoolOrigin.trim()}" else ""
+                    val finalDesc = if (isRomanMode) {
+                        description.ifBlank { "Roman $selectedNovelGenre ($selectedNovelTarget) partagé et recommandé sur BiblioBF." }
+                    } else {
+                        (description.ifBlank { "Document pédagogique pour la classe de $selectedGrade en $selectedSubject." }) + schoolPrefix
+                    }
+                    val currentTitle = title.trim()
+                    val currentYear = selectedYear
+                    val currentSchool = schoolOrigin.trim()
+                    val currentOcrAnalysis = ocrAnalysisResult
+                    val currentScannedUris = scannedImageUris.toList()
+                    val currentFileName = selectedFileName
+                    val currentFileBytes = selectedFileBytes
+                    val isCamSource = uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES
+                    val isRoman = isRomanMode
+                    val appContext = context.applicationContext
 
-                            if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) {
-                                // Publier le document sous forme de pages images (sans forcer de conversion PDF lourde)
+                    // Feedback instantané & retour fluide vers l'accueil sans bloquer l'utilisateur
+                    val toastMsg = if (isRoman) "Publication du roman en cours en arrière-plan..." else "Publication du document en cours..."
+                    Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show()
+                    onNavigateBack()
+
+                    // Traitement d'enregistrement et synchronisation en arrière-plan sans bloquer l'UI
+                    kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                        try {
+                            if (isCamSource) {
                                 val docGenId = "doc_scan_${System.currentTimeMillis()}_${(1000..9999).random()}"
                                 val (analysis, savedPaths) = OcrScannerHelper.processImages(
-                                    context = context,
-                                    imageUris = scannedImageUris.toList(),
+                                    context = appContext,
+                                    imageUris = currentScannedUris,
                                     docId = docGenId
                                 )
-                                if (savedPaths.isEmpty()) {
-                                    throw IllegalStateException("Impossible de charger les images sélectionnées.")
+                                if (savedPaths.isNotEmpty()) {
+                                    val extraKeywords = "$currentSchool ${analysis.fullExtractedText}"
+                                    repository.publishScannedImageDocument(
+                                        userId = userId,
+                                        authorName = finalAuthor,
+                                        title = currentTitle,
+                                        description = finalDesc,
+                                        gradeLevel = finalGrade,
+                                        subject = finalSubject,
+                                        docType = finalDocType,
+                                        category = finalCategory,
+                                        year = currentYear,
+                                        imageFilePaths = savedPaths,
+                                        extractedOcrText = extraKeywords
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(appContext, "Document scanné publié avec succès !", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                                val extraKeywords = "${schoolOrigin.trim()} ${analysis.fullExtractedText}"
-                                val newDoc = repository.publishScannedImageDocument(
-                                    userId = userId,
-                                    authorName = finalAuthor,
-                                    title = title,
-                                    description = finalDesc,
-                                    gradeLevel = finalGrade,
-                                    subject = finalSubject,
-                                    docType = finalDocType,
-                                    category = finalCategory,
-                                    year = selectedYear,
-                                    imageFilePaths = savedPaths,
-                                    extractedOcrText = extraKeywords
-                                )
-                                isUploading = false
-                                snackbarHostState.showSnackbar("Sujet numérisé et classé avec succès !")
-                                onNavigateToDetail(newDoc.id)
                             } else {
-                                // Publier le fichier PDF traditionnel
-                                val newDoc = repository.publishDocument(
-                                    context = context,
+                                repository.publishDocument(
+                                    context = appContext,
                                     userId = userId,
                                     authorName = finalAuthor,
-                                    title = title,
+                                    title = currentTitle,
                                     description = finalDesc,
                                     gradeLevel = finalGrade,
                                     subject = finalSubject,
                                     docType = finalDocType,
                                     category = finalCategory,
-                                    year = selectedYear,
-                                    sampleContent = "${schoolOrigin.trim()} ${ocrAnalysisResult?.fullExtractedText ?: ""}",
-                                    fileName = selectedFileName,
-                                    fileBytes = selectedFileBytes
+                                    year = currentYear,
+                                    sampleContent = "$currentSchool ${currentOcrAnalysis?.fullExtractedText ?: ""}",
+                                    fileName = currentFileName,
+                                    fileBytes = currentFileBytes
                                 )
-                                isUploading = false
-                                val successMsg = if (isRomanMode) "Roman publié avec succès !" else "Document scolaire publié avec succès !"
-                                snackbarHostState.showSnackbar(successMsg)
-                                onNavigateToDetail(newDoc.id)
+                                withContext(Dispatchers.Main) {
+                                    val successToast = if (isRoman) "Roman publié avec succès !" else "Document publié avec succès !"
+                                    Toast.makeText(appContext, successToast, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         } catch (e: Exception) {
-                            isUploading = false
-                            snackbarHostState.showSnackbar(
-                                e.message ?: "Impossible d'envoyer le document. Vérifiez votre connexion."
-                            )
+                            android.util.Log.e("UploadScreen", "Erreur publication en tâche de fond: ${e.message}", e)
                         }
                     }
                 },
-                enabled = !isUploading,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .heightIn(min = 52.dp)
                     .testTag("btn_submit_publish_doc"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) AcademicBluePrimary else (if (isRomanMode) BibliobfGreenPrimary else SlateBluePrimary)
                 ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                if (isUploading) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Publication en cours...", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    Icon(
-                        if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) Icons.Filled.PhotoCamera else (if (isRomanMode) Icons.Filled.AutoStories else Icons.Filled.CloudUpload), 
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) "Publier le sujet numérisé" else (if (isRomanMode) "Publier le roman" else "Publier le document"), 
-                        fontSize = 15.sp, 
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Icon(
+                    if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) Icons.Filled.PhotoCamera else (if (isRomanMode) Icons.Filled.AutoStories else Icons.Filled.CloudUpload), 
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    "Publier", 
+                    fontSize = 15.sp, 
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Spacer(modifier = Modifier.height(40.dp))

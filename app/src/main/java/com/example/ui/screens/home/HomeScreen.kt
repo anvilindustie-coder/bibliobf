@@ -3,6 +3,7 @@ package com.example.ui.screens.home
 import android.Manifest
 import android.content.Context
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -51,14 +52,24 @@ import com.example.data.model.DocumentEntity
 import com.example.data.model.EducationTaxonomy
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
+import com.example.ui.components.AcademicPromotionDialog
 import com.example.ui.components.CompactBookRowItem
 import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.SkeletonHomeScreen
+import com.example.ui.components.WelcomeBackDialog
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.*
+import com.example.util.AcademicProgressionManager
+import com.example.util.DocumentExportHelper
 import com.example.util.GradeMatcher
 import com.example.util.NotificationManagerHelper
 import com.example.util.PdfThumbnailHelper
+import com.example.util.PromotionProposal
+import com.example.util.SmartNotificationManager
+import com.example.util.WelcomeBackManager
+import com.example.util.WelcomeBackSummary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -86,29 +97,18 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isDark = ThemeState.isDarkMode
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     // Notification Permission Launcher for Android 13+ (API 33+)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            NotificationManagerHelper.sendSystemNotification(
-                context = context,
-                title = "Bienvenue sur BiblioBF",
-                message = "Vos rappels de révisions et annales d'examens sont maintenant activés !"
-            )
-        }
+    ) { _ ->
+        // Permission requested without sending any unwanted automatic notifications
     }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        val currentState = uiState
-        if (currentState is HomeUiState.Success) {
-            currentState.currentUser?.id?.let { uid ->
-                NotificationManagerHelper.setupInitialStudyReminders(context, repository, uid)
-            }
         }
     }
 
@@ -134,12 +134,7 @@ fun HomeScreen(
     when (val state = uiState) {
         is HomeUiState.Loading -> {
             LiquidGlassBackground {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        color = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                        strokeWidth = 3.dp
-                    )
-                }
+                SkeletonHomeScreen(isDark = isDark)
             }
         }
         is HomeUiState.Error -> {
@@ -195,6 +190,8 @@ fun HomeScreen(
             val recentDocs = state.recentDocs
             val scannedAndExamDocs = state.scannedAndExamDocs
             val unreadNotifs = state.unreadNotifsCount
+            val downloadedDocs = state.downloadedDocs
+            val isOnline = state.isOnline
 
             // Modal plein écran style annonce/publicité lors des périodes de compositions burkinabè
             // Apparaît uniquement durant les mois d'évaluations (Nov/Déc, Fév/Mars, Mai/Juin)
@@ -209,7 +206,29 @@ fun HomeScreen(
                 val hasDismissed = sharedPrefs.getBoolean(promoDismissKey, false)
                 mutableStateOf(isCompositionSeason && !hasDismissed)
             }
-            var selectedScanGradeFilter by remember { mutableStateOf("Tous") }
+            // Automatic academic promotion and welcome-back states
+            var pendingPromotion by remember { mutableStateOf<PromotionProposal?>(null) }
+            var welcomeBackSummary by remember { mutableStateOf<WelcomeBackSummary?>(null) }
+            var fulfilledDocToDisplay by remember { mutableStateOf<com.example.data.model.DocumentRequestEntity?>(null) }
+
+            LaunchedEffect(currentUser?.id, currentUser?.gradeLevel) {
+                if (currentUser != null) {
+                    val promo = AcademicProgressionManager.checkPendingPromotion(context, currentUser)
+                    if (promo != null) {
+                        pendingPromotion = promo
+                    } else {
+                        val welcome = WelcomeBackManager.evaluateWelcomeBack(context, currentUser)
+                        if (welcome != null) {
+                            welcomeBackSummary = welcome
+                        }
+                    }
+                    SmartNotificationManager.recordAppActivity(context)
+                    val unnotified = repository.getUnnotifiedFulfilledRequestsForStudent(currentUser.id)
+                    if (unnotified.isNotEmpty()) {
+                        fulfilledDocToDisplay = unnotified.first()
+                    }
+                }
+            }
 
             // Time-based greeting logic
             val currentHour = remember {
@@ -221,34 +240,121 @@ fun HomeScreen(
                 else -> AppStrings.t("home_greeting_evening")
             }
 
-            val examDocs = remember(recentDocs, recommendedDocs) {
-                (recentDocs + recommendedDocs)
-                    .filter {
-                        it.category.contains("Examen", ignoreCase = true) ||
-                        it.category.contains("Sujet", ignoreCase = true) ||
-                        it.title.contains("BEPC", ignoreCase = true) ||
-                        it.title.contains("BAC", ignoreCase = true) ||
-                        it.docType.contains("Examen", ignoreCase = true)
-                    }
+            // Multi-selection state for offline home downloads
+            var homeIsSelectionMode by remember { mutableStateOf(false) }
+            val homeSelectedDocIds = remember { mutableStateListOf<String>() }
+            var homeDocToDeleteSingle by remember { mutableStateOf<DocumentEntity?>(null) }
+            var homeShowBulkDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+            BackHandler(enabled = homeIsSelectionMode) {
+                homeSelectedDocIds.clear()
+                homeIsSelectionMode = false
+            }
+
+            // -------------------------------------------------------------
+            // DÉDOUBLONNAGE ET CLASSEMENT SUGGESTIF POUR L'ACCUEIL
+            // -------------------------------------------------------------
+            var selectedSuggestionCategory by remember { mutableStateOf("POUR_TOI") }
+
+            // Pool complet dédoublonné de tous les documents disponibles
+            val allCatalogDocs = remember(recommendedDocs, popularDocs, recentDocs, scannedAndExamDocs) {
+                (recommendedDocs + popularDocs + recentDocs + scannedAndExamDocs).distinctBy { it.id }
+            }
+
+            // Documents adaptés strictement à la classe et la série de l'élève
+            // Analyse comportementale de l'élève (matières favorites, lectures récentes et historique)
+            val userPreferredSubjectsList = remember(currentUser?.preferredSubjects) {
+                currentUser?.preferredSubjects?.split(",", ";")?.map { it.trim().lowercase() }?.filter { it.isNotBlank() } ?: emptyList()
+            }
+            val hasNovelReadingHistory = remember(recentDocs, userPreferredSubjectsList) {
+                recentDocs.any { it.docType.equals("Roman", ignoreCase = true) || it.category.equals("Roman", ignoreCase = true) || it.category in EducationTaxonomy.NOVEL_GENRES } ||
+                userPreferredSubjectsList.any { it.contains("roman") || it.contains("littérat") || it.contains("lecture") }
+            }
+
+            // Documents adaptés strictement à la classe et la série de l'élève
+            val gradeMatchedDocs = remember(allCatalogDocs, userGrade, userSeries) {
+                allCatalogDocs.filter { GradeMatcher.isGradeStrictlyMatching(it, userGrade, userSeries) }
                     .distinctBy { it.id }
             }
 
-            val novelDocs = remember(recentDocs, recommendedDocs) {
-                (recentDocs + recommendedDocs)
-                    .filter {
-                        it.docType.equals("Roman", ignoreCase = true) ||
-                        it.category.equals("Roman", ignoreCase = true) ||
-                        it.category in EducationTaxonomy.NOVEL_GENRES
+            // Onglet 1 : "Pour toi" ($userGrade) - Recommandations affinitaires intelligentes
+            val tabPourToiDocs = remember(gradeMatchedDocs, allCatalogDocs, recentDocs, userPreferredSubjectsList, hasNovelReadingHistory) {
+                val pool = if (gradeMatchedDocs.isNotEmpty()) gradeMatchedDocs else allCatalogDocs
+                val recentSubjectNames = recentDocs.map { it.subject.lowercase() }.toSet()
+
+                pool.filter { doc ->
+                    val isNovel = doc.docType.equals("Roman", ignoreCase = true) ||
+                                  doc.category.equals("Roman", ignoreCase = true) ||
+                                  doc.category in EducationTaxonomy.NOVEL_GENRES
+                    // Ne pas suggérer tous les romans si l'élève n'a pas manifesté d'intérêt pour la lecture de romans
+                    if (isNovel && !hasNovelReadingHistory) false else true
+                }.sortedWith { docA, docB ->
+                    fun calculateScore(doc: DocumentEntity): Float {
+                        var score = 0f
+                        val subjLower = doc.subject.lowercase()
+                        if (userPreferredSubjectsList.any { subjLower.contains(it) || it.contains(subjLower) }) score += 20f
+                        if (recentSubjectNames.contains(subjLower)) score += 15f
+                        if (doc.docType in listOf("Examen", "Sujet", "Annales", "Cours", "Devoir", "Fiche")) score += 10f
+                        score += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
+                        return score
                     }
+                    calculateScore(docB).compareTo(calculateScore(docA))
+                }.distinctBy { it.id }
+            }
+
+            // Onglet 2 : Épreuves & Annales officielles avec corrigés
+            val tabExamDocs = remember(allCatalogDocs) {
+                allCatalogDocs.filter { doc ->
+                    doc.category.contains("Examen", ignoreCase = true) ||
+                    doc.category.contains("Sujet", ignoreCase = true) ||
+                    doc.category.contains("BEPC", ignoreCase = true) ||
+                    doc.category.contains("BAC", ignoreCase = true) ||
+                    doc.category.contains("Composition", ignoreCase = true) ||
+                    doc.docType in listOf("Sujet", "Examen", "Devoir", "Composition", "Corrigé")
+                }.distinctBy { it.id }
+            }
+
+            // Onglet 3 : Sujets scannés récents des lycées et collèges
+            val tabScannedDocs = remember(allCatalogDocs) {
+                allCatalogDocs.filter { doc ->
+                    doc.imageUrisJson != null ||
+                    doc.id.startsWith("doc_scan_") ||
+                    doc.docType in listOf("Devoir", "Composition", "Examen Blanc")
+                }.sortedByDescending { it.publicationDateMillis }.distinctBy { it.id }
+            }
+
+            // Onglet 4 : Cours complets et fiches mémo
+            val tabCoursesDocs = remember(allCatalogDocs) {
+                allCatalogDocs.filter { doc ->
+                    doc.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
+                    doc.category in listOf("Cours", "Leçon", "Exercices", "Général")
+                }.distinctBy { it.id }
+            }
+
+            // Onglet 5 : Les plus consultés et mieux notés
+            val tabTopRatedDocs = remember(allCatalogDocs) {
+                allCatalogDocs
+                    .sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount })
                     .distinctBy { it.id }
             }
 
-            val displayScannedDocs = remember(scannedAndExamDocs, selectedScanGradeFilter) {
-                if (selectedScanGradeFilter == "Tous") {
-                    scannedAndExamDocs
-                } else {
-                    scannedAndExamDocs.filter { it.gradeLevel.equals(selectedScanGradeFilter, ignoreCase = true) }
-                }
+            // Onglet 6 : Romans & Littérature au programme
+            val tabNovelDocs = remember(allCatalogDocs) {
+                allCatalogDocs.filter { doc ->
+                    doc.docType.equals("Roman", ignoreCase = true) ||
+                    doc.category.equals("Roman", ignoreCase = true) ||
+                    doc.category in EducationTaxonomy.NOVEL_GENRES
+                }.distinctBy { it.id }
+            }
+
+            val currentTabDocs = when (selectedSuggestionCategory) {
+                "POUR_TOI" -> tabPourToiDocs
+                "EXAMS" -> tabExamDocs
+                "SCANNED" -> tabScannedDocs
+                "COURSES" -> tabCoursesDocs
+                "TOP" -> tabTopRatedDocs
+                "NOVELS" -> tabNovelDocs
+                else -> tabPourToiDocs
             }
 
             val homeListState = rememberLazyListState()
@@ -402,7 +508,7 @@ fun HomeScreen(
                                                 }
                                             }
                                             Text(
-                                                text = "Bibliothèque Scolaire du Faso",
+                                                text = "Bibliothèque",
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = if (isDark) DarkTextSecondary else LightTextSecondary,
@@ -516,7 +622,7 @@ fun HomeScreen(
                                             color = if (isDark) DarkTextSecondary else LightTextSecondary
                                         )
                                         Text(
-                                            text = "$studentName 👋",
+                                            text = studentName,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isDark) SkyBlueLight else AcademicBluePrimary
@@ -580,12 +686,215 @@ fun HomeScreen(
                                             modifier = Modifier.padding(start = 6.dp)
                                         ) {
                                             Text(
-                                                text = "Filtrer",
+                                                text = AppStrings.t("common_filter_button"),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = if (isDark) SkyBlueLight else AcademicBluePrimary,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // -------------------------------------------------------------
+                            // OFFLINE DOWNLOADED DOCUMENTS SECTION
+                            // Displayed ONLY when there is no internet connection (!isOnline)
+                            // -------------------------------------------------------------
+                            if (!isOnline) {
+                                item {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                    ) {
+                                        // Contextual Selection Bar for Offline Home
+                                        if (homeIsSelectionMode) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 10.dp),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
+                                                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
+                                                shadowElevation = 3.dp
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                homeSelectedDocIds.clear()
+                                                                homeIsSelectionMode = false
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Filled.Close,
+                                                                contentDescription = "Fermer la sélection",
+                                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "${homeSelectedDocIds.size} sélectionné${if (homeSelectedDocIds.size > 1) "s" else ""}",
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        )
+                                                    }
+
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                if (homeSelectedDocIds.size == downloadedDocs.size) {
+                                                                    homeSelectedDocIds.clear()
+                                                                } else {
+                                                                    homeSelectedDocIds.clear()
+                                                                    homeSelectedDocIds.addAll(downloadedDocs.map { it.id })
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (homeSelectedDocIds.size == downloadedDocs.size && downloadedDocs.isNotEmpty()) Icons.Filled.Deselect else Icons.Filled.SelectAll,
+                                                                contentDescription = "Tout sélectionner",
+                                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                                            )
+                                                        }
+
+                                                        IconButton(
+                                                            onClick = {
+                                                                val toShare = downloadedDocs.filter { homeSelectedDocIds.contains(it.id) }
+                                                                DocumentExportHelper.exportMultipleDocuments(context, toShare)
+                                                            },
+                                                            enabled = homeSelectedDocIds.isNotEmpty()
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Share,
+                                                                contentDescription = "Partager",
+                                                                tint = if (homeSelectedDocIds.isNotEmpty()) (if (isDark) SkyBlueLight else AcademicBluePrimary) else Color.Gray
+                                                            )
+                                                        }
+
+                                                        IconButton(
+                                                            onClick = { homeShowBulkDeleteConfirmDialog = true },
+                                                            enabled = homeSelectedDocIds.isNotEmpty()
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Delete,
+                                                                contentDescription = "Supprimer",
+                                                                tint = if (homeSelectedDocIds.isNotEmpty()) Color(0xFFEF4444) else Color.Gray
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CloudDone,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF10B981),
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = AppStrings.t("home_offline_section_title"),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                            }
+
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (!homeIsSelectionMode && downloadedDocs.isNotEmpty()) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            homeIsSelectionMode = true
+                                                            homeSelectedDocIds.clear()
+                                                        }
+                                                    ) {
+                                                        Text("Sélectionner", fontSize = 11.sp, color = if (isDark) SkyBlueLight else AcademicBluePrimary, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = Color(0xFF10B981).copy(alpha = 0.15f),
+                                                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f))
+                                                ) {
+                                                    Text(
+                                                        text = AppStrings.t("home_offline_badge"),
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF10B981),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = if (downloadedDocs.isNotEmpty())
+                                                AppStrings.t("home_offline_section_subtitle")
+                                            else
+                                                AppStrings.t("home_offline_no_downloads_desc"),
+                                            fontSize = 11.5.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        if (downloadedDocs.isNotEmpty()) {
+                                            LazyRow(
+                                                contentPadding = PaddingValues(end = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                items(downloadedDocs, key = { "offline_home_${it.id}" }) { doc ->
+                                                    val isSelected = homeSelectedDocIds.contains(doc.id)
+                                                    CompactBookRowItem(
+                                                        document = doc,
+                                                        onClick = {
+                                                            if (homeIsSelectionMode) {
+                                                                if (isSelected) {
+                                                                    homeSelectedDocIds.remove(doc.id)
+                                                                    if (homeSelectedDocIds.isEmpty()) homeIsSelectionMode = false
+                                                                } else {
+                                                                    homeSelectedDocIds.add(doc.id)
+                                                                }
+                                                            } else {
+                                                                onNavigateToReader(doc.id, 1)
+                                                            }
+                                                        },
+                                                        onLongClick = {
+                                                            homeIsSelectionMode = true
+                                                            if (!homeSelectedDocIds.contains(doc.id)) {
+                                                                homeSelectedDocIds.add(doc.id)
+                                                            } else {
+                                                                homeSelectedDocIds.remove(doc.id)
+                                                                if (homeSelectedDocIds.isEmpty()) homeIsSelectionMode = false
+                                                            }
+                                                        },
+                                                        isSelectionMode = homeIsSelectionMode,
+                                                        isSelected = isSelected,
+                                                        onDeleteDownload = {
+                                                            homeDocToDeleteSingle = doc
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -785,24 +1094,37 @@ fun HomeScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Matières principales",
+                                            text = "Matières",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isDark) DarkTextPrimary else LightTextPrimary
                                         )
-                                        Text(
-                                            text = "Programme Faso",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isDark) SkyBlueLight else AcademicBluePrimary
-                                        )
+                                        IconButton(
+                                            onClick = { onNavigateToSearch(null, userGrade, null, null, null) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                contentDescription = "Tout voir",
+                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
 
                                     Spacer(modifier = Modifier.height(10.dp))
 
-                                    val quickSubjects = remember(userGrade, userSeries, isTechnicalStudent) {
+                                    val userPreferredSubjectsList = remember(currentUser?.preferredSubjects) {
+                                        currentUser?.preferredSubjects
+                                            ?.split(",", ";", "/")
+                                            ?.map { it.trim() }
+                                            ?.filter { it.isNotBlank() }
+                                            ?: emptyList()
+                                    }
+
+                                    val quickSubjects = remember(userGrade, userSeries, isTechnicalStudent, userPreferredSubjectsList) {
                                         val baseLevel = GradeMatcher.extractBaseLevel(userGrade)
-                                        when {
+                                        val defaultSubjects = when {
                                             isTechnicalStudent -> {
                                                 val tech = GradeMatcher.extractTechnicalSeries(userGrade, userSeries)
                                                 when (tech) {
@@ -840,7 +1162,7 @@ fun HomeScreen(
                                             )
                                             userSeries.contains("A", ignoreCase = true) || userGrade.endsWith("A", ignoreCase = true) || userSeries.contains("Littéraire", ignoreCase = true) -> listOf(
                                                 Triple("Français", "Français", Icons.Filled.MenuBook),
-                                                Triple("Philo", "Philosophie", Icons.Filled.MenuBook),
+                                                Triple("Philo", "Philosophie", Icons.Filled.AutoStories),
                                                 Triple("Hist-Géo", "Histoire-Géographie", Icons.Filled.School),
                                                 Triple("Anglais", "Anglais", Icons.Filled.AutoStories)
                                             )
@@ -863,6 +1185,50 @@ fun HomeScreen(
                                                 Triple("Français", "Français", Icons.Filled.MenuBook)
                                             )
                                         }
+
+                                        if (userPreferredSubjectsList.isNotEmpty()) {
+                                            // Helper mapping for user's selected subjects of interest
+                                            fun mapSubjectToQuickItem(rawSubject: String): Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector> {
+                                                val s = rawSubject.trim()
+                                                val lower = s.lowercase()
+                                                return when {
+                                                    lower.startsWith("math") -> Triple("Maths", "Mathématiques", Icons.Filled.Calculate)
+                                                    lower.startsWith("physique") || lower.contains("chimie") || lower == "pc" -> Triple("PC", "Physique-Chimie", Icons.Filled.Science)
+                                                    lower.startsWith("svt") || lower.contains("biologie") || lower.contains("vie et de la terre") -> Triple("SVT", "SVT", Icons.Filled.Biotech)
+                                                    lower.startsWith("français") || lower.startsWith("francais") || lower.contains("littérature") -> Triple("Français", "Français", Icons.Filled.MenuBook)
+                                                    lower.startsWith("histoire") || lower.startsWith("géo") || lower.contains("hist-géo") || lower.contains("hist-geo") -> Triple("Hist-Géo", "Histoire-Géographie", Icons.Filled.School)
+                                                    lower.startsWith("philo") -> Triple("Philo", "Philosophie", Icons.Filled.AutoStories)
+                                                    lower.startsWith("anglais") || lower.startsWith("english") -> Triple("Anglais", "Anglais", Icons.Filled.AutoStories)
+                                                    lower.startsWith("allemand") || lower.startsWith("deutsch") -> Triple("Allemand", "Allemand", Icons.Filled.AutoStories)
+                                                    lower.startsWith("écono") || lower.startsWith("econo") || lower.contains("droit") || lower == "ses" -> Triple("Économie", s, Icons.Filled.MenuBook)
+                                                    lower.startsWith("info") || lower.contains("technologie") || lower == "tic" -> Triple("Info.", "Informatique", Icons.Filled.Settings)
+                                                    lower.contains("électrotech") || lower.contains("electrotech") -> Triple("Électrotech.", s, Icons.Filled.Build)
+                                                    lower.contains("électron") || lower.contains("electron") -> Triple("Électronique", s, Icons.Filled.Settings)
+                                                    lower.contains("mécanique") || lower.contains("mecanique") || lower.contains("construction") -> Triple("Génie Méc.", s, Icons.Filled.Build)
+                                                    lower.contains("génie civil") || lower.contains("genie civil") || lower.contains("bâtiment") || lower.contains("batiment") -> Triple("Génie Civil", s, Icons.Filled.Build)
+                                                    lower.contains("dessin") || lower.contains("dao") -> Triple("Dessin Tech.", s, Icons.Filled.Settings)
+                                                    lower.contains("compta") || lower.contains("finance") -> Triple("Comptabilité", s, Icons.Filled.Calculate)
+                                                    lower.contains("secrétariat") || lower.contains("secretariat") || lower.contains("communication") -> Triple("Secrétariat", s, Icons.Filled.Description)
+                                                    lower.contains("schéma") || lower.contains("schema") -> Triple("Schémas", s, Icons.Filled.Settings)
+                                                    else -> {
+                                                        val short = if (s.length > 11) s.take(9) + "." else s
+                                                        Triple(short, s, Icons.Filled.MenuBook)
+                                                    }
+                                                }
+                                            }
+
+                                            val customCards = userPreferredSubjectsList.map { mapSubjectToQuickItem(it) }
+                                            val distinctCustom = customCards.distinctBy { it.second.lowercase() }
+                                            if (distinctCustom.size >= 4) {
+                                                distinctCustom.take(4)
+                                            } else {
+                                                val existingQueries = distinctCustom.map { it.second.lowercase() }.toSet()
+                                                val remainingDefaults = defaultSubjects.filter { it.second.lowercase() !in existingQueries }
+                                                (distinctCustom + remainingDefaults).take(4)
+                                            }
+                                        } else {
+                                            defaultSubjects
+                                        }
                                     }
 
                                     Row(
@@ -882,10 +1248,12 @@ fun HomeScreen(
                             }
 
                             // -------------------------------------------------------------
-                            // 6. RECOMMENDED FOR YOU (CLASS-SPECIFIC & FILIERE-AWARE)
+                            // 6. SUGGESTIONS RECOMMANDÉES PAR 2 (GRILLE DEUX PAR LIGNE)
                             // -------------------------------------------------------------
+
+                            // En-tête des suggestions et sélecteur interactif de catégories
                             item {
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(18.dp))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -894,43 +1262,31 @@ fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Recommandés pour toi ($userGrade)",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = if (isTechnicalStudent) Color(0xFFF59E0B).copy(alpha = 0.15f) else (if (isDark) Color(0xFF1E293B) else SkyBlueContainer),
-                                                border = BorderStroke(0.6.dp, if (isTechnicalStudent) Color(0xFFF59E0B) else (if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)))
-                                            ) {
-                                                Text(
-                                                    text = recommendationTrackBadge,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isTechnicalStudent) (if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)) else (if (isDark) SkyBlueLight else AcademicBluePrimary),
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "Programme Faso",
-                                                fontSize = 11.sp,
-                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                text = "Suggestions pour toi",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        Text(
+                                            text = "Sélection personnalisée selon ta classe ($userGrade)",
+                                            fontSize = 11.5.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
 
                                     TextButton(
                                         onClick = { onNavigateToSearch(null, userGrade, null, null, null) },
@@ -938,7 +1294,7 @@ fun HomeScreen(
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                "Voir tout",
+                                                "Tout voir",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isDark) SkyBlueLight else AcademicBluePrimary
@@ -953,483 +1309,163 @@ fun HomeScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
-                                if (recommendedDocs.isNotEmpty()) {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                // Barre d'onglets de suggestions ergonomiques
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SuggestionCategoryPill(
+                                        label = "Pour toi ($userGrade)",
+                                        icon = Icons.Filled.School,
+                                        isSelected = selectedSuggestionCategory == "POUR_TOI",
+                                        count = tabPourToiDocs.size,
+                                        onClick = { selectedSuggestionCategory = "POUR_TOI" }
+                                    )
+                                    SuggestionCategoryPill(
+                                        label = "Épreuves & Sujets",
+                                        icon = Icons.Filled.WorkspacePremium,
+                                        isSelected = selectedSuggestionCategory == "EXAMS",
+                                        count = tabExamDocs.size,
+                                        onClick = { selectedSuggestionCategory = "EXAMS" }
+                                    )
+                                    if (tabScannedDocs.isNotEmpty()) {
+                                        SuggestionCategoryPill(
+                                            label = "Sujets scannés",
+                                            icon = Icons.Filled.PhotoCamera,
+                                            isSelected = selectedSuggestionCategory == "SCANNED",
+                                            count = tabScannedDocs.size,
+                                            onClick = { selectedSuggestionCategory = "SCANNED" }
+                                        )
+                                    }
+                                    SuggestionCategoryPill(
+                                        label = "Cours & Fiches",
+                                        icon = Icons.Filled.MenuBook,
+                                        isSelected = selectedSuggestionCategory == "COURSES",
+                                        count = tabCoursesDocs.size,
+                                        onClick = { selectedSuggestionCategory = "COURSES" }
+                                    )
+                                    SuggestionCategoryPill(
+                                        label = "Les Incontournables",
+                                        icon = Icons.Filled.Star,
+                                        isSelected = selectedSuggestionCategory == "TOP",
+                                        count = tabTopRatedDocs.size,
+                                        onClick = { selectedSuggestionCategory = "TOP" }
+                                    )
+                                    if (tabNovelDocs.isNotEmpty()) {
+                                        SuggestionCategoryPill(
+                                            label = "Romans & Littérature",
+                                            icon = Icons.Filled.AutoStories,
+                                            isSelected = selectedSuggestionCategory == "NOVELS",
+                                            count = tabNovelDocs.size,
+                                            onClick = { selectedSuggestionCategory = "NOVELS" }
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+
+                            // Grille 2 par 2 des cartes de suggestions dédoublonnées
+                            if (currentTabDocs.isNotEmpty()) {
+                                val chunkedDocs = currentTabDocs.take(24).chunked(2)
+                                items(chunkedDocs, key = { pair -> "grid_${selectedSuggestionCategory}_${pair.first().id}" }) { pair ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        items(recommendedDocs.take(15), key = { it.id }) { doc ->
-                                            CompactBookRowItem(
-                                                document = doc,
-                                                onClick = { onNavigateToDetail(doc.id) }
-                                            )
+                                        for (doc in pair) {
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                CompactGridSuggestedCard(
+                                                    document = doc,
+                                                    onClick = { onNavigateToDetail(doc.id) },
+                                                    onReadClick = { onNavigateToReader(doc.id, 1) },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
-                                } else {
+                                }
+
+                                if (currentTabDocs.size > 24) {
+                                    item {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val docTypeFilter = when (selectedSuggestionCategory) {
+                                                        "EXAMS" -> "Examen"
+                                                        "COURSES" -> "Cours"
+                                                        "NOVELS" -> "Roman"
+                                                        else -> null
+                                                    }
+                                                    onNavigateToSearch(null, userGrade, null, docTypeFilter, null)
+                                                },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Voir tout dans cette catégorie",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                item {
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 16.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable { onOpenGradePicker() },
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
                                         shape = RoundedCornerShape(14.dp),
-                                        color = if (isDark) Color(0xFF1E293B) else Color(0xFFF0FDF4),
-                                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBBF7D0))
+                                        color = if (isDark) DarkGlassSurface else LightGlassSurface,
+                                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(20.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Filled.School,
+                                                imageVector = Icons.Filled.CheckCircle,
                                                 contentDescription = null,
-                                                tint = AcademicBluePrimary,
-                                                modifier = Modifier.size(24.dp)
+                                                tint = Color(0xFF10B981),
+                                                modifier = Modifier.size(32.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Classe sélectionnée : $userGrade ($recommendationTrackBadge)",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                                )
-                                                Text(
-                                                    text = "Touche pour changer de classe ou explorer le catalogue complet.",
-                                                    fontSize = 11.5.sp,
-                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // -------------------------------------------------------------
-                            // SECTION DEVOIRS & COMPOSITIONS SCANNÉS DES LYCÉES (RÉCENTS EN PREMIER)
-                            // -------------------------------------------------------------
-                            if (displayScannedDocs.isNotEmpty()) {
-                                item {
-                                    Spacer(modifier = Modifier.height(18.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.PhotoCamera,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFF0284C7),
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Devoirs & Compositions Scannés 📸",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            Spacer(modifier = Modifier.height(8.dp))
                                             Text(
-                                                text = "Sujets récents des lycées (Kaya, Zinda, Bogodogo...) ajoutés en priorité",
+                                                text = "Tous les documents pour $userGrade sont à jour",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Consulte les autres onglets ou utilise la recherche pour explorer tout le catalogue.",
                                                 fontSize = 11.5.sp,
                                                 color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        TextButton(
-                                            onClick = { onNavigateToSearch("Devoir", null, null, null, null) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    "Voir tout",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFF0284C7)
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFF0284C7),
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // Filter chips for scanned subjects (Exam classes priority)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf("Tous", "3e", "Terminale", "1ère", "2nde", "4e", "5e", "6e", "CM2").forEach { grade ->
-                                            val isSel = selectedScanGradeFilter == grade
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (isSel) Color(0xFF0284C7) else (if (isDark) Color(0x221E293B) else Color(0xFFF1F5F9)),
-                                                border = BorderStroke(0.8.dp, if (isSel) Color(0xFF0284C7) else (if (isDark) DarkGlassBorder else LightGlassBorder)),
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { selectedScanGradeFilter = grade }
-                                            ) {
-                                                Text(
-                                                    text = if (grade == "Tous") "Tous niveaux" else grade,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (isSel) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary),
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(6.dp))
-
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(displayScannedDocs.take(15), key = { it.id }) { doc ->
-                                            CompactBookRowItem(
-                                                document = doc,
-                                                onClick = { onNavigateToDetail(doc.id) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-
-
-                            // -------------------------------------------------------------
-                            // SECTION LES PLUS TÉLÉCHARGÉS (STATISTIQUES & POPULARITÉ)
-                            // -------------------------------------------------------------
-                            if (popularDocs.isNotEmpty()) {
-                                item {
-                                    Spacer(modifier = Modifier.height(18.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.FileDownload,
-                                                    contentDescription = null,
-                                                    tint = AcademicBluePrimary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Les plus téléchargés",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Text(
-                                                text = "Documents les plus consultés et les mieux notés",
-                                                fontSize = 11.5.sp,
-                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        TextButton(
-                                            onClick = { onNavigateToSearch(null, null, null, null, "POPULAR") },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    "Voir tout",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isDark) SkyBlueLight else AcademicBluePrimary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                    contentDescription = null,
-                                                    tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(popularDocs.take(15), key = { it.id }) { doc ->
-                                            CompactBookRowItem(
-                                                document = doc,
-                                                onClick = { onNavigateToDetail(doc.id) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // -------------------------------------------------------------
-                            // SECTION ROMANS & LITTÉRATURE (POUR TOUS LES GOÛTS)
-                            // -------------------------------------------------------------
-                            if (novelDocs.isNotEmpty()) {
-                                item {
-                                    Spacer(modifier = Modifier.height(18.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    Icons.Filled.AutoStories,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFF16A34A),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Romans & Littérature",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Text(
-                                                text = "Pour tous les goûts • Recommandés par les élèves littéraires",
-                                                fontSize = 11.5.sp,
-                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        TextButton(
-                                            onClick = { onNavigateToNovels(null) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    "Explorer",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFF16A34A)
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFF16A34A),
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(novelDocs.take(15), key = { it.id }) { doc ->
-                                            CompactBookRowItem(
-                                                document = doc,
-                                                onClick = { onNavigateToDetail(doc.id) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // -------------------------------------------------------------
-                            // 7. ANNALES & EXAMS SECTION (BEPC & BAC)
-                            // -------------------------------------------------------------
-                            if (examDocs.isNotEmpty()) {
-                                item {
-                                    Spacer(modifier = Modifier.height(18.dp))
-                                    val examSectionTitle = remember(userGrade, isTechnicalStudent) {
-                                        val baseLevel = GradeMatcher.extractBaseLevel(userGrade)
-                                        when {
-                                            baseLevel == "3e" -> "Annales & Épreuves du BEPC"
-                                            baseLevel == "tle" && isTechnicalStudent -> "Annales & Épreuves du BAC Technologique"
-                                            baseLevel == "tle" -> "Annales & Épreuves du Baccalauréat"
-                                            baseLevel == "bep" -> "Annales & Épreuves du BEP"
-                                            baseLevel == "cap" -> "Épreuves & Certifications du CAP"
-                                            else -> "Devoirs & Compositions Régionales"
-                                        }
-                                    }
-                                    val examSectionSubtitle = remember(userGrade, isTechnicalStudent) {
-                                        val baseLevel = GradeMatcher.extractBaseLevel(userGrade)
-                                        when {
-                                            baseLevel == "3e" -> "Sujets officiels du BEPC et corrigés détaillés"
-                                            baseLevel == "tle" -> "Sujets officiels du Baccalauréat et barèmes du Faso"
-                                            baseLevel in listOf("bep", "cap") -> "Épreuves pratiques et technologiques officielles"
-                                            else -> "Compositions et devoirs des grands lycées pour ta classe"
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = examSectionTitle,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = examSectionSubtitle,
-                                                fontSize = 11.5.sp,
-                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        TextButton(
-                                            onClick = { onNavigateToSearch("Examen", null, null, "Examen", null) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    "Voir tout",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isDark) SkyBlueLight else AcademicBluePrimary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                    contentDescription = null,
-                                                    tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(examDocs.take(15), key = { it.id }) { doc ->
-                                            CompactBookRowItem(
-                                                document = doc,
-                                                onClick = { onNavigateToDetail(doc.id) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // -------------------------------------------------------------
-                            // 8. RECENT DOCUMENTS FEED
-                            // -------------------------------------------------------------
-                            if (recentDocs.isNotEmpty()) {
-                                item {
-                                    Spacer(modifier = Modifier.height(18.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Dernières publications",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "Fichiers et manuels récemment ajoutés",
-                                                fontSize = 11.5.sp,
-                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        TextButton(
-                                            onClick = { onNavigateToSearch(null, null, null, null, null) },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    "Explorer",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isDark) SkyBlueLight else AcademicBluePrimary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                    contentDescription = null,
-                                                    tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(recentDocs.take(15), key = { it.id }) { doc ->
-                                            CompactBookRowItem(
-                                                document = doc,
-                                                onClick = { onNavigateToDetail(doc.id) }
+                                                textAlign = TextAlign.Center
                                             )
                                         }
                                     }
@@ -1454,6 +1490,228 @@ fun HomeScreen(
                         showCompositionPromoPopup = false
                         sharedPrefs.edit().putBoolean(promoDismissKey, true).apply()
                         onNavigateToScan()
+                    }
+                )
+            }
+
+            // Academic Promotion Dialog
+            if (pendingPromotion != null && currentUser != null) {
+                AcademicPromotionDialog(
+                    proposal = pendingPromotion!!,
+                    onConfirm = { selectedGrade, selectedSeries ->
+                        scope.launch {
+                            val success = AcademicProgressionManager.confirmPromotion(
+                                context = context,
+                                user = currentUser,
+                                newGrade = selectedGrade,
+                                newSeries = selectedSeries,
+                                authRepository = authRepository
+                            )
+                            if (success) {
+                                snackbarHostState.showSnackbar("Classe mise à jour : $selectedGrade")
+                            }
+                            pendingPromotion = null
+                        }
+                    },
+                    onModifyManually = {
+                        pendingPromotion = null
+                        onOpenGradePicker()
+                    },
+                    onDismissLater = {
+                        AcademicProgressionManager.dismissPromotionForNow(context, currentUser.id)
+                        pendingPromotion = null
+                    }
+                )
+            }
+
+            // Welcome Back Dialog after 3+ days of absence
+            if (welcomeBackSummary != null && pendingPromotion == null) {
+                WelcomeBackDialog(
+                    studentName = studentName,
+                    userGrade = userGrade,
+                    userSeries = userSeries,
+                    summary = welcomeBackSummary!!,
+                    onDismiss = {
+                        WelcomeBackManager.markWelcomeBackDisplayed(context)
+                        welcomeBackSummary = null
+                    },
+                    onExploreNewDocs = {
+                        WelcomeBackManager.markWelcomeBackDisplayed(context)
+                        welcomeBackSummary = null
+                        scope.launch {
+                            homeListState.animateScrollToItem(index = 5)
+                        }
+                    }
+                )
+            }
+
+            // Notification et ouverture du document demandé lorsqu'il devient disponible
+            if (fulfilledDocToDisplay != null) {
+                val req = fulfilledDocToDisplay!!
+                AlertDialog(
+                    onDismissRequest = {
+                        scope.launch {
+                            repository.markRequestNotified(req.id)
+                            fulfilledDocToDisplay = null
+                        }
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(32.dp)
+                        )
+                    },
+                    title = {
+                        Text(
+                            text = "Document disponible !",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    },
+                    text = {
+                        Column {
+                            Text(
+                                text = "Bonne nouvelle ! Le document que vous aviez demandé est maintenant disponible dans la bibliothèque :",
+                                fontSize = 13.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                lineHeight = 18.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isDark) Color(0xFF1E293B) else Color(0xFFEFF6FF),
+                                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBFDBFE)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MenuBook,
+                                        contentDescription = null,
+                                        tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = req.fulfilledDocTitle ?: req.queryTitle,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Text(
+                                            text = "Prêt pour consultation et révision",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF10B981),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val docId = req.fulfilledDocId
+                                scope.launch {
+                                    repository.markRequestNotified(req.id)
+                                    fulfilledDocToDisplay = null
+                                }
+                                if (!docId.isNullOrBlank()) {
+                                    onNavigateToReader(docId, 1)
+                                } else {
+                                    onNavigateToSearch(req.queryTitle, null, null, null, null)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                contentColor = if (isDark) IndigoDark else Color.White
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Consulter le document", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    repository.markRequestNotified(req.id)
+                                    fulfilledDocToDisplay = null
+                                }
+                            }
+                        ) {
+                            Text("Plus tard")
+                        }
+                    }
+                )
+            }
+
+            // Single download deletion confirmation dialog
+            if (homeDocToDeleteSingle != null) {
+                val target = homeDocToDeleteSingle!!
+                AlertDialog(
+                    onDismissRequest = { homeDocToDeleteSingle = null },
+                    icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Color(0xFFEF4444)) },
+                    title = { Text("Supprimer le document ?", fontWeight = FontWeight.Bold) },
+                    text = { Text("Voulez-vous supprimer \"${target.title}\" de vos téléchargements hors-ligne ?") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    repository.removeDownload(context, currentUser?.id ?: "", target.id)
+                                    homeDocToDeleteSingle = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
+                        ) {
+                            Text("Supprimer", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { homeDocToDeleteSingle = null }) {
+                            Text("Annuler")
+                        }
+                    }
+                )
+            }
+
+            // Bulk download deletion confirmation dialog
+            if (homeShowBulkDeleteConfirmDialog) {
+                AlertDialog(
+                    onDismissRequest = { homeShowBulkDeleteConfirmDialog = false },
+                    icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Color(0xFFEF4444)) },
+                    title = { Text("Supprimer la sélection ?", fontWeight = FontWeight.Bold) },
+                    text = { Text("Voulez-vous supprimer ces ${homeSelectedDocIds.size} documents de vos téléchargements hors-ligne ?") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val toDelete = homeSelectedDocIds.toList()
+                                scope.launch {
+                                    toDelete.forEach { id ->
+                                        repository.removeDownload(context, currentUser?.id ?: "", id)
+                                    }
+                                    homeSelectedDocIds.clear()
+                                    homeIsSelectionMode = false
+                                    homeShowBulkDeleteConfirmDialog = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
+                        ) {
+                            Text("Supprimer tout", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { homeShowBulkDeleteConfirmDialog = false }) {
+                            Text("Annuler")
+                        }
                     }
                 )
             }
@@ -1546,7 +1804,7 @@ private fun SubjectQuickCard(
 
     Surface(
         modifier = modifier
-            .height(76.dp)
+            .heightIn(min = 76.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .border(
@@ -1600,53 +1858,67 @@ private fun HeroCarouselSlide(
     onReadNovels: () -> Unit = {},
     onSlideSelected: (Int) -> Unit
 ) {
+    val isDark = ThemeState.isDarkMode
     val currentIdx = slideIndex % 5
 
     val imageRes = when (currentIdx) {
         0 -> R.drawable.img_banner_exam_success_1787227457652
-        1 -> R.drawable.img_banner_burkina_education_1787227424468
-        2 -> R.drawable.img_banner_ai_tutor_1787227442391
-        3 -> R.drawable.img_banner_offline_study_1787227472150
-        else -> R.drawable.img_banner_burkina_education_1787227424468
+        1 -> R.drawable.onboarding_library_1786750924660
+        2 -> R.drawable.onboarding_ai_tutor_1786750938473
+        3 -> R.drawable.img_banner_burkina_education_1787227424468
+        else -> R.drawable.img_banner_offline_study_1787227472150
     }
 
     val title = when (currentIdx) {
-        0 -> "Annales & examens nationaux"
-        1 -> "Grande Sélection de Romans 📖"
-        2 -> "Tuteur Scolaire Pédagogique"
-        3 -> "Programme officiel burkinabè"
-        else -> "Documents 100% hors-ligne"
+        0 -> "Annales & Examens"
+        1 -> "Romans & Lectures"
+        2 -> "Tuteur IA"
+        3 -> "Manuels & Cours"
+        else -> "Mode Hors-ligne"
     }
 
     val subtitle = when (currentIdx) {
-        0 -> "Sujets et corrigés types du BEPC & BAC"
-        1 -> "Classiques, littérature burkinabè & coups de cœur pour tous les goûts"
-        2 -> "Explications pas à pas et révision des cours"
-        3 -> "Manuels officiels de la 6e à la Terminale"
-        else -> "Télécharge tes PDF et révise sans connexion"
+        0 -> "Sujets & corrigés types"
+        1 -> "Sélection littéraire"
+        2 -> "Aide aux devoirs"
+        3 -> "Tous les programmes"
+        else -> "Lecture sans connexion"
     }
 
     val buttonLabel = when (currentIdx) {
-        1 -> "Lire Romans"
-        2 -> "Consulter"
+        1 -> "Lire"
+        2 -> "Tuteur"
         else -> "Explorer"
+    }
+
+    val slideIcon = when (currentIdx) {
+        0 -> Icons.Filled.School
+        1 -> Icons.Filled.AutoStories
+        2 -> Icons.Filled.Psychology
+        3 -> Icons.Filled.MenuBook
+        else -> Icons.Filled.CloudDownload
     }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(138.dp)
-            .clip(RoundedCornerShape(18.dp)),
+            .height(115.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .border(
+                1.dp,
+                if (isDark) DarkGlassBorder else Color(0x33FFFFFF),
+                RoundedCornerShape(18.dp)
+            ),
         shape = RoundedCornerShape(18.dp),
         color = Color(0xFF0F172A),
         shadowElevation = 3.dp
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Background Image with crossfade
+            // Background Illustration Image with crossfade
             Crossfade(
                 targetState = imageRes,
                 animationSpec = tween(500),
-                label = "hero_bg"
+                label = "hero_bg_image"
             ) { targetRes ->
                 Image(
                     painter = painterResource(id = targetRes),
@@ -1656,76 +1928,99 @@ private fun HeroCarouselSlide(
                 )
             }
 
-            // High-Contrast Refined Light Blue Scrim
+            // High-Contrast Refined Horizontal Gradient Scrim for crisp readability
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                Color(0xF20B1120),
-                                Color(0xCC0B1120),
-                                Color(0x600284C7)
+                                Color(0xF00B1120),
+                                Color(0xC00B1120),
+                                Color(0x300284C7)
                             )
                         )
                     )
             )
 
-            // Content Overlay
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                // Left Content: Icon Badge + Title + Subtitle + Dots
+                Row(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = title,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = subtitle,
-                        fontSize = 11.5.sp,
-                        color = Color(0xFFE2E8F0),
-                        maxLines = 2,
-                        lineHeight = 16.sp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.20f))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = slideIcon,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Indicator Dots (5 dots)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (i in 0 until 5) {
-                            Box(
-                                modifier = Modifier
-                                    .size(
-                                        width = if (i == currentIdx) 16.dp else 6.dp,
-                                        height = 4.dp
-                                    )
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(
-                                        if (i == currentIdx) SkyBlueLight else Color.White.copy(alpha = 0.4f)
-                                    )
-                                    .clickable { onSlideSelected(i) }
-                            )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = subtitle,
+                            fontSize = 11.5.sp,
+                            color = Color(0xFFE2E8F0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(7.dp))
+                        // Indicator Dots (5 dots)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (i in 0 until 5) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(
+                                            width = if (i == currentIdx) 16.dp else 5.dp,
+                                            height = 4.dp
+                                        )
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(
+                                            if (i == currentIdx) SkyBlueLight else Color.White.copy(alpha = 0.40f)
+                                        )
+                                        .clickable { onSlideSelected(i) }
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
+                // Compact Action Pill
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = if (currentIdx == 1) Color(0xFF22C55E) else SkyBlueLight,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             when (currentIdx) {
                                 1 -> onReadNovels()
@@ -1734,13 +2029,24 @@ private fun HeroCarouselSlide(
                             }
                         }
                 ) {
-                    Text(
-                        text = buttonLabel,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (currentIdx == 1) Color.White else IndigoDark,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = buttonLabel,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (currentIdx == 1) Color.White else IndigoDark
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            tint = if (currentIdx == 1) Color.White else IndigoDark,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1886,7 +2192,7 @@ private fun CompositionPeriodAdDialog(
                         }
                     }
 
-                    // Boutons courts pour petits écrans
+                    // Boutons courts et stables pour tous les formats d'écrans
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1896,26 +2202,38 @@ private fun CompositionPeriodAdDialog(
                             onClick = onDismiss,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .heightIn(min = 46.dp)
                                 .testTag("btn_close_composition_ad"),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder)
                         ) {
-                            Text("Fermer", fontWeight = FontWeight.SemiBold, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                            Text(
+                                text = "Fermer",
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         Button(
                             onClick = onShare,
                             modifier = Modifier
-                                .weight(1.3f)
-                                .height(46.dp)
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
                                 .testTag("btn_share_composition_ad"),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Partager", fontWeight = FontWeight.Bold, color = Color.White)
+                            Text(
+                                text = "Partager",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
