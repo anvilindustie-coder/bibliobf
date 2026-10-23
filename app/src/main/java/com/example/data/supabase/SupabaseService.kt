@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.ai.AiDocClassifier
+import com.example.data.model.DocumentCommentEntity
 import com.example.data.model.DocumentEntity
 import com.example.data.model.UserEntity
 import kotlinx.coroutines.Dispatchers
@@ -1103,5 +1104,105 @@ class SupabaseService(private val context: Context) {
             if (segment.isBlank()) "" else try { URLEncoder.encode(segment, "UTF-8").replace("+", "%20") } catch (_: Exception) { segment }
         }
         return "$SUPABASE_URL/storage/v1/object/authenticated/$bucket/$encodedPath"
+    }
+
+    // -------------------------------------------------------------------------
+    // DOCUMENT COMMENTS CLOUD SYNC
+    // -------------------------------------------------------------------------
+    suspend fun fetchDocumentComments(docId: String): List<DocumentCommentEntity> = withContext(Dispatchers.IO) {
+        try {
+            val encodedDocId = try { URLEncoder.encode(docId, "UTF-8") } catch (_: Exception) { docId }
+            val url = "$SUPABASE_URL/rest/v1/document_comments?doc_id=eq.$encodedDocId&order=created_at_millis.asc"
+            val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SUPABASE_ANON_KEY)
+                .addHeader("Authorization", authHeader)
+                .get()
+                .build()
+
+            val response = client.newCall(request).execute()
+            if (!response.isSuccessful) return@withContext emptyList()
+            val body = response.body?.string() ?: return@withContext emptyList()
+            val array = JSONArray(body)
+            val list = mutableListOf<DocumentCommentEntity>()
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                list.add(
+                    DocumentCommentEntity(
+                        id = obj.optString("id", java.util.UUID.randomUUID().toString()),
+                        docId = obj.optString("doc_id", docId),
+                        userId = obj.optString("user_id", ""),
+                        userName = obj.optString("user_name", "Élève"),
+                        userGrade = obj.optString("user_grade", ""),
+                        text = obj.optString("text", ""),
+                        parentId = obj.optString("parent_id", "").takeIf { it.isNotBlank() && it != "null" },
+                        replyToUserName = obj.optString("reply_to_user_name", "").takeIf { it.isNotBlank() && it != "null" },
+                        createdAtMillis = obj.optLong("created_at_millis", System.currentTimeMillis()),
+                        likesCount = obj.optInt("likes_count", 0)
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            Log.w(TAG, "Error fetching document comments from Supabase: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun postDocumentComment(comment: DocumentCommentEntity): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val url = "$SUPABASE_URL/rest/v1/document_comments"
+            val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
+
+            val json = JSONObject().apply {
+                put("id", comment.id)
+                put("doc_id", comment.docId)
+                put("user_id", comment.userId)
+                put("user_name", comment.userName)
+                put("user_grade", comment.userGrade)
+                put("text", comment.text)
+                if (comment.parentId != null) put("parent_id", comment.parentId) else put("parent_id", JSONObject.NULL)
+                if (comment.replyToUserName != null) put("reply_to_user_name", comment.replyToUserName) else put("reply_to_user_name", JSONObject.NULL)
+                put("created_at_millis", comment.createdAtMillis)
+                put("likes_count", comment.likesCount)
+            }
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SUPABASE_ANON_KEY)
+                .addHeader("Authorization", authHeader)
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "resolution=merge-duplicates")
+                .post(json.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            val response = client.newCall(request).execute()
+            response.isSuccessful
+        } catch (e: Exception) {
+            Log.w(TAG, "Error posting comment to Supabase: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun deleteDocumentComment(commentId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val url = "$SUPABASE_URL/rest/v1/document_comments?id=eq.$commentId"
+            val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SUPABASE_ANON_KEY)
+                .addHeader("Authorization", authHeader)
+                .delete()
+                .build()
+
+            val response = client.newCall(request).execute()
+            response.isSuccessful
+        } catch (e: Exception) {
+            Log.w(TAG, "Error deleting comment from Supabase: ${e.message}")
+            false
+        }
     }
 }

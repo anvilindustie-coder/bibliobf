@@ -71,7 +71,8 @@ class MainActivity : ComponentActivity() {
             sentNotificationLogDao = database.sentNotificationLogDao(),
             supabaseService = supabaseService,
             subjectDao = database.subjectDao(),
-            documentRequestDao = database.documentRequestDao()
+            documentRequestDao = database.documentRequestDao(),
+            documentCommentDao = database.documentCommentDao()
         )
 
         // Background initializations deferred off main thread to prevent startup freezes

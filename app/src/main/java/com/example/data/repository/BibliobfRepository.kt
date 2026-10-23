@@ -29,7 +29,8 @@ class BibliobfRepository(
     private val sentNotificationLogDao: SentNotificationLogDao? = null,
     private val supabaseService: SupabaseService? = null,
     private val subjectDao: SubjectDao? = null,
-    private val documentRequestDao: DocumentRequestDao? = null
+    private val documentRequestDao: DocumentRequestDao? = null,
+    private val documentCommentDao: DocumentCommentDao? = null
 ) {
     companion object {
         private const val TAG = "BibliobfRepository"
@@ -1659,5 +1660,102 @@ class BibliobfRepository(
 
     suspend fun deleteDocumentRequest(requestId: String) = withContext(Dispatchers.IO) {
         documentRequestDao?.deleteRequestById(requestId)
+    }
+
+    // -------------------------------------------------------------
+    // DOCUMENT COMMENTS & NOTIFICATIONS
+    // -------------------------------------------------------------
+    fun getDocumentComments(docId: String): Flow<List<DocumentCommentEntity>> {
+        return documentCommentDao?.getCommentsForDocument(docId) ?: flowOf(emptyList())
+    }
+
+    suspend fun syncCommentsFromCloud(docId: String) = withContext(Dispatchers.IO) {
+        try {
+            val remoteComments = supabaseService?.fetchDocumentComments(docId) ?: emptyList()
+            if (remoteComments.isNotEmpty()) {
+                documentCommentDao?.insertComments(remoteComments)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed syncing comments for doc $docId: ${e.message}")
+        }
+    }
+
+    suspend fun addDocumentComment(
+        docId: String,
+        userId: String,
+        userName: String,
+        userGrade: String,
+        text: String,
+        parentId: String? = null,
+        replyToUserName: String? = null,
+        parentCommentAuthorId: String? = null,
+        documentTitle: String? = null,
+        documentUploaderId: String? = null
+    ): DocumentCommentEntity = withContext(Dispatchers.IO) {
+        val comment = DocumentCommentEntity(
+            id = "cmt_${System.currentTimeMillis()}_${(100..999).random()}",
+            docId = docId,
+            userId = userId,
+            userName = userName,
+            userGrade = userGrade,
+            text = text.trim(),
+            parentId = parentId,
+            replyToUserName = replyToUserName,
+            createdAtMillis = System.currentTimeMillis()
+        )
+        documentCommentDao?.insertComment(comment)
+
+        // Sync to Supabase in background coroutine
+        launch {
+            try {
+                supabaseService?.postDocumentComment(comment)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error syncing comment to Supabase: ${e.message}")
+            }
+        }
+
+        // Automatic notification for the recipient (author of doc or author of parent comment)
+        val recipientUserId = when {
+            !parentCommentAuthorId.isNullOrBlank() && parentCommentAuthorId != userId -> parentCommentAuthorId
+            !documentUploaderId.isNullOrBlank() && documentUploaderId != userId -> documentUploaderId
+            else -> null
+        }
+
+        if (recipientUserId != null) {
+            val isReply = !parentId.isNullOrBlank()
+            val notifTitle = if (isReply) "Nouvelle réponse" else "Nouveau commentaire"
+            val docName = documentTitle?.takeIf { it.isNotBlank() } ?: "votre document"
+            val preview = if (text.length > 50) text.take(47) + "..." else text
+            val notifMessage = if (isReply) {
+                "$userName a répondu à votre commentaire : « $preview »"
+            } else {
+                "$userName a commenté « $docName » : « $preview »"
+            }
+
+            val notif = NotificationEntity(
+                id = "notif_cmt_${System.currentTimeMillis()}_${(100..999).random()}",
+                userId = recipientUserId,
+                title = notifTitle,
+                message = notifMessage,
+                type = "DOCUMENT_COMMENT",
+                timestamp = System.currentTimeMillis(),
+                isRead = false,
+                targetDocId = docId
+            )
+            notificationDao.insertNotification(notif)
+        }
+
+        comment
+    }
+
+    suspend fun deleteDocumentComment(commentId: String) = withContext(Dispatchers.IO) {
+        documentCommentDao?.deleteComment(commentId)
+        launch {
+            try {
+                supabaseService?.deleteDocumentComment(commentId)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error deleting comment from Supabase: ${e.message}")
+            }
+        }
     }
 }

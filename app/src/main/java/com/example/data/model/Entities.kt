@@ -299,3 +299,21 @@ data class DocumentRequestEntity(
     val fulfilledDocTitle: String? = null,
     val isNotified: Boolean = false
 )
+
+@Entity(
+    tableName = "document_comments",
+    indices = [Index(value = ["docId"]), Index(value = ["parentId"]), Index(value = ["createdAtMillis"])]
+)
+data class DocumentCommentEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val docId: String,
+    val userId: String,
+    val userName: String,
+    val userGrade: String = "",
+    val text: String,
+    val parentId: String? = null,
+    val replyToUserName: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val likesCount: Int = 0
+)
+

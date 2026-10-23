@@ -37,11 +37,13 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.download.AppDownloadManager
 import com.example.data.download.DownloadStatus
+import com.example.data.model.DocumentCommentEntity
 import com.example.data.model.DocumentEntity
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.components.CompactBookRowItem
 import com.example.ui.components.PdfCoverView
+import com.example.ui.components.StudentAvatar
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.*
 import com.example.util.DocumentExportHelper
@@ -51,6 +53,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,6 +97,16 @@ fun DocumentDetailScreen(
     // Recommended/Related documents (same subject & level)
     val relatedDocs by repository.getRecommendedDocuments(document?.gradeLevel ?: "3e", limit = 6)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Document Comments & Discussions (1-level nesting)
+    val comments by repository.getDocumentComments(docId).collectAsStateWithLifecycle(initialValue = emptyList())
+    var commentInputText by remember { mutableStateOf("") }
+    var replyingToComment by remember { mutableStateOf<DocumentCommentEntity?>(null) }
+    var isPostingComment by remember { mutableStateOf(false) }
+
+    LaunchedEffect(docId) {
+        repository.syncCommentsFromCloud(docId)
+    }
 
     var showReportDialog by remember { mutableStateOf(false) }
     var reportReason by remember { mutableStateOf("Contenu à vérifier") }
@@ -862,6 +877,63 @@ fun DocumentDetailScreen(
                     }
                 }
 
+                // 7. SECTION COMMENTAIRES DU DOCUMENT (SIMPLIFIÉE & ÉPURÉE)
+                Spacer(modifier = Modifier.height(28.dp))
+                DocumentCommentsSection(
+                    comments = comments,
+                    currentUserId = userId,
+                    currentUserName = currentUser?.fullName ?: "Élève",
+                    currentUserGrade = currentUser?.gradeLevel ?: document?.gradeLevel,
+                    commentInputText = commentInputText,
+                    onCommentInputTextChange = { commentInputText = it },
+                    replyingToComment = replyingToComment,
+                    onStartReply = { replyingToComment = it },
+                    onCancelReply = { replyingToComment = null },
+                    isPosting = isPostingComment,
+                    onSendComment = { text, parentComment ->
+                        if (text.isNotBlank()) {
+                            isPostingComment = true
+                            coroutineScope.launch {
+                                try {
+                                    repository.addDocumentComment(
+                                        docId = docId,
+                                        userId = userId,
+                                        userName = currentUser?.fullName ?: "Élève",
+                                        userGrade = currentUser?.gradeLevel ?: document?.gradeLevel ?: "3e",
+                                        text = text.trim(),
+                                        parentId = parentComment?.id,
+                                        replyToUserName = parentComment?.userName,
+                                        parentCommentAuthorId = parentComment?.userId,
+                                        documentTitle = document?.title ?: "Document",
+                                        documentUploaderId = document?.authorId
+                                    )
+                                    commentInputText = ""
+                                    replyingToComment = null
+                                    snackbarHostState.showSnackbar("Commentaire publié !")
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Erreur lors de l'envoi : ${e.localizedMessage}")
+                                } finally {
+                                    isPostingComment = false
+                                }
+                            }
+                        }
+                    },
+                    onDeleteComment = { comment ->
+                        coroutineScope.launch {
+                            try {
+                                repository.deleteDocumentComment(comment.id)
+                                snackbarHostState.showSnackbar("Commentaire supprimé")
+                            } catch (_: Exception) {}
+                        }
+                    },
+                    onRefresh = {
+                        coroutineScope.launch {
+                            repository.syncCommentsFromCloud(docId)
+                        }
+                    },
+                    isDark = isDark
+                )
+
                 Spacer(modifier = Modifier.height(40.dp))
             }
         }
@@ -1035,5 +1107,430 @@ private fun DetailChip(label: String, color: Color, textColor: Color) {
             fontWeight = FontWeight.Bold,
             color = textColor
         )
+    }
+}
+
+@Composable
+private fun DocumentCommentsSection(
+    comments: List<DocumentCommentEntity>,
+    currentUserId: String,
+    currentUserName: String,
+    currentUserGrade: String?,
+    commentInputText: String,
+    onCommentInputTextChange: (String) -> Unit,
+    replyingToComment: DocumentCommentEntity?,
+    onStartReply: (DocumentCommentEntity) -> Unit,
+    onCancelReply: () -> Unit,
+    isPosting: Boolean,
+    onSendComment: (String, DocumentCommentEntity?) -> Unit,
+    onDeleteComment: (DocumentCommentEntity) -> Unit,
+    onRefresh: () -> Unit,
+    isDark: Boolean
+) {
+    val rootComments = remember(comments) { comments.filter { it.parentId.isNullOrBlank() } }
+    val repliesByParent = remember(comments) { comments.filter { !it.parentId.isNullOrBlank() }.groupBy { it.parentId!! } }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("section_document_comments"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDark) Color(0xFF1E293B).copy(alpha = 0.85f) else Color(0xFFF8FAFC)
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (isDark) Color(0x2238BDF8) else Color(0x15000000)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+        ) {
+            // Header with Count & Refresh (Icon-only)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(SlateBluePrimary.copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.Forum,
+                            contentDescription = null,
+                            tint = SlateBluePrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Commentaires",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SlateBluePrimary.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "${comments.size}",
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SlateBluePrimary
+                        )
+                    }
+                }
+
+                // Refresh Button (Icon-only)
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .testTag("btn_refresh_comments")
+                ) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = "Actualiser les commentaires",
+                        tint = if (isDark) DarkTextSecondary else LightTextSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Replying Banner
+            if (replyingToComment != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SlateBluePrimary.copy(alpha = if (isDark) 0.2f else 0.1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Reply,
+                                contentDescription = null,
+                                tint = SlateBluePrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "En réponse à ${replyingToComment.userName}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SlateBluePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        // Cancel Reply Button (Icon-only)
+                        IconButton(
+                            onClick = onCancelReply,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Annuler la réponse",
+                                tint = SlateBluePrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Input Bar (Icon-only Send Button)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StudentAvatar(
+                    photoUri = null,
+                    fullName = currentUserName,
+                    size = 32.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = commentInputText,
+                    onValueChange = onCommentInputTextChange,
+                    placeholder = {
+                        Text(
+                            text = if (replyingToComment != null) "Répondre à ${replyingToComment.userName}..." else "Poser une question ou donner un avis...",
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("input_comment_text"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SlateBluePrimary,
+                        unfocusedBorderColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                    ),
+                    singleLine = false,
+                    maxLines = 3
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                // Send Button (Icon-only)
+                IconButton(
+                    onClick = { onSendComment(commentInputText, replyingToComment) },
+                    enabled = commentInputText.isNotBlank() && !isPosting,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (commentInputText.isNotBlank() && !isPosting) SlateBluePrimary else Color.Gray.copy(alpha = 0.35f)
+                        )
+                        .testTag("btn_send_comment")
+                ) {
+                    if (isPosting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Send,
+                            contentDescription = "Publier le commentaire",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Comments List
+            if (rootComments.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0x22000000) else Color(0x08000000),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Aucun commentaire pour l'instant. Soyez le premier à poser une question ou donner votre avis !",
+                        fontSize = 12.sp,
+                        color = if (isDark) DarkTextTertiary else LightTextTertiary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rootComments.forEach { rootComment ->
+                        val replies = repliesByParent[rootComment.id] ?: emptyList()
+
+                        CommentItemCard(
+                            comment = rootComment,
+                            currentUserId = currentUserId,
+                            isReply = false,
+                            onReplyClick = { onStartReply(rootComment) },
+                            onDeleteClick = { onDeleteComment(rootComment) },
+                            isDark = isDark
+                        )
+
+                        // 1-Level Nested Replies
+                        if (replies.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(start = 28.dp)
+                                    .fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                replies.forEach { replyComment ->
+                                    CommentItemCard(
+                                        comment = replyComment,
+                                        currentUserId = currentUserId,
+                                        isReply = true,
+                                        onReplyClick = { onStartReply(rootComment) },
+                                        onDeleteClick = { onDeleteComment(replyComment) },
+                                        isDark = isDark
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentItemCard(
+    comment: DocumentCommentEntity,
+    currentUserId: String,
+    isReply: Boolean,
+    onReplyClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    isDark: Boolean
+) {
+    val isOwner = comment.userId == currentUserId
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isReply) {
+            if (isDark) Color(0xFF0F172A) else Color(0xFFF1F5F9)
+        } else {
+            if (isDark) Color(0xFF1E293B) else Color(0xFFFFFFFF)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (isDark) Color(0x2238BDF8) else Color(0x12000000)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            // User Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    StudentAvatar(
+                        photoUri = null,
+                        fullName = comment.userName,
+                        size = if (isReply) 26.dp else 30.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = comment.userName,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (isReply) 12.5.sp else 13.5.sp,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!comment.userGrade.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = BibliobfTeal.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        text = comment.userGrade,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = BibliobfTeal
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isReply && !comment.replyToUserName.isNullOrBlank()) {
+                            Text(
+                                text = "Réponse à @${comment.replyToUserName}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SlateBluePrimary
+                            )
+                        }
+                    }
+                }
+
+                // Time
+                Text(
+                    text = formatCommentTime(comment.createdAtMillis),
+                    fontSize = 11.sp,
+                    color = if (isDark) DarkTextTertiary else LightTextTertiary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Comment Content
+            Text(
+                text = comment.text,
+                fontSize = if (isReply) 12.5.sp else 13.sp,
+                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                lineHeight = 18.sp
+            )
+
+            // Actions Row (Icon-only buttons: Reply and Delete)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Reply Button (Icon-only)
+                IconButton(
+                    onClick = onReplyClick,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("btn_reply_comment_${comment.id}")
+                ) {
+                    Icon(
+                        Icons.Outlined.Reply,
+                        contentDescription = "Répondre au commentaire",
+                        tint = SlateBluePrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                // Delete Button if Owner (Icon-only)
+                if (isOwner) {
+                    Spacer(modifier = Modifier.width(2.dp))
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .testTag("btn_delete_comment_${comment.id}")
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "Supprimer le commentaire",
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatCommentTime(millis: Long): String {
+    val diff = System.currentTimeMillis() - millis
+    return when {
+        diff < 60_000L -> "À l'instant"
+        diff < 3600_000L -> "${diff / 60_000L} min"
+        diff < 86400_000L -> "${diff / 3600_000L} h"
+        else -> {
+            val sdf = SimpleDateFormat("dd/MM/yy", Locale.FRANCE)
+            sdf.format(Date(millis))
+        }
     }
 }

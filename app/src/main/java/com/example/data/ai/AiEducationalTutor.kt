@@ -18,29 +18,31 @@ data class ChatMessage(
     val text: String,
     val isUser: Boolean,
     val timestamp: Long = System.currentTimeMillis(),
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val imageBase64: String? = null,
+    val imageUri: String? = null
 )
 
 class AiEducationalTutor {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    // Highly-available modern Gemini models in order of priority (fastest active models first)
+    // Highly-available modern Gemini models in order of priority (fastest active multimodal models first)
     private val candidateModels = listOf(
-        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash-image",
+        "gemini-3.5-flash",
         "gemini-3.1-flash-lite-preview",
         "gemini-3.8-flash",
-        "gemini-3.5-flash",
         "gemini-flash-latest",
         "gemini-3.1-pro-preview"
     )
 
     /**
-     * Ask the educational assistant with full context (grade, conversation history, active doc, subject, language).
+     * Ask the educational assistant with full context (grade, conversation history, active doc, subject, language, image).
      */
     suspend fun askTutor(
         question: String,
@@ -50,8 +52,16 @@ class AiEducationalTutor {
         activeDocTitle: String? = null,
         activeSubject: String? = null,
         activePageContent: String? = null,
-        languageCode: String = com.example.ui.i18n.LanguageState.currentLanguage
+        languageCode: String = com.example.ui.i18n.LanguageState.currentLanguage,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg"
     ): String = withContext(Dispatchers.IO) {
+        val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
+            "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
+        } else {
+            question
+        }
+
         val buildConfigKey = try {
             BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" }
         } catch (e: Throwable) {
@@ -71,14 +81,16 @@ class AiEducationalTutor {
                     val result = callGeminiApi(
                         modelName = model,
                         apiKey = apiKey,
-                        question = question,
+                        question = effectiveQuestion,
                         userGrade = userGrade,
                         userName = userName,
                         chatHistory = chatHistory,
                         activeDocTitle = activeDocTitle,
                         activeSubject = activeSubject,
                         activePageContent = activePageContent,
-                        languageCode = languageCode
+                        languageCode = languageCode,
+                        imageBase64 = imageBase64,
+                        imageMimeType = imageMimeType
                     )
                     if (result.isNotBlank()) {
                         return@withContext cleanAiResponse(result)
@@ -123,7 +135,9 @@ class AiEducationalTutor {
         activeDocTitle: String?,
         activeSubject: String?,
         activePageContent: String?,
-        languageCode: String
+        languageCode: String,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg"
     ): String {
         val roleDescription = if (userGrade.equals("Enseignant", ignoreCase = true) || userGrade.equals("Professeur", ignoreCase = true)) {
             "Statut de l'utilisateur : Enseignant / Professeur"
@@ -150,8 +164,10 @@ class AiEducationalTutor {
             $langRequirement
 
             CONSIGNES GÉNÉRALES :
+            - Tu as la capacité de VOIR et d'ANALYSER les images transmises par les élèves (photos d'exercices, équations manuscrites, figures géométriques, schémas SVT/Physique-Chimie, dissertations).
+            - Si une image est fournie, lis attentivement le texte et les schémas visibles sur l'image, retranscris fidèlement l'énoncé si nécessaire, puis explique la démarche pédagogique pas à pas avec rigueur et clarté.
             - Sois dynamique, chaleureux, bienveillant, direct, très intelligent et naturel.
-            - Réponds à TOUTES les questions posées avec pertinence, rigueur et clarté : qu'il s'agisse de salutations amicales ('tu vas bien ?', 'bonjour', 'comment ça va'), de questions de cours, de résolutions d'exercices, de questions d'actualité, de culture générale, ou de conseils de révision.
+            - Réponds à TOUTES les questions posées avec pertinence, rigueur et clarté : résolutions d'exercices, questions de cours, dissertations, actualité scolaire, culture générale.
             - Recherche et délivre TOUJOURS la vraie information précise et complète demandée par l'élève ou le professeur.
             - N'utilise JAMAIS de réponses préformatées, mécaniques ou rigides du type 'Concernant... Je suis à votre entière disposition'. Donne directement et immédiatement la réponse complète, développée et expliquée !
             - Pour les salutations et les échanges cordiaux, réponds chaleureusement en citant le prénom ($userName).
@@ -195,12 +211,20 @@ class AiEducationalTutor {
         }
 
         val contentsArray = JSONArray()
-        for ((role, text) in validTurns) {
+        validTurns.forEachIndexed { index, (role, text) ->
+            val partsArray = JSONArray()
+            partsArray.put(JSONObject().put("text", text))
+            if (index == validTurns.size - 1 && role == "user" && !imageBase64.isNullOrBlank()) {
+                partsArray.put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", imageMimeType)
+                        put("data", imageBase64)
+                    })
+                })
+            }
             contentsArray.put(JSONObject().apply {
                 put("role", role)
-                put("parts", JSONArray().apply {
-                    put(JSONObject().put("text", text))
-                })
+                put("parts", partsArray)
             })
         }
 

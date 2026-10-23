@@ -64,7 +64,8 @@ class CloudSyncWorker(
                 userSettingsDao = db.userSettingsDao(),
                 sentNotificationLogDao = db.sentNotificationLogDao(),
                 supabaseService = supabase,
-                subjectDao = db.subjectDao()
+                subjectDao = db.subjectDao(),
+                documentCommentDao = db.documentCommentDao()
             )
 
             val syncedCount = repo.syncFromCloud()

@@ -619,3 +619,25 @@ interface DocumentRequestDao {
     @Query("DELETE FROM document_requests WHERE id = :requestId")
     suspend fun deleteRequestById(requestId: String)
 }
+
+@Dao
+interface DocumentCommentDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComment(comment: DocumentCommentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComments(comments: List<DocumentCommentEntity>)
+
+    @Query("SELECT * FROM document_comments WHERE docId = :docId ORDER BY createdAtMillis ASC")
+    fun getCommentsForDocument(docId: String): Flow<List<DocumentCommentEntity>>
+
+    @Query("SELECT * FROM document_comments WHERE docId = :docId ORDER BY createdAtMillis ASC")
+    suspend fun getCommentsForDocumentDirect(docId: String): List<DocumentCommentEntity>
+
+    @Query("SELECT COUNT(*) FROM document_comments WHERE docId = :docId")
+    fun getCommentCountForDocument(docId: String): Flow<Int>
+
+    @Query("DELETE FROM document_comments WHERE id = :commentId OR parentId = :commentId")
+    suspend fun deleteComment(commentId: String)
+}
+
