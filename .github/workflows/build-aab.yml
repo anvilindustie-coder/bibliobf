@@ -1,4 +1,5 @@
-name: Build AAB
+
+name: Build AAB et APK signés
 
 on:
   push:
@@ -8,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -25,16 +27,21 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
 
-      - name: Générer l'AAB
-        run: gradle bundleRelease
+      - name: Générer l'AAB et l'APK signés
+        run: |
+          gradle bundleRelease assembleRelease
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/app/release.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
-      - name: Publier l'AAB
+      - name: Publier l'AAB et l'APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-release-aab
-          path: app/build/outputs/bundle/release/*.aab
+          name: app-release
+          path: |
+            app/build/outputs/bundle/release/*.aab
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention- days: 14
