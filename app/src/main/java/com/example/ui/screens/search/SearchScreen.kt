@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import com.example.data.model.DocumentEntity
 import com.example.data.model.EducationTaxonomy
 import com.example.data.model.SortOption
 import com.example.data.repository.BibliobfRepository
@@ -37,8 +40,11 @@ import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.SkeletonSearchList
 import com.example.ui.theme.*
+import com.example.util.GradeMatcher
 import com.example.util.PdfThumbnailHelper
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +64,9 @@ fun SearchScreen(
     val currentUser by (authRepository?.getCurrentUserFlow() ?: kotlinx.coroutines.flow.flowOf(null)).collectAsStateWithLifecycle(initialValue = null)
     val studentId = currentUser?.id ?: "student_guest"
     val studentName = currentUser?.fullName ?: "Élève"
+    val isAdmin = currentUser?.role.equals("ADMIN", ignoreCase = true)
+    val userGrade = currentUser?.gradeLevel?.trim() ?: ""
+    val userSeries = currentUser?.seriesOrOption ?: "Enseignement Général"
 
     var searchQuery by remember(initialQuery) { mutableStateOf(initialQuery ?: "") }
     var selectedGrade by remember(initialGrade) { mutableStateOf<String?>(initialGrade) }
@@ -75,24 +84,10 @@ fun SearchScreen(
         (subjectsFromDb.map { it.name } + EducationTaxonomy.SUBJECTS).distinct()
     }
 
-    // Dialog state for filters
     var showFilterSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
-    var isSyncing by remember { mutableStateOf(false) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "search_sync_spin")
-    val spinAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "spin_angle_search"
-    )
-
-    // Tab state: "Tous", "Sujets Scannés", "Devoirs & Compo", "Sujets", "Corrigés", "Cours"
     var activeTab by remember(initialDocType) {
         mutableStateOf(
             when (initialDocType) {
@@ -100,6 +95,7 @@ fun SearchScreen(
                 "Corrigé" -> "Corrigés"
                 "Cours" -> "Cours"
                 "Devoir" -> "Devoirs & Compo"
+                "Roman" -> "Romans"
                 else -> "Tous"
             }
         )
@@ -111,6 +107,7 @@ fun SearchScreen(
         "Corrigés" -> "Corrigé"
         "Cours" -> "Cours"
         "Devoirs & Compo" -> "Devoir"
+        "Romans" -> "Roman"
         else -> selectedDocType
     }
 
@@ -129,21 +126,15 @@ fun SearchScreen(
         sortBy = sortBy
     ).collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val searchResults = remember(rawSearchResults, isOnline, downloadedDocIds, activeTab) {
-        val base = if (!isOnline) {
-            // Mode hors-ligne : UNIQUEMENT les documents téléchargés
+    val searchResults = remember(rawSearchResults, isOnline, downloadedDocIds, activeTab, selectedGrade, currentUser, sortBy) {
+        var base = if (!isOnline) {
             rawSearchResults.filter { it.id in downloadedDocIds }
         } else {
             rawSearchResults
         }
-        val tabFiltered = if (activeTab == "Sujets Scannés") {
-            base.filter { it.imageUrisJson != null || it.id.startsWith("doc_scan_") || it.docType in listOf("Devoir", "Composition", "Examen Blanc") }
-        } else if (activeTab == "Devoirs & Compo") {
-            base.filter { it.docType in listOf("Devoir", "Composition", "Examen Blanc") || it.category in listOf("Composition", "Devoir") }
-        } else {
-            base
-        }
-        tabFiltered.filter { doc ->
+
+        // Nettoyage des documents tests
+        base = base.filter { doc ->
             val title = doc.title.trim()
             val isTest = title.contains("Test Document", ignoreCase = true) ||
                          title.contains("BiblioBF Test", ignoreCase = true) ||
@@ -155,11 +146,71 @@ fun SearchScreen(
                          title.equals("Untitled", ignoreCase = true)
             !isTest
         }
+
+        fun isNovelDoc(doc: DocumentEntity): Boolean {
+            val dt = doc.docType.lowercase()
+            val cat = doc.category.lowercase()
+            val sub = doc.subject.lowercase()
+            val title = doc.title.lowercase()
+            return dt == "roman" || dt == "livre" || dt == "livre scolaire" ||
+                   cat == "roman" || EducationTaxonomy.NOVEL_GENRES.any { cat.contains(it.lowercase()) } ||
+                   sub == "littérature" || sub == "lecture" || sub == "roman" ||
+                   title.contains("roman") || title.contains("conte")
+        }
+
+        // Adaptation intelligente par classe : si aucun filtre manuel précis n'est sélectionné et pas de recherche textuelle,
+        // les documents affichés sont adaptés à la classe de l'élève (6e, 5e, 4e, 3e, etc.)
+        val targetGrade = selectedGrade ?: userGrade
+        if (targetGrade.isNotBlank() && searchQuery.isBlank()) {
+            base = base.filter { doc ->
+                GradeMatcher.isGradeStrictlyMatching(doc, targetGrade, userSeries)
+            }
+        }
+
+        val tabFiltered = when (activeTab) {
+            "Sujets Scannés", "Scannés" -> base.filter { it.imageUrisJson != null || it.id.startsWith("doc_scan_") || it.docType in listOf("Devoir", "Composition", "Examen Blanc") }
+            "Devoirs & Compo" -> base.filter { it.docType in listOf("Devoir", "Composition", "Examen Blanc") || it.category in listOf("Composition", "Devoir") }
+            "Romans" -> base.filter { isNovelDoc(it) }
+            "Sujets" -> base.filter { it.docType in listOf("Sujet", "Sujet d'examen") }
+            "Corrigés" -> base.filter { it.docType in listOf("Corrigé", "Corrigé détaillé") }
+            "Cours" -> base.filter { it.docType in listOf("Cours", "Cours complet") }
+            else -> base
+        }
+
+        // TRI & PERTINENCE : Mettre en avant la classe et les intérêts de l'élève
+        val preferredSubs = currentUser?.preferredSubjects?.split(",", ";")?.map { it.trim().lowercase() }?.filter { it.isNotBlank() } ?: emptyList()
+        val userSchool = currentUser?.schoolName?.trim()
+
+        tabFiltered.sortedWith(
+            compareByDescending<DocumentEntity> { doc ->
+                // Priorité 1 : documents de la classe de l'élève
+                if (userGrade.isNotBlank() && GradeMatcher.matchesGrade(doc, userGrade, userSeries)) 100 else 0
+            }.thenByDescending { doc ->
+                // Priorité 2 : score d'affinité pédagogique (filière, matières préférées, lycée)
+                GradeMatcher.calculateRelevanceScore(doc, userGrade, userSeries, preferredSubs) +
+                    (if (!userSchool.isNullOrBlank() && doc.title.contains(userSchool, ignoreCase = true)) 40 else 0)
+            }.thenByDescending { doc ->
+                // Priorité 3 : option de tri
+                when (sortBy) {
+                    SortOption.POPULAR -> doc.readCount + doc.downloadCount * 3
+                    SortOption.TOP_RATED -> (doc.rating * 100).toInt()
+                    SortOption.RECENT -> (doc.publicationDateMillis / 1000).toInt()
+                    else -> (doc.publicationDateMillis / 1000).toInt()
+                }
+            }
+        )
     }
 
+    // Synchronisation automatique et transparente en arrière-plan sans bouton
     LaunchedEffect(isOnline) {
         if (isOnline) {
-            repository.syncFromCloud()
+            while (isActive) {
+                try {
+                    repository.syncFromCloud()
+                } catch (_: Exception) {
+                }
+                delay(45_000L)
+            }
         }
     }
 
@@ -178,7 +229,7 @@ fun SearchScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -186,7 +237,7 @@ fun SearchScreen(
                         IconButton(
                             onClick = onNavigateBack,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
                                 .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
@@ -195,60 +246,36 @@ fun SearchScreen(
                             Icon(
                                 Icons.Filled.ArrowBack,
                                 contentDescription = "Retour",
-                                tint = if (isDark) DarkTextPrimary else LightTextPrimary
+                                tint = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
                         Spacer(modifier = Modifier.width(12.dp))
 
                         Text(
-                            "Recherche & Filtres",
+                            text = "Recherche & Filtres",
                             fontWeight = FontWeight.Black,
-                            fontSize = 19.sp,
+                            fontSize = 18.sp,
                             color = if (isDark) DarkTextPrimary else LightTextPrimary
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Refresh button
-                        IconButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    isSyncing = true
-                                    repository.syncFromCloud()
-                                    isSyncing = false
-                                }
-                            },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (isDark) Color(0x331E293B) else Color(0x33FFFFFF))
-                                .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
-                                .testTag("btn_refresh_search")
-                        ) {
-                            Icon(
-                                Icons.Filled.Sync,
-                                contentDescription = "Rafraîchir",
-                                tint = if (isSyncing) ElectricBlueGlow else (if (isDark) DarkTextPrimary else LightTextPrimary),
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .rotate(if (isSyncing) spinAngle else 0f)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        IconButton(
-                            onClick = { showFilterSheet = true },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(ElectricBluePrimary.copy(alpha = 0.2f))
-                                .border(1.dp, ElectricBlueGlow.copy(alpha = 0.5f), CircleShape)
-                                .testTag("btn_filter_sheet")
-                        ) {
-                            Icon(Icons.Filled.FilterList, contentDescription = "Filtres avancés", tint = ElectricBlueGlow)
-                        }
+                    IconButton(
+                        onClick = { showFilterSheet = true },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(ElectricBluePrimary.copy(alpha = 0.15f))
+                            .border(1.dp, ElectricBlueGlow.copy(alpha = 0.4f), CircleShape)
+                            .testTag("btn_filter_sheet")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Filtres avancés",
+                            tint = ElectricBlueGlow,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -261,68 +288,82 @@ fun SearchScreen(
                 contentPadding = PaddingValues(bottom = 90.dp)
             ) {
                 // -------------------------------------------------------------
-                // SEARCH INPUT BAR
+                // SEARCH INPUT BAR (COMPACT & SLEEK)
                 // -------------------------------------------------------------
                 item {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .border(
-                                1.dp,
-                                Brush.horizontalGradient(listOf(ElectricBlueGlow.copy(alpha = 0.6f), ElectricBluePrimary.copy(alpha = 0.3f))),
-                                RoundedCornerShape(20.dp)
-                            ),
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (isDark) Color(0x401E293B) else Color(0xCCFFFFFF),
-                        shadowElevation = 3.dp
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .height(40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDark) Color(0x551E293B) else Color(0xEEFFFFFF),
+                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
+                        shadowElevation = 1.dp
                     ) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Search,
                                 contentDescription = null,
                                 tint = ElectricBlueGlow,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            TextField(
+                            BasicTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("Rechercher devoir, sujet, lycée (ex: Kaya, Zinda, 3e, BAC)...", fontSize = 13.sp, color = if (isDark) DarkTextTertiary else LightTextTertiary) },
                                 singleLine = true,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    focusedTextColor = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                    unfocusedTextColor = if (isDark) DarkTextPrimary else LightTextPrimary
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    fontSize = 13.sp,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                    fontWeight = FontWeight.Medium
                                 ),
+                                cursorBrush = SolidColor(ElectricBlueGlow),
+                                decorationBox = { innerTextField ->
+                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Rechercher devoir, sujet, lycée (ex: Kaya, Zinda)...",
+                                                fontSize = 12.5.sp,
+                                                color = if (isDark) DarkTextTertiary else LightTextTertiary
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("search_text_input")
                             )
                             if (searchQuery.isNotBlank()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Effacer", tint = if (isDark) DarkTextSecondary else LightTextSecondary)
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Effacer",
+                                        tint = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                // Banner alert when offline / mobile data without connection
+                // Banner alert when offline
                 if (!isOnline) {
                     item {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 5.dp),
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFFEF4444).copy(alpha = if (isDark) 0.18f else 0.10f),
                             border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.35f))
@@ -330,16 +371,16 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.CloudOff,
                                     contentDescription = null,
                                     tint = Color(0xFFEF4444),
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(9.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = com.example.ui.i18n.AppStrings.t("no_internet_title"),
@@ -362,241 +403,206 @@ fun SearchScreen(
                 }
 
                 // -------------------------------------------------------------
-                // QUICK SUGGESTIONS: SCHOOLS & EXAM SHORTCUTS
+                // FILTRES SUR UNE SEULE LIGNE HORIZONTALE COMPACTE
                 // -------------------------------------------------------------
                 item {
-                    Row(
+                    val activeFilterCount = (if (selectedGrade != null) 1 else 0) +
+                        (if (selectedSubject != null) 1 else 0) +
+                        (if (selectedCategory != null) 1 else 0) +
+                        (if (activeTab != "Tous" && activeTab != "Tous les romans") 1 else 0)
+
+                    LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(
-                            "Scannés" to "doc_scan",
-                            "Lycée Kaya" to "Kaya",
-                            "Lycée Zinda" to "Zinda",
-                            "Lycée Bogodogo" to "Bogodogo",
-                            "Lycée Montaigne" to "Montaigne",
-                            "BEPC (3e)" to "BEPC",
-                            "BAC (Terminale)" to "BAC",
-                            "Devoirs" to "Devoir",
-                            "Compositions" to "Composition"
-                        ).forEach { (label, queryToken) ->
+                        // 1. Bouton Filtres avec badge
+                        item {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isDark) Color(0x221E293B) else Color(0xFFF1F5F9),
-                                border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else Color(0xFFCBD5E1)),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        if (queryToken == "doc_scan") {
-                                            activeTab = "Sujets Scannés"
-                                        } else if (queryToken == "BEPC") {
-                                            selectedGrade = "3e"
-                                            searchQuery = "BEPC"
-                                        } else if (queryToken == "BAC") {
-                                            selectedGrade = "Terminale"
-                                            searchQuery = "BAC"
-                                        } else {
-                                            searchQuery = queryToken
-                                        }
-                                    }
+                                    .clickable { showFilterSheet = true }
+                                    .testTag("chip_open_filters"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (activeFilterCount > 0) ElectricBluePrimary.copy(alpha = 0.2f) else (if (isDark) Color(0x331E293B) else Color(0x99FFFFFF)),
+                                border = BorderStroke(1.dp, if (activeFilterCount > 0) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder))
                             ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = "Filtres",
+                                        tint = if (activeFilterCount > 0) ElectricBlueGlow else (if (isDark) DarkTextSecondary else LightTextSecondary),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (activeFilterCount > 0) "Filtres ($activeFilterCount)" else "Filtres",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (activeFilterCount > 0) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (activeFilterCount > 0) ElectricBlueGlow else (if (isDark) DarkTextPrimary else LightTextPrimary)
+                                    )
+                                }
                             }
                         }
-                    }
-                }
 
-                // -------------------------------------------------------------
-                // TABS: Tous, Sujets Scannés, Devoirs & Compo, Sujets, Corrigés, Cours
-                // -------------------------------------------------------------
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("Tous", "Sujets Scannés", "Devoirs & Compo", "Sujets", "Corrigés", "Cours").forEach { tab ->
+                        // 2. Options de catégories / types
+                        val tabOptions = listOf("Tous", "Sujets", "Corrigés", "Cours", "Devoirs & Compo", "Scannés", "Romans")
+
+                        items(tabOptions) { tab ->
                             val isSelected = activeTab == tab
                             Surface(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .clickable { activeTab = tab }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        activeTab = tab
+                                    }
                                     .testTag("tab_$tab"),
-                                color = if (isSelected) ElectricBluePrimary else (if (isDark) Color(0x331E293B) else Color(0x99FFFFFF)),
-                                border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder)),
-                                shape = RoundedCornerShape(20.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) ElectricBluePrimary else (if (isDark) Color(0x221E293B) else Color(0x80FFFFFF)),
+                                border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder))
                             ) {
                                 Text(
                                     text = tab,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (isSelected) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary)
                                 )
                             }
                         }
-                    }
-                }
 
-                // -------------------------------------------------------------
-                // ACTIVE FILTER CHIPS & RESET
-                // -------------------------------------------------------------
-                item {
-                    val hasFilters = selectedGrade != null || selectedSubject != null || selectedCategory != null || selectedYear != null || searchQuery.isNotBlank()
-                    if (hasFilters) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Filtres actifs",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                        // 3. Dropdowns rapides (Niveau, Matière, Examen)
+                        item {
+                            QuickDropdownChip(
+                                label = selectedGrade ?: "Niveau ▾",
+                                isSelected = selectedGrade != null,
+                                onClick = { showFilterSheet = true }
                             )
-                            Text(
-                                text = "Réinitialiser",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = ElectricBlueGlow,
-                                modifier = Modifier
-                                    .clickable {
-                                        searchQuery = ""
-                                        selectedGrade = null
-                                        selectedSubject = null
-                                        selectedDocType = null
-                                        selectedCategory = null
-                                        selectedYear = null
-                                        activeTab = "Tous"
+                        }
+                        item {
+                            QuickDropdownChip(
+                                label = selectedSubject ?: "Matière ▾",
+                                isSelected = selectedSubject != null,
+                                onClick = { showFilterSheet = true }
+                            )
+                        }
+                        item {
+                            QuickDropdownChip(
+                                label = selectedCategory ?: "Examen ▾",
+                                isSelected = selectedCategory != null,
+                                onClick = { showFilterSheet = true }
+                            )
+                        }
+
+                        // 4. Bouton Réinitialiser si des filtres sont actifs
+                        if (activeFilterCount > 0 || searchQuery.isNotBlank()) {
+                            item {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            searchQuery = ""
+                                            selectedGrade = null
+                                            selectedSubject = null
+                                            selectedDocType = null
+                                            selectedCategory = null
+                                            selectedYear = null
+                                            activeTab = "Tous"
+                                        }
+                                        .testTag("btn_reset_filters_row"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = BibliobfRed.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, BibliobfRed.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Effacer filtres",
+                                            tint = BibliobfRed,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "Effacer",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = BibliobfRed
+                                        )
                                     }
-                                    .testTag("btn_reset_filters")
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (selectedGrade != null) {
-                                FilterChipRemovable(
-                                    text = "Niveau: $selectedGrade",
-                                    onRemove = { selectedGrade = null }
-                                )
-                            }
-                            if (selectedSubject != null) {
-                                FilterChipRemovable(
-                                    text = "Matière: $selectedSubject",
-                                    onRemove = { selectedSubject = null }
-                                )
-                            }
-                            if (selectedCategory != null) {
-                                FilterChipRemovable(
-                                    text = selectedCategory ?: "",
-                                    onRemove = { selectedCategory = null }
-                                )
-                            }
-                            if (selectedYear != null) {
-                                FilterChipRemovable(
-                                    text = "Année: $selectedYear",
-                                    onRemove = { selectedYear = null }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // -------------------------------------------------------------
-                // QUICK DROPDOWN FILTER CHIPS
-                // -------------------------------------------------------------
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        QuickDropdownChip(
-                            label = selectedGrade ?: "Niveau/Classe",
-                            isSelected = selectedGrade != null,
-                            onClick = { showFilterSheet = true }
-                        )
-                        QuickDropdownChip(
-                            label = selectedSubject ?: "Matière",
-                            isSelected = selectedSubject != null,
-                            onClick = { showFilterSheet = true }
-                        )
-                        QuickDropdownChip(
-                            label = selectedCategory ?: "Examen/Catégorie",
-                            isSelected = selectedCategory != null,
-                            onClick = { showFilterSheet = true }
-                        )
-                    }
-                }
-
-                // -------------------------------------------------------------
-                // RESULTS COUNT & SORT ROW
-                // -------------------------------------------------------------
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${searchResults.size} document${if (searchResults.size > 1) "s" else ""} trouvé${if (searchResults.size > 1) "s" else ""}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDark) DarkTextPrimary else LightTextPrimary
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable {
-                                sortBy = when (sortBy) {
-                                    SortOption.POPULAR -> SortOption.RECENT
-                                    SortOption.RECENT -> SortOption.TOP_RATED
-                                    SortOption.TOP_RATED -> SortOption.POPULAR
-                                    else -> SortOption.POPULAR
                                 }
                             }
-                        ) {
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------
+                // COMPTEUR VISIBLE UNIQUEMENT POUR ADMIN & TRI INTELLIGENT
+                // -------------------------------------------------------------
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = if (isAdmin) 6.dp else 2.dp),
+                        horizontalArrangement = if (isAdmin) Arrangement.SpaceBetween else Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Supprimé pour les utilisateurs normaux : visible UNIQUEMENT pour l'administrateur
+                        if (isAdmin) {
                             Text(
-                                text = when (sortBy) {
-                                    SortOption.POPULAR -> "Plus populaires"
-                                    SortOption.RECENT -> "Plus récents"
-                                    SortOption.TOP_RATED -> "Mieux notés"
-                                    else -> "Populaires"
-                                },
+                                text = "${searchResults.size} document${if (searchResults.size > 1) "s" else ""} disponible${if (searchResults.size > 1) "s" else ""}",
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = ElectricBlueGlow
                             )
-                            Icon(
-                                imageVector = Icons.Filled.SwapVert,
-                                contentDescription = "Trier",
-                                tint = ElectricBlueGlow,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        }
+
+                        // Tri avec mise en avant de la classe de l'élève
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isDark) Color(0x221E293B) else Color(0x15000000),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    sortBy = when (sortBy) {
+                                        SortOption.RECENT -> SortOption.POPULAR
+                                        SortOption.POPULAR -> SortOption.TOP_RATED
+                                        SortOption.TOP_RATED -> SortOption.RECENT
+                                        else -> SortOption.RECENT
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = when (sortBy) {
+                                        SortOption.POPULAR -> "Plus populaires"
+                                        SortOption.TOP_RATED -> "Mieux notés"
+                                        SortOption.RECENT -> if (userGrade.isNotBlank()) "Pour ma classe ($userGrade)" else "Plus récents"
+                                        else -> "Pour ma classe"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ElectricBlueGlow
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.SwapVert,
+                                    contentDescription = "Trier",
+                                    tint = ElectricBlueGlow,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -604,11 +610,7 @@ fun SearchScreen(
                 // -------------------------------------------------------------
                 // RESULTS LIST, SKELETON LOADER, OR EMPTY STATE
                 // -------------------------------------------------------------
-                if (isSyncing) {
-                    item {
-                        SkeletonSearchList(isDark = isDark)
-                    }
-                } else if (searchResults.isEmpty()) {
+                if (searchResults.isEmpty()) {
                     item {
                         if (!isOnline) {
                             EmptyStateView(

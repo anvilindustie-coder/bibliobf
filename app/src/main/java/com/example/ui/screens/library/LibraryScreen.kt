@@ -160,9 +160,9 @@ fun LibraryScreen(
             }
 
             val matchGrade = when (selectedGradeFilter) {
-                "Ma classe" -> GradeMatcher.matchesGrade(doc.gradeLevel, userGrade)
+                "Ma classe" -> GradeMatcher.matchesGrade(doc, userGrade)
                 "Tous" -> true
-                else -> GradeMatcher.matchesGrade(doc.gradeLevel, selectedGradeFilter) || doc.category.contains(selectedGradeFilter, ignoreCase = true)
+                else -> GradeMatcher.matchesGrade(doc, selectedGradeFilter) || doc.category.contains(selectedGradeFilter, ignoreCase = true)
             }
             val matchSubject = selectedSubjectFilter == "Toutes" || doc.subject.contains(selectedSubjectFilter, ignoreCase = true)
             matchGrade && matchSubject
