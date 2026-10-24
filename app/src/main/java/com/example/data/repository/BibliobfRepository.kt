@@ -1503,7 +1503,9 @@ class BibliobfRepository(
         sessionId: String,
         text: String,
         isUser: Boolean,
-        sessionTitle: String? = null
+        sessionTitle: String? = null,
+        imageUri: String? = null,
+        imageBase64: String? = null
     ) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val msg = ChatMessageEntity(
@@ -1512,7 +1514,9 @@ class BibliobfRepository(
             userId = userId,
             text = text,
             isUser = isUser,
-            timestamp = now
+            timestamp = now,
+            imageUri = imageUri,
+            imageBase64 = imageBase64
         )
         chatMessageDao.insertMessage(msg)
 

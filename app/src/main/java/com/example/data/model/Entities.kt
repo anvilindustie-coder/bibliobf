@@ -195,7 +195,9 @@ data class ChatMessageEntity(
     val userId: String,
     val text: String,
     val isUser: Boolean,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val imageUri: String? = null,
+    val imageBase64: String? = null
 )
 
 @Entity(tableName = "user_settings")

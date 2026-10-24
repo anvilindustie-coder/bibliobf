@@ -13,8 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -57,6 +59,7 @@ import com.example.data.repository.BibliobfRepository
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LanguageState
 import com.example.ui.theme.*
+import com.example.util.SpeechToTextManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -92,7 +95,15 @@ fun AiAssistantScreen(
 
     val aiTutor = remember { AiEducationalTutor() }
 
-    // Every time user enters this screen / opens the app, a fresh new discussion session is started
+    // Speech-To-Text Manager
+    val sttManager = remember(context) { SpeechToTextManager(context) }
+    DisposableEffect(sttManager) {
+        onDispose {
+            sttManager.destroy()
+        }
+    }
+
+    // Discussion Session ID
     var currentSessionId by remember {
         mutableStateOf("session_${System.currentTimeMillis()}_${(100..999).random()}")
     }
@@ -109,6 +120,17 @@ fun AiAssistantScreen(
     var selectedImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var selectedImageBase64 by remember { mutableStateOf<String?>(null) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
+
+    // Lightbox / Fullscreen Image Dialog State
+    var lightboxImageUri by remember { mutableStateOf<String?>(null) }
+    var lightboxImageBase64 by remember { mutableStateOf<String?>(null) }
+
+    // Sync speech-to-text recognized text into input
+    LaunchedEffect(sttManager.recognizedText) {
+        if (sttManager.recognizedText.isNotBlank()) {
+            inputText = sttManager.recognizedText
+        }
+    }
 
     // Text-to-Speech (TTS) State
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
@@ -184,7 +206,7 @@ fun AiAssistantScreen(
                         scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
                         selectedImageBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                     }
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     selectedImageBase64 = null
                 }
             }
@@ -210,33 +232,11 @@ fun AiAssistantScreen(
         }
     }
 
-    // Speech-to-Text Dictation
-    val speechRecognizerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            if (!matches.isNullOrEmpty()) {
-                val spokenText = matches[0]
-                inputText = if (inputText.isBlank()) spokenText else "$inputText $spokenText"
-            }
-        }
-    }
-
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            try {
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Parlez pour dicter votre question...")
-                }
-                speechRecognizerLauncher.launch(intent)
-            } catch (_: Exception) {
-                Toast.makeText(context, "Reconnaissance vocale non disponible sur cet appareil", Toast.LENGTH_SHORT).show()
-            }
+            sttManager.startListening("fr-FR")
         } else {
             Toast.makeText(context, "Permission microphone nécessaire pour la dictée vocale", Toast.LENGTH_SHORT).show()
         }
@@ -253,7 +253,7 @@ fun AiAssistantScreen(
     }
 
     val isDark = ThemeState.isDarkMode
-    val currentLang = com.example.ui.i18n.LanguageState.currentLanguage
+    val currentLang = LanguageState.currentLanguage
 
     // Fetch messages for the currently active discussion session
     val dbSessionMessages by repository.getChatMessagesForSession(currentSessionId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -273,9 +273,21 @@ fun AiAssistantScreen(
             )
         } else {
             dbSessionMessages.map { 
-                ChatMessage(id = it.id, text = it.text, isUser = it.isUser, timestamp = it.timestamp)
+                ChatMessage(
+                    id = it.id,
+                    text = it.text,
+                    isUser = it.isUser,
+                    timestamp = it.timestamp,
+                    imageUri = it.imageUri,
+                    imageBase64 = it.imageBase64
+                )
             }
         }
+    }
+
+    // Contextual Suggestions generated based on the active topic
+    val contextualSuggestions = remember(messages, userGrade) {
+        calculateContextualSuggestions(messages, userGrade)
     }
 
     // Auto-send initial question if passed from document reader or detail
@@ -323,55 +335,6 @@ fun AiAssistantScreen(
             }
         }
     }
-
-    // AUTO-ROTATING SUGGESTIONS (Varies automatically every 4.5 seconds without manual button)
-    val suggestionSets = remember {
-        listOf(
-            listOf(
-                "📐 Théorème de Pythagore & Calculs",
-                "📝 Méthode du Commentaire / Dissertation",
-                "🇧🇫 Dates clés de l'Histoire du Burkina",
-                "🧪 Équilibrer une réaction chimique",
-                "🎯 5 conseils pour la mention au BAC/BEPC",
-                "🌿 La Photosynthèse en SVT"
-            ),
-            listOf(
-                "⚡ Loi d'Ohm & Circuits électriques",
-                "📚 Résumé de l'œuvre Les Soleils des Indépendances",
-                "📊 Calcul des probabilités et statistiques",
-                "🌍 Relief et climat du Burkina Faso",
-                "🧮 Factorisation et identités remarquables",
-                "✨ Qui est le créateur de cette application ?"
-            ),
-            listOf(
-                "💬 Bonjour, comment vas-tu aujourd'hui ?",
-                "🔍 Comment bien réviser pour les devoirs surveillés ?",
-                "📖 Règles d'accord du participe passé",
-                "⚖️ La constitution et les institutions du Burkina",
-                "🧪 Notion d'acide, base et pH en chimie",
-                "🌟 Donne-moi un conseil de motivation pour mes études"
-            ),
-            listOf(
-                "🧮 Calcul du discriminant Delta (Δ) en maths",
-                "🌱 Les étapes de la méiose et mitose en SVT",
-                "🇧🇫 Pourquoi la Haute-Volta est devenue Burkina Faso ?",
-                "💡 Méthode pour réussir l'épreuve d'Anglais au BEPC",
-                "🔬 Tableau périodique des éléments chimiques",
-                "🎯 Comment organiser un planning de révision efficace ?"
-            )
-        )
-    }
-
-    var suggestionSetIndex by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(4500L)
-            suggestionSetIndex = (suggestionSetIndex + 1) % suggestionSets.size
-        }
-    }
-
-    val currentSuggestions = suggestionSets[suggestionSetIndex % suggestionSets.size]
 
     Scaffold(
         topBar = {
@@ -437,7 +400,6 @@ fun AiAssistantScreen(
                     }
                 },
                 actions = {
-                    // History Button (All past discussions)
                     IconButton(
                         onClick = { showHistorySheet = true },
                         modifier = Modifier.testTag("btn_assistant_history")
@@ -449,11 +411,13 @@ fun AiAssistantScreen(
                         )
                     }
 
-                    // Start New Discussion Button
                     IconButton(
                         onClick = {
                             currentSessionId = "session_${System.currentTimeMillis()}_${(100..999).random()}"
                             inputText = ""
+                            selectedImageUri = null
+                            selectedImageBitmap = null
+                            selectedImageBase64 = null
                             Toast.makeText(context, "Nouvelle discussion commencée", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.testTag("btn_new_chat")
@@ -471,302 +435,314 @@ fun AiAssistantScreen(
             )
         },
         bottomBar = {
-            Surface(
+            // FLOATING GLASS INPUT CONTAINER
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
                     .navigationBarsPadding()
-                    .imePadding(),
-                color = if (isDark) Color(0xFF1E293B) else Color.White,
-                shadowElevation = 8.dp,
-                border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x15007AFF))
+                    .imePadding()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    // AUTOMATICALLY ROTATING SUGGESTIONS (No manual button)
-                    AnimatedContent(
-                        targetState = currentSuggestions,
-                        transitionSpec = {
-                            fadeIn(animationSpec = tween(400)) togetherWith fadeOut(animationSpec = tween(400))
-                        },
-                        label = "suggestions_auto_rotation"
-                    ) { suggestions ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = if (isDark) Color(0xEE1E293B) else Color(0xEEFFFFFF),
+                    border = BorderStroke(1.5.dp, ElectricBlueGlow.copy(alpha = 0.35f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        // CONTEXTUAL SUGGESTIONS
+                        AnimatedVisibility(
+                            visible = contextualSuggestions.isNotEmpty(),
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
                         ) {
-                            suggestions.forEach { suggestion ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = BibliobfTeal.copy(alpha = if (isDark) 0.2f else 0.12f),
-                                    border = BorderStroke(1.dp, BibliobfTeal.copy(alpha = 0.3f)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            if (!isLoading) {
-                                                val cleanText = if (suggestion.contains(" ")) suggestion.substringAfter(" ") else suggestion
-                                                inputText = cleanText
-                                            }
-                                        }
-                                ) {
-                                    Text(
-                                        text = suggestion,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isDark) Color(0xFF5EEAD4) else Color(0xFF0F766E)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Attached Image Preview Thumbnail
-                    AnimatedVisibility(visible = selectedImageUri != null || selectedImageBitmap != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(modifier = Modifier.size(54.dp)) {
-                                if (selectedImageUri != null) {
-                                    AsyncImage(
-                                        model = selectedImageUri,
-                                        contentDescription = "Image sélectionnée",
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .border(1.5.dp, SlateBluePrimary, RoundedCornerShape(10.dp)),
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                    )
-                                } else if (selectedImageBitmap != null) {
-                                    androidx.compose.foundation.Image(
-                                        bitmap = selectedImageBitmap!!.asImageBitmap(),
-                                        contentDescription = "Photo prise",
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .border(1.5.dp, SlateBluePrimary, RoundedCornerShape(10.dp)),
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color.Black.copy(alpha = 0.7f),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(20.dp)
-                                        .clickable {
-                                            selectedImageUri = null
-                                            selectedImageBitmap = null
-                                            selectedImageBase64 = null
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = "Supprimer l'image",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Photo prête pour analyse IA",
-                                fontSize = 11.5.sp,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
-                            )
-                        }
-                    }
-
-                    // Input Text Field Row with Icon-Only Action Buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 1. Image / Camera Button (Icon-only)
-                        IconButton(
-                            onClick = { showImageSourceDialog = true },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(if (selectedImageBase64 != null) SlateBluePrimary.copy(alpha = 0.2f) else (if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9)))
-                                .testTag("btn_ai_attach_image")
-                        ) {
-                            Icon(
-                                Icons.Filled.AddPhotoAlternate,
-                                contentDescription = "Joindre une photo",
-                                tint = if (selectedImageBase64 != null) SlateBluePrimary else (if (isDark) DarkTextSecondary else LightTextSecondary),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // 2. Microphone / Speech-to-Text Button (Icon-only)
-                        IconButton(
-                            onClick = {
-                                val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
-                                    context,
-                                    android.Manifest.permission.RECORD_AUDIO
-                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
-                                if (hasAudioPerm) {
-                                    try {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
-                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Parlez pour dicter votre question...")
-                                        }
-                                        speechRecognizerLauncher.launch(intent)
-                                    } catch (_: Exception) {
-                                        Toast.makeText(context, "Reconnaissance vocale non disponible", Toast.LENGTH_SHORT).show()
-                                    }
-                                } else {
-                                    recordAudioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                                }
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9))
-                                .testTag("btn_ai_voice_dictation")
-                        ) {
-                            Icon(
-                                Icons.Filled.Mic,
-                                contentDescription = "Dictée vocale",
-                                tint = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // 3. Text Input Card
-                        Card(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isDark) Color(0xFF0F172A) else Color(0xFFF1F5F9)
-                            )
-                        ) {
-                            TextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                placeholder = {
-                                    Text(
-                                        if (selectedImageBase64 != null) "Précise ta question sur l'image..." else "Pose ta question ou dicte-la...",
-                                        fontSize = 12.5.sp
-                                    )
-                                },
-                                singleLine = false,
-                                maxLines = 4,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent
-                                ),
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("ai_input_field")
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // 4. Send Button (Icon-only)
-                        val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
-                        IconButton(
-                            onClick = {
-                                if (canSend) {
-                                    val q = inputText.trim()
-                                    val sentImageBase64 = selectedImageBase64
-                                    val sentImageUri = selectedImageUri
-
-                                    inputText = ""
-                                    selectedImageUri = null
-                                    selectedImageBitmap = null
-                                    selectedImageBase64 = null
-
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus()
-
-                                    coroutineScope.launch {
-                                        val questionToSave = if (q.isNotBlank()) {
-                                            if (sentImageBase64 != null) "[Photo] $q" else q
-                                        } else {
-                                            "Analyse et résous cet exercice photographié"
-                                        }
-
-                                        if (userId.isNotEmpty()) {
-                                            repository.saveChatMessageInSession(
-                                                userId = userId,
-                                                sessionId = currentSessionId,
-                                                text = questionToSave,
-                                                isUser = true,
-                                                sessionTitle = questionToSave
-                                            )
-                                        }
-                                        isLoading = true
-                                        listState.animateScrollToItem(messages.size)
-                                        val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
-                                        val transcription = targetDoc?.let { doc ->
-                                            val rawOcr = doc.pdfSamplePagesJson.trim()
-                                            if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
-                                                doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
+                                    .padding(bottom = 6.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                contextualSuggestions.forEach { suggestion ->
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = BibliobfTeal.copy(alpha = if (isDark) 0.22f else 0.12f),
+                                        border = BorderStroke(1.dp, BibliobfTeal.copy(alpha = 0.35f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                if (!isLoading) {
+                                                    val cleanText = if (suggestion.contains(" ")) suggestion.substringAfter(" ") else suggestion
+                                                    inputText = cleanText
+                                                }
                                             }
-                                        }
-                                        val answer = aiTutor.askTutor(
-                                            question = q,
-                                            userGrade = userGrade,
-                                            userName = userName,
-                                            chatHistory = messages,
-                                            activeDocTitle = targetDoc?.title ?: activeDocument?.title,
-                                            activeSubject = targetDoc?.subject ?: activeDocument?.subject,
-                                            activePageContent = transcription,
-                                            languageCode = currentLang,
-                                            imageBase64 = sentImageBase64
+                                    ) {
+                                        Text(
+                                            text = suggestion,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isDark) Color(0xFF5EEAD4) else Color(0xFF0F766E)
                                         )
-                                        if (userId.isNotEmpty()) {
-                                            repository.saveChatMessageInSession(
-                                                userId = userId,
-                                                sessionId = currentSessionId,
-                                                text = answer,
-                                                isUser = false
-                                            )
-                                        }
-                                        isLoading = false
-                                        listState.animateScrollToItem(messages.size)
                                     }
                                 }
-                            },
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(if (canSend) SlateBluePrimary else Color.Gray.copy(alpha = 0.35f))
-                                .testTag("btn_send_ai_question"),
-                            enabled = canSend
+                            }
+                        }
+
+                        // ATTACHED IMAGE PREVIEW
+                        AnimatedVisibility(visible = selectedImageUri != null || selectedImageBitmap != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.size(52.dp)) {
+                                    if (selectedImageUri != null) {
+                                        AsyncImage(
+                                            model = selectedImageUri,
+                                            contentDescription = "Image sélectionnée",
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(1.5.dp, SlateBluePrimary, RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    lightboxImageUri = selectedImageUri.toString()
+                                                    lightboxImageBase64 = null
+                                                },
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else if (selectedImageBitmap != null) {
+                                        Image(
+                                            bitmap = selectedImageBitmap!!.asImageBitmap(),
+                                            contentDescription = "Photo prise",
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(1.5.dp, SlateBluePrimary, RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    lightboxImageUri = null
+                                                    lightboxImageBase64 = selectedImageBase64
+                                                },
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.75f),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(20.dp)
+                                            .clickable {
+                                                selectedImageUri = null
+                                                selectedImageBitmap = null
+                                                selectedImageBase64 = null
+                                            }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = "Supprimer l'image",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Photo jointe (cliquer pour agrandir)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                            }
+                        }
+
+                        // INPUT ROW
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.Send, contentDescription = "Envoyer", tint = Color.White, modifier = Modifier.size(19.dp))
+                            // Photo Button
+                            IconButton(
+                                onClick = { showImageSourceDialog = true },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selectedImageBase64 != null) SlateBluePrimary.copy(alpha = 0.25f)
+                                        else (if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9))
+                                    )
+                                    .testTag("btn_ai_attach_image")
+                            ) {
+                                Icon(
+                                    Icons.Filled.AddPhotoAlternate,
+                                    contentDescription = "Joindre une photo",
+                                    tint = if (selectedImageBase64 != null) SlateBluePrimary else (if (isDark) DarkTextSecondary else LightTextSecondary),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            // Speech-to-Text Button
+                            IconButton(
+                                onClick = {
+                                    val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                                        context,
+                                        android.Manifest.permission.RECORD_AUDIO
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+                                    if (hasAudioPerm) {
+                                        if (sttManager.isListening) {
+                                            sttManager.stopListening()
+                                        } else {
+                                            sttManager.startListening("fr-FR")
+                                        }
+                                    } else {
+                                        recordAudioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (sttManager.isListening) Color(0xFFEF4444).copy(alpha = 0.2f)
+                                        else (if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9))
+                                    )
+                                    .testTag("btn_ai_voice_dictation")
+                            ) {
+                                Icon(
+                                    imageVector = if (sttManager.isListening) Icons.Filled.Stop else Icons.Filled.Mic,
+                                    contentDescription = if (sttManager.isListening) "Arrêter la dictée" else "Dictée vocale",
+                                    tint = if (sttManager.isListening) Color(0xFFEF4444) else (if (isDark) DarkTextSecondary else LightTextSecondary),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            // Center: TextField or Waveform
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (sttManager.isListening) {
+                                    WaveformAudioVisualizer(
+                                        rmsDb = sttManager.rmsDb,
+                                        isDark = isDark
+                                    )
+                                } else {
+                                    TextField(
+                                        value = inputText,
+                                        onValueChange = { inputText = it },
+                                        placeholder = {
+                                            Text(
+                                                if (selectedImageBase64 != null) "Précise ta question sur la photo..." else "Pose ta question ou dicte-la...",
+                                                fontSize = 12.5.sp
+                                            )
+                                        },
+                                        singleLine = false,
+                                        maxLines = 4,
+                                        colors = TextFieldDefaults.colors(
+                                            focusedContainerColor = Color.Transparent,
+                                            unfocusedContainerColor = Color.Transparent,
+                                            focusedIndicatorColor = Color.Transparent,
+                                            unfocusedIndicatorColor = Color.Transparent
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("ai_input_field")
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            // Send Button
+                            val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
+                            IconButton(
+                                onClick = {
+                                    if (canSend) {
+                                        val q = inputText.trim()
+                                        val sentImageBase64 = selectedImageBase64
+                                        val sentImageUri = selectedImageUri
+
+                                        inputText = ""
+                                        selectedImageUri = null
+                                        selectedImageBitmap = null
+                                        selectedImageBase64 = null
+
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+
+                                        coroutineScope.launch {
+                                            val questionToSave = if (q.isNotBlank()) {
+                                                if (sentImageBase64 != null) "[Photo] $q" else q
+                                            } else {
+                                                "Analyse et résous cet exercice photographié"
+                                            }
+
+                                            if (userId.isNotEmpty()) {
+                                                repository.saveChatMessageInSession(
+                                                    userId = userId,
+                                                    sessionId = currentSessionId,
+                                                    text = questionToSave,
+                                                    isUser = true,
+                                                    sessionTitle = questionToSave,
+                                                    imageUri = sentImageUri?.toString(),
+                                                    imageBase64 = sentImageBase64
+                                                )
+                                            }
+                                            isLoading = true
+                                            listState.animateScrollToItem(messages.size)
+                                            val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
+                                            val transcription = targetDoc?.let { doc ->
+                                                val rawOcr = doc.pdfSamplePagesJson.trim()
+                                                if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
+                                                    doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
+                                                }
+                                            }
+                                            val answer = aiTutor.askTutor(
+                                                question = q,
+                                                userGrade = userGrade,
+                                                userName = userName,
+                                                chatHistory = messages,
+                                                activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                                                activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                                                activePageContent = transcription,
+                                                languageCode = currentLang,
+                                                imageBase64 = sentImageBase64
+                                            )
+                                            if (userId.isNotEmpty()) {
+                                                repository.saveChatMessageInSession(
+                                                    userId = userId,
+                                                    sessionId = currentSessionId,
+                                                    text = answer,
+                                                    isUser = false
+                                                )
+                                            }
+                                            isLoading = false
+                                            listState.animateScrollToItem(messages.size)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(if (canSend) SlateBluePrimary else Color.Gray.copy(alpha = 0.35f))
+                                    .testTag("btn_send_ai_question"),
+                                enabled = canSend
+                            ) {
+                                Icon(
+                                    Icons.Filled.Send,
+                                    contentDescription = "Envoyer",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = AppStrings.t("ai_disclaimer_notice"),
-                        fontSize = 10.sp,
-                        color = if (isDark) DarkTextTertiary else LightTextTertiary,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        maxLines = 1
-                    )
                 }
             }
         }
@@ -778,7 +754,6 @@ fun AiAssistantScreen(
                 .padding(paddingValues)
                 .testTag("screen_ai_assistant")
         ) {
-            // Attached Active Document Context Banner if present
             if (activeDocument != null) {
                 Surface(
                     color = BibliobfTeal.copy(alpha = 0.15f),
@@ -801,7 +776,6 @@ fun AiAssistantScreen(
                 }
             }
 
-            // Message History for Current Session
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -822,6 +796,10 @@ fun AiAssistantScreen(
                         },
                         onReport = {
                             Toast.makeText(context, AppStrings.t("ai_feedback_reported"), Toast.LENGTH_SHORT).show()
+                        },
+                        onImageClick = { uri, base64 ->
+                            lightboxImageUri = uri
+                            lightboxImageBase64 = base64
                         }
                     )
                 }
@@ -858,7 +836,7 @@ fun AiAssistantScreen(
         }
     }
 
-    // ALL PAST DISCUSSIONS HISTORY BOTTOM SHEET / DIALOG
+    // PAST DISCUSSIONS HISTORY BOTTOM SHEET
     if (showHistorySheet) {
         val filteredPastSessions = remember(allSavedSessions, historySearchQuery) {
             if (historySearchQuery.isBlank()) {
@@ -885,7 +863,6 @@ fun AiAssistantScreen(
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 28.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -932,7 +909,6 @@ fun AiAssistantScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Search Bar for Past Discussions
                 if (allSavedSessions.isNotEmpty()) {
                     OutlinedTextField(
                         value = historySearchQuery,
@@ -961,11 +937,13 @@ fun AiAssistantScreen(
                     )
                 }
 
-                // New Discussion Quick Button
                 Button(
                     onClick = {
                         currentSessionId = "session_${System.currentTimeMillis()}_${(100..999).random()}"
                         inputText = ""
+                        selectedImageUri = null
+                        selectedImageBitmap = null
+                        selectedImageBase64 = null
                         showHistorySheet = false
                         Toast.makeText(context, "Nouvelle discussion ouverte", Toast.LENGTH_SHORT).show()
                     },
@@ -980,7 +958,6 @@ fun AiAssistantScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // List of Past Sessions
                 if (filteredPastSessions.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -1072,49 +1049,127 @@ fun AiAssistantScreen(
         )
     }
 
-    // DIALOGUE SOURCING IMAGE (Appareil photo vs Galerie)
+    // ANIMATED LIGHTWEIGHT IMAGE SOURCE BOTTOM SHEET
     if (showImageSourceDialog) {
-        AlertDialog(
-            onDismissRequest = { showImageSourceDialog = false },
-            title = {
-                Text(
-                    text = "Ajouter un exercice ou une page",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
+        ImageSourceBottomSheet(
+            isDark = isDark,
+            onDismiss = { showImageSourceDialog = false },
+            onCameraClick = {
+                showImageSourceDialog = false
+                val hasCamPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.CAMERA
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+                if (hasCamPerm) {
+                    takePictureLauncher.launch(null)
+                } else {
+                    cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                }
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Photographiez votre énoncé ou choisissez une photo depuis votre galerie pour que l'IA l'analyse et la résolve.",
-                        fontSize = 13.5.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+            onGalleryClick = {
+                showImageSourceDialog = false
+                pickMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+        )
+    }
+
+    // LIGHTBOX / FULLSCREEN IMAGE DIALOG
+    if (lightboxImageUri != null || lightboxImageBase64 != null) {
+        ImageLightboxModal(
+            imageUri = lightboxImageUri,
+            imageBase64 = lightboxImageBase64,
+            onDismiss = {
+                lightboxImageUri = null
+                lightboxImageBase64 = null
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImageSourceBottomSheet(
+    isDark: Boolean,
+    onDismiss: () -> Unit,
+    onCameraClick: () -> Unit,
+    onGalleryClick: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = if (isDark) Color(0xFF1E293B) else Color(0xFFFFFFFF),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (isDark) Color(0x6638BDF8) else Color(0x33007AFF))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Ajouter une photo d'exercice",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Fermer",
+                        tint = if (isDark) DarkTextSecondary else LightTextSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Photographiez votre devoir ou choisissez une image pour l'analyse IA",
+                fontSize = 12.5.sp,
+                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                showImageSourceDialog = false
-                                val hasCamPerm = androidx.core.content.ContextCompat.checkSelfPermission(
-                                    context,
-                                    android.Manifest.permission.CAMERA
-                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
-                                if (hasCamPerm) {
-                                    takePictureLauncher.launch(null)
-                                } else {
-                                    cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
-                                }
-                            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Camera Button
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x20007AFF)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onCameraClick() }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(SlateBluePrimary.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Filled.PhotoCamera,
@@ -1122,29 +1177,42 @@ fun AiAssistantScreen(
                                 tint = SlateBluePrimary,
                                 modifier = Modifier.size(24.dp)
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Prendre une photo", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                Text("Appareil photo en direct", fontSize = 11.5.sp, color = if (isDark) DarkTextTertiary else LightTextTertiary)
-                            }
                         }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            "Appareil Photo",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                        Text(
+                            "Prendre en direct",
+                            fontSize = 11.sp,
+                            color = if (isDark) DarkTextTertiary else LightTextTertiary
+                        )
                     }
+                }
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                showImageSourceDialog = false
-                                pickMediaLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
+                // Gallery Button
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x20007AFF)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onGalleryClick() }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(BibliobfTeal.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Filled.PhotoLibrary,
@@ -1152,21 +1220,224 @@ fun AiAssistantScreen(
                                 tint = BibliobfTeal,
                                 modifier = Modifier.size(24.dp)
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Choisir dans la galerie", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                Text("Sélectionner une photo existante", fontSize = 11.5.sp, color = if (isDark) DarkTextTertiary else LightTextTertiary)
-                            }
                         }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            "Galerie",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                        Text(
+                            "Image existante",
+                            fontSize = 11.sp,
+                            color = if (isDark) DarkTextTertiary else LightTextTertiary
+                        )
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showImageSourceDialog = false }) {
-                    Text("Annuler")
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaveformAudioVisualizer(
+    rmsDb: Float,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "waveform")
+    val pulse1 by infiniteTransition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse1"
+    )
+    val pulse2 by infiniteTransition.animateFloat(
+        initialValue = 0.8f,
+        targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(350, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse2"
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFEF4444))
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "Écoute en cours...",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFEF4444)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+
+        val baseRms = (rmsDb / 10f).coerceIn(0.2f, 1f)
+        val barHeights = listOf(
+            0.4f * pulse1 * baseRms,
+            0.8f * pulse2 * baseRms,
+            1.0f * pulse1 * baseRms,
+            0.6f * pulse2 * baseRms,
+            0.9f * pulse1 * baseRms,
+            0.5f * pulse2 * baseRms
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(24.dp)
+        ) {
+            barHeights.forEach { factor ->
+                val h = (24 * factor.coerceIn(0.15f, 1f)).dp
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .height(h)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(BibliobfTeal, ElectricBlueGlow)
+                            )
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageLightboxModal(
+    imageUri: String?,
+    imageBase64: String?,
+    onDismiss: () -> Unit
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (imageUri != null) {
+                AsyncImage(
+                    model = imageUri,
+                    contentDescription = "Agrandissement photo",
+                    modifier = Modifier
+                        .fillMaxWidth(0.95f)
+                        .wrapContentHeight()
+                        .clip(RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.Fit
+                )
+            } else if (imageBase64 != null) {
+                val bitmap = remember(imageBase64) {
+                    try {
+                        val bytes = Base64.decode(imageBase64, Base64.NO_WRAP)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } catch (_: Exception) { null }
+                }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "Agrandissement photo",
+                        modifier = Modifier
+                            .fillMaxWidth(0.95f)
+                            .wrapContentHeight()
+                            .clip(RoundedCornerShape(16.dp)),
+                        contentScale = ContentScale.Fit
+                    )
                 }
             }
+
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.2f))
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Fermer",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun calculateContextualSuggestions(
+    messages: List<ChatMessage>,
+    userGrade: String
+): List<String> {
+    if (messages.size <= 1) {
+        return listOf(
+            "📐 Expliquer le théorème de Pythagore",
+            "📝 Méthode de la dissertation en Français",
+            "🇧🇫 Grandes dates de l'histoire du Burkina",
+            "🧪 Équilibrer une équation en chimie",
+            "🎯 5 conseils pour réussir le BEPC / BAC"
+        )
+    }
+
+    val recentText = messages.takeLast(3).joinToString(" ") { it.text }.lowercase()
+
+    return when {
+        recentText.contains("math") || recentText.contains("pythagore") || recentText.contains("thales") ||
+        recentText.contains("calcul") || recentText.contains("équation") || recentText.contains("fonction") -> listOf(
+            "💡 Peux-tu me donner un exemple corrigé ?",
+            "📝 Donne-moi un exercice à résoudre",
+            "🎓 Quel piège éviter sur ce chapitre au BEPC/BAC ?"
+        )
+
+        recentText.contains("fran") || recentText.contains("texte") || recentText.contains("dissertation") ||
+        recentText.contains("commentaire") || recentText.contains("roman") || recentText.contains("auteur") -> listOf(
+            "✍️ Comment rédiger une bonne accroche ?",
+            "📚 Proposer des citations d'auteurs africains",
+            "📝 Faire un plan détaillé (Thèse, Antithèse)"
+        )
+
+        recentText.contains("histoire") || recentText.contains("géographie") || recentText.contains("burkina") ||
+        recentText.contains("sankara") || recentText.contains("climat") || recentText.contains("relief") -> listOf(
+            "🇧🇫 Résumer les causes et conséquences",
+            "🌍 Expliquer le relief et le climat du Burkina",
+            "📝 Poser une question de quiz pour vérifier mes connaissances"
+        )
+
+        recentText.contains("physique") || recentText.contains("chimie") || recentText.contains("électricité") ||
+        recentText.contains("svt") || recentText.contains("cellule") || recentText.contains("réaction") -> listOf(
+            "🧪 Expliquer la formule étape par étape",
+            "📝 Proposer un schéma ou une expérience type",
+            "🎯 Quel est le point clé à retenir pour le devoir ?"
+        )
+
+        else -> listOf(
+            "💡 Peux-tu m'expliquer cela plus en détail ?",
+            "📝 Donne-moi un exemple concret d'application",
+            "🎯 Quels sont les points clés à retenir ?"
         )
     }
 }
@@ -1305,7 +1576,8 @@ private fun StructuredChatBubble(
     isSpeaking: Boolean = false,
     onSpeakToggle: () -> Unit = {},
     onCopy: () -> Unit,
-    onReport: () -> Unit
+    onReport: () -> Unit,
+    onImageClick: (String?, String?) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1353,16 +1625,40 @@ private fun StructuredChatBubble(
             shadowElevation = if (message.isUser) 2.dp else 2.5.dp
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                if (message.isUser && message.imageUri != null) {
-                    AsyncImage(
-                        model = message.imageUri,
-                        contentDescription = "Image analysée",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                    )
+                // USER ATTACHED IMAGE PREVIEW IN BUBBLE
+                if (message.isUser && (message.imageUri != null || message.imageBase64 != null)) {
+                    val imageModifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            onImageClick(message.imageUri, message.imageBase64)
+                        }
+
+                    if (message.imageUri != null) {
+                        AsyncImage(
+                            model = message.imageUri,
+                            contentDescription = "Photo jointe (cliquer pour agrandir)",
+                            modifier = imageModifier,
+                            contentScale = ContentScale.Crop
+                        )
+                    } else if (message.imageBase64 != null) {
+                        val bitmap = remember(message.imageBase64) {
+                            try {
+                                val bytes = Base64.decode(message.imageBase64, Base64.NO_WRAP)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            } catch (_: Exception) { null }
+                        }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "Photo jointe (cliquer pour agrandir)",
+                                modifier = imageModifier,
+                                contentScale = ContentScale.Crop
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
@@ -1376,7 +1672,6 @@ private fun StructuredChatBubble(
                             fontWeight = FontWeight.Medium
                         )
                     } else {
-                        // Rich formatted AI Response with prominent bold headings and spacious layout
                         RichAiTextContent(
                             rawText = message.text,
                             isDark = isDark
@@ -1391,7 +1686,6 @@ private fun StructuredChatBubble(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Speaker Text-to-Speech Button (icon only)
                         IconButton(
                             onClick = onSpeakToggle,
                             modifier = Modifier.size(28.dp)
@@ -1406,7 +1700,6 @@ private fun StructuredChatBubble(
 
                         Spacer(modifier = Modifier.width(4.dp))
 
-                        // Flag Button (icon only)
                         IconButton(
                             onClick = onReport,
                             modifier = Modifier.size(28.dp)
@@ -1421,7 +1714,6 @@ private fun StructuredChatBubble(
 
                         Spacer(modifier = Modifier.width(4.dp))
 
-                        // Copy Button (icon only)
                         IconButton(
                             onClick = onCopy,
                             modifier = Modifier.size(28.dp)
@@ -1440,9 +1732,6 @@ private fun StructuredChatBubble(
     }
 }
 
-/**
- * Renders structured Markdown with styled headings, bold titles, bullet points, large formulas, and high-readability spacing.
- */
 @Composable
 private fun RichAiTextContent(
     rawText: String,
@@ -1473,7 +1762,6 @@ private fun RichAiTextContent(
                 continue
             }
 
-            // Check if line represents a mathematical / scientific formula
             val isFormula = (line.startsWith("Formule", ignoreCase = true) ||
                     line.startsWith("Équation", ignoreCase = true) ||
                     line.startsWith("Equation", ignoreCase = true) ||
@@ -1482,7 +1770,6 @@ private fun RichAiTextContent(
                     line.length < 120
 
             when {
-                // Large styled formula display
                 isFormula -> {
                     val cleanFormula = line.replace("**", "").trim()
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1518,7 +1805,6 @@ private fun RichAiTextContent(
                     Spacer(modifier = Modifier.height(4.dp))
                 }
 
-                // Markdown Headings: # Titre, ## Titre, ### Titre
                 line.startsWith("### ") -> {
                     val heading = line.removePrefix("### ").trim()
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1562,7 +1848,6 @@ private fun RichAiTextContent(
                     )
                 }
 
-                // Line completely enclosed in bold like **Titre :** or **Titre**
                 line.startsWith("**") && (line.endsWith("**") || line.endsWith(":**") || line.endsWith(": **")) -> {
                     val titleClean = line.replace("**", "").trim()
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1584,7 +1869,6 @@ private fun RichAiTextContent(
                     }
                 }
 
-                // Bullet points: • item, - item, * item
                 line.startsWith("• ") || line.startsWith("- ") || (line.startsWith("* ") && !line.startsWith("**")) -> {
                     val bulletText = line.substring(2).trim()
                     Row(
@@ -1610,7 +1894,6 @@ private fun RichAiTextContent(
                     }
                 }
 
-                // Numbered lists: 1. Item, 2. Item, etc.
                 Regex("""^(\d+)[\.\)]\s*(.+)""").matches(line) -> {
                     val match = Regex("""^(\d+)[\.\)]\s*(.+)""").find(line)
                     val num = match?.groupValues?.getOrNull(1) ?: "1"
@@ -1644,7 +1927,6 @@ private fun RichAiTextContent(
                     }
                 }
 
-                // Standard Paragraph Line
                 else -> {
                     Text(
                         text = buildAnnotatedText(line),
@@ -1659,10 +1941,6 @@ private fun RichAiTextContent(
     }
 }
 
-/**
- * Parses markdown style double asterisks (**bold**) into Compose AnnotatedString with FontWeight.Bold
- * without displaying raw asterisk characters.
- */
 private fun buildAnnotatedText(rawText: String): AnnotatedString {
     val builder = AnnotatedString.Builder()
     val parts = rawText.split("**")
@@ -1670,7 +1948,6 @@ private fun buildAnnotatedText(rawText: String): AnnotatedString {
     for (i in parts.indices) {
         val part = parts[i]
         if (i % 2 == 1) {
-            // Inside ** ... ** -> render bold
             builder.pushStyle(
                 androidx.compose.ui.text.SpanStyle(
                     fontWeight = FontWeight.ExtraBold

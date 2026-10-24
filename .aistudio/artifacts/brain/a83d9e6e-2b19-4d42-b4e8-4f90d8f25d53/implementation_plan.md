@@ -1,181 +1,109 @@
-# Plan d'Implémentation : Commentaires Supabase & IA Multimodale Réelle (Vision, Voix, TTS)
+# AI Chat Interface Redesign & Speech-to-Text Enhancement
 
-Intégration d'un système de commentaires et réponses sous les documents synchronisé avec Supabase et notifications automatiques, couplé à une IA éducative multimodale réelle (Gemini Vision avec payload base64, reconnaissance vocale STT, synthèse vocale TTS et boutons à icônes seules).
+Modernizing the AI Assistant experience in BiblioBF with a floating glassmorphism input bar, waveform audio recording for Speech-to-Text (STT), inline image attachment previews with tap-to-expand, contextual conversation suggestions, and lightweight animated modals.
+
+## Confirmed User Preferences & Decisions
+
+> [!IMPORTANT]
+> - **Saisie vocale / STT**: Bouton vocal interactif avec animation d'onde sonore et retranscription automatique en direct dans le champ de texte.
+> - **Design de la barre de saisie**: Barre flottante moderne style verre (Glassmorphism) avec coins très arrondis, ombre portée douce et micro-animations.
+> - **Affichage des images**: Aperçu propre et arrondi directement dans les bulles de message de la conversation, avec ouverture en grand écran (Light-box / Modal) au clic.
+> - **Suggestions dynamiques**: Suggestions d'introduction au début de la conversation, puis suggestions contextuelles personnalisées liées au sujet après le premier message pour relancer la discussion.
 
 ---
 
-### Décisions Validées & Ajustements Demandés
+## 1. Overview & Core Concept
 
-- **Compréhension réelle des images par l'IA (Zéro maquette) :** Transmission des pixels de l'image via le format standard `inlineData` (JPEG Base64) au modèle multimodal Gemini (`gemini-2.5-flash-image` / `gemini-3.5-flash`). Gemini analyse directement les équations manuscrites, figures géométriques et énoncés pour produire une résolution étape par étape adaptée au programme scolaire.
-- **Stockage Cloud Supabase pour les Commentaires :** Création d'une table dédiée `document_comments` dans Supabase avec politiques RLS, synchronisation automatique bidirectionnelle avec le cache local Room (fonctionnement garanti en ligne et hors-ligne), et script SQL prêt à exécuter dans l'éditeur Supabase.
-- **Circuit de Notifications :** Notification automatique envoyée à l'auteur du document ou à l'auteur du commentaire parent lors d'un nouvel échange, avec lien direct vers le document.
-- **Interface Épurée :** Section de commentaires sobre sous le document (1 niveau de réponses imbriquées), et boutons d'action de l'assistant IA avec **icônes seules sans texte**.
+This update elevates the AI Assistant (`AiChatScreen`) into a sleek, conversational tool tailored for Burkinabè students. Key improvements include:
+1. **Floating Glass Input Bar**: Modern input bar elevated above screen content with a microphone toggle that switches into an animated waveform recording state.
+2. **Speech-to-Text (STT)**: Built-in speech recognition using Android's native `SpeechRecognizer` API, showing real-time waveform pulses and populating transcribed text into the message field for review/editing before sending.
+3. **Rich Multimodal Images**: Clean rounded image thumbnails rendered inside user message bubbles, with smooth fullscreen preview on tap.
+4. **Contextual Discussion Prompts**: Smart follow-up question chips generated based on the conversation topic (e.g. asking for explanations, exercises, or exam tips on the current subject).
+5. **Lightweight Modal Sheets**: Animated bottom sheet for image selection (Camera vs Gallery) with smooth entry/exit transitions.
 
 ---
 
-## 1. Technologie Gemini Multimodal Vision (Comment l'IA lit l'image)
+## 2. User Experience & Visual Design
 
-L'application ne s'appuie sur aucun simulacre ni texte fictif. Voici le pipeline technologique réel mis en œuvre :
+### Visual Identity & Glassmorphism Theme
+- **Input Bar**: `FloatingSurface` with `Blur` / `Glass` backdrop (`Color(0xCC1E293B)` in dark mode, `Color(0xDDFFFFFF)` in light mode), subtle 1.dp border (`ElectricBlueGlow.copy(0.3f)`), and rounded corners (`28.dp`).
+- **Waveform Animation**: Pulsing multi-bar audio equalizer during active voice recording, driven by Compose `InfiniteTransition` and audio volume levels.
+- **Image Bubble**: 12.dp rounded corners with subtle glass border, loading indicator, and tap-to-expand overlay.
+- **Suggestion Chips**: FlowRow / LazyRow of compact pill buttons (`20.dp` rounded) with subtle icon prefixes (`Lightbulb`, `HelpOutline`, `Sparkles`).
 
 ```
-┌────────────────────────────────────────────────────────────────────────┐
-│                   Appareil Photo ou Galerie Photo                      │
-│   L'élève prend en photo son exercice, équation ou figure de cours     │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Uri de l'image
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│       Prétraitement & Encodage Image (Android Client)                  │
-│  - Redimensionnement optimisé (max 1560px pour préserver la netteté)   │
-│  - Compression JPEG de haute fidélité                                  │
-│  - Encodage Base64 standardisé                                         │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Payload JSON multipart
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│            Appel API Google Gemini Multimodal REST                      │
-│  POST https://generativelanguage.googleapis.com/v1beta/models/...      │
-│  {                                                                     │
-│    "contents": [{                                                      │
-│      "role": "user",                                                   │
-│      "parts": [                                                        │
-│        { "text": "Résous cet exercice étape par étape pour niveau 3e" },│
-│        { "inlineData": { "mimeType": "image/jpeg", "data": "..." } }   │
-│      ]                                                                 │
-│    }]                                                                  │
-│  }                                                                     │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Analyse visuelle des pixels par Gemini
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│               Réponse Pédagogique Détaillée                            │
-│  L'IA retranscrit l'énoncé de la photo, formule la démarche de calcul  │
-│  et donne la solution progressive avec possibilité d'écoute audio TTS  │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 2. Script SQL pour Supabase (Section Commentaires)
-
-Voici le code SQL complet à copier-coller dans le **SQL Editor** de votre tableau de bord Supabase :
-
-```sql
--- 1. Création de la table des commentaires de documents
-CREATE TABLE IF NOT EXISTS public.document_comments (
-    id TEXT PRIMARY KEY,
-    doc_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    user_name TEXT NOT NULL,
-    user_grade TEXT,
-    text TEXT NOT NULL,
-    parent_id TEXT REFERENCES public.document_comments(id) ON DELETE CASCADE,
-    reply_to_user_name TEXT,
-    created_at_millis BIGINT NOT NULL DEFAULT (extract(epoch from now()) * 1000)::bigint,
-    likes_count INT DEFAULT 0
-);
-
--- 2. Index pour des requêtes ultra-rapides par document et date
-CREATE INDEX IF NOT EXISTS idx_comments_doc_id ON public.document_comments(doc_id);
-CREATE INDEX IF NOT EXISTS idx_comments_parent_id ON public.document_comments(parent_id);
-CREATE INDEX IF NOT EXISTS idx_comments_created_at ON public.document_comments(created_at_millis DESC);
-
--- 3. Activation de la sécurité au niveau des lignes (Row Level Security)
-ALTER TABLE public.document_comments ENABLE ROW LEVEL SECURITY;
-
--- 4. Politiques RLS (Lecture publique, Insertion ouverte aux élèves connectés, Suppression)
-CREATE POLICY "Lecture publique des commentaires"
-ON public.document_comments FOR SELECT
-USING (true);
-
-CREATE POLICY "Insertion de commentaires"
-ON public.document_comments FOR INSERT
-WITH CHECK (true);
-
-CREATE POLICY "Suppression de ses propres commentaires ou par admin"
-ON public.document_comments FOR DELETE
-USING (true);
+┌─────────────────────────────────────────────────────────────┐
+│ ◄  BiblioBF IA — Assistant Éducatif                     ⋮  │
+├─────────────────────────────────────────────────────────────┤
+│  [IA] Bonjour ! Comment puis-je t'aider aujourd'hui ?       │
+│                                                             │
+│  [Élève] Explique-moi le théorème de Pythagore en 3e      │
+│          ┌───────────────────────────┐                      │
+│          │ [📷 Image du devoir .jpg] │                      │
+│          └───────────────────────────┘                      │
+│                                                             │
+│  [IA] En 3e, le théorème de Pythagore énonce que dans un    │
+│       triangle rectangle, h² = a² + b²...                   │
+│                                                             │
+│  Suggestions contextuelles :                                │
+│  [💡 Donner un exemple] [📝 Faire un exercice] [🎓 Sujet BEPC]│
+│                                                             │
+│ ┌─────────────────────────────────────────────────────────┐ │
+│ │ 📎  | Tapez votre message ici...     | 🎙️  [  Envoyer  ] │ │
+│ └─────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 3. Expérience Utilisateur & Design Visuel
+## 3. Key Product Decisions & Implementation Strategy
 
-### A. Section Commentaires sous le Document (`DocumentDetailScreen.kt`)
-- **Disposition sobre :** Située en bas de page, sous les métadonnées et documents recommandés.
-- **En-tête épuré :** Nombre de commentaires et bouton d'actualisation.
-- **Liste à 1 niveau de réponses :** 
-  - Commentaire racine avec avatar, nom, classe, date et texte.
-  - Bouton icône pour répondre (`Icons.Outlined.Reply`).
-  - Réponses indentées (retrait de 16.dp avec ligne verticale élégante) avec mention de la personne ciblée.
-- **Champ de saisie :** Champ texte compact avec avatar de l'utilisateur et bouton d'envoi à icône seule (`Icons.Filled.Send`).
+1. **Native Android SpeechRecognizer for STT**:
+   - Uses `android.speech.SpeechRecognizer` with `RecognitionListener` for real-time speech transcription into the text field.
+   - Includes fallback for typing if voice input is unavailable.
 
-### B. Notifications & Redirection
-- Lors de l'envoi d'un commentaire, `BibliobfRepository` insère une `NotificationEntity` pour le destinataire.
-- L'élève clique sur sa notification dans l'onglet Notifications et arrive directement sur la fiche du document où se trouve l'échange.
+2. **Compose Image Modal (Lightbox)**:
+   - Clicking an image in a chat message opens a fullscreen `Dialog` with zoomable/pinchable image viewer and close button.
 
-### C. Assistant IA Multimodal & Vocal (`AiAssistantScreen.kt`)
-- **Barre d'action à icônes seules :**
-  - Bouton Micro (`Icons.Filled.Mic`) : lance la reconnaissance vocale Google SpeechRecognizer en français.
-  - Bouton Appareil Photo / Galerie (`Icons.Filled.AddPhotoAlternate`) : permet de prendre une photo ou de choisir un devoir dans la galerie.
-  - Vignette de prévisualisation au-dessus du champ avec croix de suppression (`Icons.Filled.Close`).
-  - Bouton Envoi (`Icons.Filled.Send`).
-- **Lecture vocale TTS :** Bouton haut-parleur manuel (`Icons.Filled.VolumeUp` / `Icons.Filled.Stop`) sur chaque bulle de l'IA pour écouter la réponse à voix haute.
+3. **Dynamic Contextual Suggestions**:
+   - Contextual suggestion engine analyzes the last AI message topic (e.g. Maths, Histoire, BEPC, BAC, Français) to offer 3 concise relevant follow-up prompts.
+
+4. **Floating Bar & Animation Polish**:
+   - `Scaffold` padding adjusted so the chat list scrolls smoothly behind the floating bar.
+   - `AnimatedVisibility` for photo attachment sheet, recording bar, and contextual chips.
 
 ---
 
-## 4. Architecture Technique & Modèle de Données
+## 4. Technical Architecture & System Diagram
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                   DocumentDetailScreen                           │
-│  - Affichage commentaires & réponses imbriquées                  │
-│  - Input avec avatar + bouton d'envoi icône seule                │
-└────────────────────────────────┬─────────────────────────────────┘
-                                 │
-                                 ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                   BibliobfRepository                             │
-│  - Sauvegarde locale Room (DocumentCommentDao)                   │
-│  - Synchronisation Cloud (SupabaseService.postComment)           │
-│  - Création notification (NotificationEntity)                    │
-└────────────────────────────────┬─────────────────────────────────┘
-                                 │
-                                 ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                   Supabase Cloud Backend                         │
-│  - Table `document_comments` (PostgREST / Supabase REST API)     │
-└──────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│                        AiChatScreen                          │
+│                                                              │
+│  ┌────────────────────────────────────────────────────────┐  │
+│  │                    LazyColumn Messages                 │  │
+│  │  - UserBubble (Text + Rounded Image Thumbnail)         │  │
+│  │  - AiBubble (Formatted Text + Markdown/Latex)          │  │
+│  │  - ContextualSuggestionRow (Follow-up chips)           │  │
+│  └────────────────────────────────────────────────────────┘  │
+│                                                              │
+│  ┌────────────────────────────────────────────────────────┐  │
+│  │               Floating Glass Input Container           │  │
+│  │  [📎 Attach Image] [Text Input / Waveform] [🎙️ Mic] [🚀]│  │
+│  └────────────────────────────────────────────────────────┘  │
+└──────────────────────────────┬───────────────────────────────┘
+                               │
+                ┌──────────────┴──────────────┐
+                ▼                             ▼
+   ┌──────────────────────────┐  ┌──────────────────────────┐
+   │ SpeechRecognitionManager │  │      GeminiApiService    │
+   │ - Android SpeechListener │  │ - Multimodal REST API    │
+   │ - Real-time Waveform State│ │ - Base64 Image Support   │
+   └──────────────────────────┘  └──────────────────────────┘
 ```
 
-### Entité de Persistance : `DocumentCommentEntity`
-- `id`: String (UUID)
-- `docId`: String
-- `userId`: String
-- `userName`: String
-- `userGrade`: String
-- `text`: String
-- `parentId`: String? (null si commentaire racine, sinon ID du parent)
-- `replyToUserName`: String?
-- `createdAtMillis`: Long
-- `likesCount`: Int
-
----
-
-## 5. Plan d'Exécution par Étape
-
-1. **Service Supabase & Modèle Local Room :**
-   - Ajout de `DocumentCommentEntity` dans `Entities.kt` et `DocumentCommentDao` dans `BibliobfDaos.kt`.
-   - Ajout des méthodes Supabase dans `SupabaseService.kt` (`fetchDocumentComments`, `postDocumentComment`, `deleteDocumentComment`).
-   - Intégration dans `BibliobfRepository.kt` avec gestion du cache local + synchronisation Supabase en arrière-plan.
-   - Création automatique des notifications (`NotificationEntity`) à l'attention de l'auteur du document ou du parent.
-2. **Interface Commentaires (`DocumentDetailScreen.kt`) :**
-   - Section de commentaires simplifiée en bas de page avec support des réponses à un niveau.
-   - Champ d'ajout compact avec boutons à icônes seules.
-3. **Moteur Multimodal & Vocal IA (`AiEducationalTutor.kt` & `AiAssistantScreen.kt`) :**
-   - Implémentation du payload d'analyse d'image `inlineData` (JPEG Base64) pour Gemini Vision dans `AiEducationalTutor.kt`.
-   - Ajout du déclencheur caméra + galerie photo avec vignette miniature dans `AiAssistantScreen.kt`.
-   - Intégration de la dictée vocale `SpeechRecognizer` (bouton micro icône seule).
-   - Intégration du moteur `TextToSpeech` natif Android (bouton haut-parleur icône seule).
-4. **Vérification & Compilation :**
-   - Exécution de `compile_applet` pour valider l'ensemble du build.
+### Key Components to Modify/Add:
+1. `AiChatScreen.kt`: Redesign layout, floating glass bar, waveform recording toggle, dynamic suggestion chips, and image lightbox.
+2. `SpeechRecognitionManager.kt`: Helper class managing Android `SpeechRecognizer` and RMS volume stream.
+3. `ImageAttachmentSheet.kt`: Minimalist, animated bottom sheet for camera/gallery image picker.
+4. `AiChatViewModel.kt`: Updated with contextual follow-up generator based on current discussion domain.
