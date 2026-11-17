@@ -65,21 +65,22 @@ class CloudSyncWorker(
                 sentNotificationLogDao = db.sentNotificationLogDao(),
                 supabaseService = supabase,
                 subjectDao = db.subjectDao(),
-                documentCommentDao = db.documentCommentDao()
+                documentRequestDao = db.documentRequestDao(),
+                documentCommentDao = db.documentCommentDao(),
+                context = applicationContext,
+                dailyActivityDao = db.dailyActivityDao()
             )
 
             val syncedCount = repo.syncFromCloud()
             val activeStoredId = try {
-                val authPrefs = applicationContext.getSharedPreferences("bibliobf_auth", android.content.Context.MODE_PRIVATE)
-                authPrefs.getString("current_user_id", null)
+                val authPrefs = applicationContext.getSharedPreferences("bibliobf_auth_prefs", android.content.Context.MODE_PRIVATE)
+                val legacyPrefs = applicationContext.getSharedPreferences("bibliobf_auth", android.content.Context.MODE_PRIVATE)
+                authPrefs.getString("current_user_id", null) ?: legacyPrefs.getString("current_user_id", null)
             } catch (_: Exception) {
                 null
             }
-            val activeUser = (if (activeStoredId != null) db.userDao().getUserDirect(activeStoredId) else null)
-                ?: db.userDao().getAllUsersDirect().firstOrNull()
-            if (activeUser != null) {
-                repo.syncBroadcastNotifications(applicationContext, activeUser)
-            }
+            val activeUser = if (!activeStoredId.isNullOrBlank()) db.userDao().getUserDirect(activeStoredId) else null
+            repo.syncBroadcastNotifications(applicationContext, activeUser)
             Log.d(TAG, "Synchronisation terminée avec succès : $syncedCount documents et notifications vérifiées.")
             Result.success()
         } catch (e: Exception) {

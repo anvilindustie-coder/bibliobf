@@ -45,14 +45,19 @@ import kotlinx.coroutines.launch
 @Composable
 fun NovelsScreen(
     repository: BibliobfRepository,
+    authRepository: com.example.data.repository.AuthRepository? = null,
     initialGenre: String? = null,
     onNavigateBack: () -> Unit,
     onNavigateToDetail: (String) -> Unit,
     onNavigateToReader: (String) -> Unit,
     onNavigateToUploadNovel: () -> Unit
 ) {
+    val currentUser by authRepository?.getCurrentUserFlow()?.collectAsStateWithLifecycle(initialValue = null)
+        ?: remember { mutableStateOf(null) }
+    val userId = currentUser?.id ?: "student_mohamed_1"
+
     val allDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
-    val favoritesList by repository.getUserFavoriteDocIds("student_mohamed_1").collectAsStateWithLifecycle(initialValue = emptyList())
+    val favoritesList by repository.getUserFavoriteDocIds(userId).collectAsStateWithLifecycle(initialValue = emptyList())
     val favorites = remember(favoritesList) { favoritesList.toSet() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -87,6 +92,8 @@ fun NovelsScreen(
             matchesGenre && matchesSearch
         }
     }
+
+    val chunkedNovels = remember(filteredNovels) { filteredNovels.chunked(2) }
 
     // Novels recommended by series A / literary students
     val literaryRecommended = remember(allNovels) {
@@ -135,17 +142,6 @@ fun NovelsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onNavigateToUploadNovel,
-                containerColor = BibliobfGreenPrimary,
-                contentColor = Color.White,
-                shape = RoundedCornerShape(16.dp),
-                icon = { Icon(Icons.Filled.AutoStories, contentDescription = null) },
-                text = { Text("Proposer un roman", fontWeight = FontWeight.Bold) },
-                modifier = Modifier.testTag("fab_propose_novel")
             )
         }
     ) { paddingValues ->
@@ -350,7 +346,7 @@ fun NovelsScreen(
                                         onClick = { onNavigateToDetail(novel.id) },
                                         onToggleFavorite = {
                                             coroutineScope.launch {
-                                                repository.toggleFavorite("student_mohamed_1", novel.id)
+                                                repository.toggleFavorite(userId, novel.id)
                                             }
                                         },
                                         modifier = Modifier.width(160.dp)
@@ -401,7 +397,7 @@ fun NovelsScreen(
                                         onClick = { onNavigateToDetail(novel.id) },
                                         onToggleFavorite = {
                                             coroutineScope.launch {
-                                                repository.toggleFavorite("student_mohamed_1", novel.id)
+                                                repository.toggleFavorite(userId, novel.id)
                                             }
                                         },
                                         modifier = Modifier.width(160.dp)
@@ -471,18 +467,31 @@ fun NovelsScreen(
                     }
                 }
             } else {
-                items(filteredNovels, key = { it.id }) { novel ->
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
-                        CompactBookRowItem(
-                            document = novel,
-                            isFavorite = novel.id in favorites,
-                            onClick = { onNavigateToDetail(novel.id) },
-                            onToggleFavorite = {
-                                coroutineScope.launch {
-                                    repository.toggleFavorite("student_mohamed_1", novel.id)
-                                }
+                items(chunkedNovels, key = { pair -> "novel_row_${pair.first().id}" }) { pair ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        for (novel in pair) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                BookCoverCard(
+                                    document = novel,
+                                    isFavorite = novel.id in favorites,
+                                    onClick = { onNavigateToDetail(novel.id) },
+                                    onToggleFavorite = {
+                                        coroutineScope.launch {
+                                            repository.toggleFavorite(userId, novel.id)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                        )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }

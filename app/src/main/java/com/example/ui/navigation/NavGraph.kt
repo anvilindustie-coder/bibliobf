@@ -1,15 +1,22 @@
 package com.example.ui.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.ThemeState
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -25,6 +32,7 @@ import com.example.ui.screens.assistant.AiAssistantScreen
 import com.example.ui.screens.auth.AuthScreen
 import com.example.ui.screens.detail.DocumentDetailScreen
 import com.example.ui.screens.home.HomeScreen
+import com.example.ui.screens.learn.LearnHubScreen
 import com.example.ui.screens.library.LibraryScreen
 import com.example.ui.screens.notifications.NotificationsScreen
 import com.example.ui.screens.novels.NovelsScreen
@@ -51,21 +59,67 @@ fun BibliobfNavGraph(
     val currentUser by authRepository.getCurrentUserFlow().collectAsState(initial = null)
     val sharedUris by com.example.util.SharedImportManager.pendingSharedUris.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // Direct routing if documents are shared from outside the application
-    LaunchedEffect(sharedUris.size) {
-        if (sharedUris.isNotEmpty()) {
-            val user = currentUser ?: authRepository.getCurrentUser()
-            if (user?.role == "ADMIN") {
-                navController.navigate(Screen.AdminDashboard.route) {
-                    launchSingleTop = true
-                }
-            } else {
-                navController.navigate(Screen.Upload.createRoute(false, false)) {
-                    launchSingleTop = true
+    // Panneau de vérification et de choix de catégorie avant importation des documents partagés de l'extérieur
+    if (sharedUris.isNotEmpty()) {
+        com.example.ui.components.SharedImportVerificationSheet(
+            uris = sharedUris,
+            currentUser = currentUser,
+            repository = repository,
+            onDismiss = {
+                com.example.util.SharedImportManager.clearPending()
+            },
+            onImportCompleted = { count, isNovels ->
+                if (isNovels) {
+                    navController.navigate(Screen.Novels.route) {
+                        launchSingleTop = true
+                    }
+                } else {
+                    navController.navigate(Screen.Library.route) {
+                        launchSingleTop = true
+                    }
                 }
             }
+        )
+    }
+
+    val isHomePopupActive by com.example.util.UiOverlayCoordinator.isHomePopupActive.collectAsStateWithLifecycle()
+
+    LaunchedEffect(currentUser?.id) {
+        if (com.example.util.UiOverlayCoordinator.isWithinPostAuthGrace(currentUser?.id)) {
+            repository.clearNewlyUnlockedBadge()
         }
     }
+
+    // Pop-up de célébration animée pour les trophées réels débloqués (jamais superposé aux modales d'accueil ou écrans d'auth)
+    val newlyUnlockedBadge by repository.newlyUnlockedBadgeFlow.collectAsStateWithLifecycle()
+    val isAuthOrOnboardingRoute = currentRoute == null ||
+        currentRoute == Screen.Splash.route ||
+        currentRoute == Screen.Welcome.route ||
+        currentRoute == Screen.Auth.route ||
+        currentRoute.startsWith("auth") ||
+        currentRoute == Screen.ProfileSetup.route
+    val canShowBadgeCelebration = newlyUnlockedBadge != null &&
+        !isHomePopupActive &&
+        sharedUris.isEmpty() &&
+        !showGradePicker &&
+        !isAuthOrOnboardingRoute
+
+    if (canShowBadgeCelebration) {
+        newlyUnlockedBadge?.let { badge ->
+            com.example.ui.components.BadgeCelebrationDialog(
+                badge = badge,
+                onDismiss = {
+                    repository.clearNewlyUnlockedBadge()
+                }
+            )
+        }
+    }
+
+    val navBlurRadius by animateDpAsState(
+        targetValue = if (canShowBadgeCelebration || sharedUris.isNotEmpty() || showGradePicker) 14.dp else 0.dp,
+        animationSpec = tween(250),
+        label = "nav_modal_blur"
+    )
 
     // Direct routing to document when tapped from a smart notification
     val pendingNotifDocId by com.example.util.PendingNotificationManager.pendingDocId.collectAsStateWithLifecycle()
@@ -90,66 +144,39 @@ fun BibliobfNavGraph(
         currentRoute == Screen.Upload.route ||
         currentRoute.startsWith("upload") ||
         currentRoute == Screen.Library.route ||
+        currentRoute == Screen.Learn.route ||
         currentRoute == Screen.Profile.route
     )
 
     Scaffold(
+        modifier = Modifier.blur(navBlurRadius),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         bottomBar = {
             if (shouldShowBottomBar) {
                 BibliobfBottomBar(
                     currentRoute = currentRoute,
                     onNavigate = { route ->
-                        when (route) {
-                            "home", Screen.Home.route -> {
-                                if (currentRoute != Screen.Home.route) {
-                                    navController.navigate(Screen.Home.route) {
-                                        popUpTo(Screen.Home.route) { inclusive = false }
-                                        launchSingleTop = true
-                                    }
-                                }
+                        val targetRoute = when (route) {
+                            "home", Screen.Home.route -> Screen.Home.route
+                            "search", Screen.Search.route -> Screen.Search.createRoute()
+                            "upload", Screen.Upload.route -> Screen.Upload.createRoute()
+                            "library", Screen.Library.route -> Screen.Library.route
+                            "learn", Screen.Learn.route -> Screen.Learn.route
+                            "profile", Screen.Profile.route -> Screen.Profile.route
+                            else -> route
+                        }
+                        if (currentRoute != targetRoute) {
+                            val anchorRoute = try {
+                                navController.getBackStackEntry(Screen.Home.route).destination.id
+                            } catch (_: IllegalArgumentException) {
+                                navController.graph.findStartDestination().id
                             }
-                            "search", Screen.Search.route -> {
-                                if (currentRoute != Screen.Search.route && currentRoute?.startsWith("search") != true) {
-                                    navController.navigate(Screen.Search.createRoute()) {
-                                        popUpTo(Screen.Home.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
+                            navController.navigate(targetRoute) {
+                                popUpTo(anchorRoute) {
+                                    saveState = true
                                 }
-                            }
-                            "upload", Screen.Upload.route -> {
-                                if (currentRoute != Screen.Upload.route && currentRoute?.startsWith("upload") != true) {
-                                    navController.navigate(Screen.Upload.createRoute()) {
-                                        popUpTo(Screen.Home.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            }
-                            "library", Screen.Library.route -> {
-                                if (currentRoute != Screen.Library.route) {
-                                    navController.navigate(Screen.Library.route) {
-                                        popUpTo(Screen.Home.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            }
-                            "profile", Screen.Profile.route -> {
-                                if (currentRoute != Screen.Profile.route) {
-                                    navController.navigate(Screen.Profile.route) {
-                                        popUpTo(Screen.Home.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            }
-                            else -> {
-                                navController.navigate(route) {
-                                    popUpTo(Screen.Home.route) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
+                                launchSingleTop = true
+                                restoreState = true
                             }
                         }
                     }
@@ -162,9 +189,18 @@ fun BibliobfNavGraph(
                 .fillMaxSize()
                 .padding(bottom = if (shouldShowBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
         ) {
+            val reduceAnim = ThemeState.reduceAnimations
             NavHost(
                 navController = navController,
-                startDestination = startDestination
+                startDestination = startDestination,
+                enterTransition = {
+                    if (reduceAnim) EnterTransition.None
+                    else androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(220))
+                },
+                exitTransition = {
+                    if (reduceAnim) ExitTransition.None
+                    else androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(180))
+                }
             ) {
                 // -------------------------------------------------------------
                 // 0. ANIMATED SPLASH SCREEN
@@ -403,6 +439,28 @@ fun BibliobfNavGraph(
                 }
 
                 // -------------------------------------------------------------
+                // 7b. APPRENDRE / COURS VIDÉOS & TESTS
+                // -------------------------------------------------------------
+                composable(Screen.Learn.route) {
+                    LearnHubScreen(
+                        repository = repository,
+                        authRepository = authRepository,
+                        onNavigateToAssistant = {
+                            navController.navigate(Screen.AiAssistant.createRoute())
+                        },
+                        onNavigateToProfile = {
+                            navController.navigate(Screen.Profile.route)
+                        },
+                        onNavigateToNotifications = {
+                            navController.navigate(Screen.Notifications.route)
+                        },
+                        onNavigateToDoc = { docId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                        }
+                    )
+                }
+
+                // -------------------------------------------------------------
                 // 8. PROFILE & STATS
                 // -------------------------------------------------------------
                 composable(Screen.Profile.route) {
@@ -436,6 +494,7 @@ fun BibliobfNavGraph(
                             navController.navigate(Screen.AdminDashboard.route)
                         },
                         onSignOut = {
+                            com.example.ui.screens.home.HomeViewModel.clearCachedState()
                             authRepository.signOut()
                             navController.navigate(Screen.Welcome.route) {
                                 popUpTo(0) { inclusive = true }
@@ -449,7 +508,22 @@ fun BibliobfNavGraph(
                 // -------------------------------------------------------------
                 composable(Screen.About.route) {
                     AboutScreen(
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToLibrary = {
+                            navController.navigate(Screen.Library.route) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateToAssistant = {
+                            navController.navigate(Screen.AiAssistant.createRoute()) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateToLearn = {
+                            navController.navigate(Screen.Learn.route) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 
@@ -460,7 +534,8 @@ fun BibliobfNavGraph(
                     route = Screen.DocumentDetail.route,
                     arguments = listOf(navArgument("docId") { type = NavType.StringType })
                 ) { backStackEntry ->
-                    val docId = backStackEntry.arguments?.getString("docId") ?: ""
+                    val rawDocId = backStackEntry.arguments?.getString("docId") ?: ""
+                    val docId = android.net.Uri.decode(rawDocId)
                     DocumentDetailScreen(
                         docId = docId,
                         repository = repository,
@@ -468,6 +543,9 @@ fun BibliobfNavGraph(
                         onNavigateBack = { navController.popBackStack() },
                         onNavigateToReader = { id, page ->
                             navController.navigate(Screen.PdfReader.createRoute(id, page))
+                        },
+                        onNavigateToCorrection = { id, corrIdx ->
+                            navController.navigate(Screen.PdfReader.createRoute(id, page = 1, correctionIndex = corrIdx))
                         },
                         onNavigateToAiAssistant = { id, q ->
                             navController.navigate(Screen.AiAssistant.createRoute(id, q))
@@ -488,14 +566,21 @@ fun BibliobfNavGraph(
                         navArgument("page") {
                             type = NavType.IntType
                             defaultValue = 1
+                        },
+                        navArgument("correction") {
+                            type = NavType.IntType
+                            defaultValue = -1
                         }
                     )
                 ) { backStackEntry ->
-                    val docId = backStackEntry.arguments?.getString("docId") ?: ""
+                    val rawDocId = backStackEntry.arguments?.getString("docId") ?: ""
+                    val docId = android.net.Uri.decode(rawDocId)
                     val page = backStackEntry.arguments?.getInt("page") ?: 1
+                    val correctionParam = backStackEntry.arguments?.getInt("correction") ?: -1
                     PdfReaderScreen(
                         docId = docId,
                         initialPage = page,
+                        initialCorrectionIndex = correctionParam.takeIf { it >= 0 },
                         repository = repository,
                         authRepository = authRepository,
                         onNavigateBack = { navController.popBackStack() },
@@ -530,7 +615,13 @@ fun BibliobfNavGraph(
                         initialQuestion = question,
                         repository = repository,
                         authRepository = authRepository,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDocument = { targetDocId ->
+                            navController.navigate(Screen.DocumentDetail.createRoute(targetDocId))
+                        },
+                        onNavigateToReader = { targetDocId, page ->
+                            navController.navigate(Screen.PdfReader.createRoute(targetDocId, page))
+                        }
                     )
                 }
 
@@ -563,6 +654,7 @@ fun BibliobfNavGraph(
                     val g = backStackEntry.arguments?.getString("genre")?.ifBlank { null }
                     NovelsScreen(
                         repository = repository,
+                        authRepository = authRepository,
                         initialGenre = g,
                         onNavigateBack = { navController.popBackStack() },
                         onNavigateToDetail = { docId ->
@@ -594,6 +686,7 @@ fun BibliobfNavGraph(
                         },
                         onSignOut = {
                             coroutineScope.launch {
+                                com.example.ui.screens.home.HomeViewModel.clearCachedState()
                                 authRepository.signOut()
                                 navController.navigate(Screen.Welcome.route) {
                                     popUpTo(0) { inclusive = true }

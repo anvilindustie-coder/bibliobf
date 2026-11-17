@@ -121,7 +121,8 @@ class FirebaseService(private val context: Context) {
                 "isVerifiedByAdmin" to document.isVerifiedByAdmin,
                 "isHidden" to document.isHidden,
                 "publicationDateMillis" to document.publicationDateMillis,
-                "pdfSamplePagesJson" to document.pdfSamplePagesJson
+                "pdfSamplePagesJson" to document.pdfSamplePagesJson,
+                "correctionsJson" to document.correctionsJson
             )
             db.collection("bibliobf_documents")
                 .document(document.id)
@@ -157,6 +158,7 @@ class FirebaseService(private val context: Context) {
                 val isHidden = doc.getBoolean("isHidden") ?: false
                 val pubDate = doc.getLong("publicationDateMillis") ?: System.currentTimeMillis()
                 val pdfSampleJson = doc.getString("pdfSamplePagesJson") ?: ""
+                val correctionsJson = doc.getString("correctionsJson")
 
                 DocumentEntity(
                     id = id,
@@ -178,7 +180,8 @@ class FirebaseService(private val context: Context) {
                     isVerifiedByAdmin = isVerified,
                     isHidden = isHidden,
                     publicationDateMillis = pubDate,
-                    pdfSamplePagesJson = pdfSampleJson
+                    pdfSamplePagesJson = pdfSampleJson,
+                    correctionsJson = correctionsJson
                 )
             } ?: emptyList()
         } catch (e: Exception) {

@@ -18,5 +18,9 @@ object SharedImportManager {
         return current
     }
 
+    fun clearPending() {
+        _pendingSharedUris.value = emptyList()
+    }
+
     fun hasPending(): Boolean = _pendingSharedUris.value.isNotEmpty()
 }

@@ -21,6 +21,9 @@ interface UserDao {
     @Query("SELECT * FROM users WHERE LOWER(fullName) = LOWER(:name) LIMIT 1")
     suspend fun getUserByName(name: String): UserEntity?
 
+    @Query("SELECT * FROM users WHERE LOWER(fullName) = LOWER(:name)")
+    suspend fun getUsersByNameDirect(name: String): List<UserEntity>
+
     @Query("SELECT * FROM users WHERE LOWER(fullName) = LOWER(:name) AND password = :password LIMIT 1")
     suspend fun getUserByNameAndPassword(name: String, password: String): UserEntity?
 
@@ -66,6 +69,12 @@ interface UserDao {
     @Query("UPDATE users SET preferredSubjects = :preferredSubjects, readingGoalPagesPerWeek = :goal WHERE id = :userId")
     suspend fun updateStudyGoals(userId: String, preferredSubjects: String, goal: Int)
 
+    @Query("UPDATE users SET password = :passwordHash WHERE id = :userId")
+    suspend fun updatePassword(userId: String, passwordHash: String)
+
+    @Query("UPDATE users SET secretQuestion = :secretQuestion, secretAnswerHash = :secretAnswerHash WHERE id = :userId")
+    suspend fun updateSecretRecovery(userId: String, secretQuestion: String, secretAnswerHash: String)
+
     @Query("UPDATE users SET fullName = :name, gradeLevel = :grade, schoolName = :school, city = :city, seriesOrOption = :series, preferredSubjects = :preferredSubjects, isProfileCompleted = 1 WHERE id = :userId")
     suspend fun updateFullProfile(
         userId: String,
@@ -95,11 +104,11 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE id = :docId")
     suspend fun getDocumentByIdDirect(docId: String): DocumentEntity?
 
-    // Recommendations tailored by user's grade level
-    @Query("SELECT * FROM documents WHERE gradeLevel = :gradeLevel AND isHidden = 0 ORDER BY downloadCount DESC, publicationDateMillis DESC LIMIT :limit")
+    // Recommendations tailored by user's grade level (supports multi-class tags like "Terminale C • Terminale D")
+    @Query("SELECT * FROM documents WHERE (gradeLevel = :gradeLevel OR gradeLevel LIKE '%' || :gradeLevel || '%') AND isHidden = 0 ORDER BY downloadCount DESC, publicationDateMillis DESC LIMIT :limit")
     fun getRecommendedForGrade(gradeLevel: String, limit: Int = 10): Flow<List<DocumentEntity>>
 
-    @Query("SELECT * FROM documents WHERE gradeLevel = :gradeLevel AND isHidden = 0 ORDER BY publicationDateMillis DESC")
+    @Query("SELECT * FROM documents WHERE (gradeLevel = :gradeLevel OR gradeLevel LIKE '%' || :gradeLevel || '%') AND isHidden = 0 ORDER BY publicationDateMillis DESC")
     suspend fun getVerifiedDocumentsForGradeDirect(gradeLevel: String): List<DocumentEntity>
 
     @Query("SELECT * FROM documents WHERE isHidden = 0 AND publicationDateMillis > :sinceMillis ORDER BY publicationDateMillis DESC")
@@ -263,7 +272,7 @@ interface ReadingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveReadingProgress(progress: ReadingProgressEntity)
 
-    @Query("SELECT COUNT(*) FROM reading_progress WHERE userId = :userId")
+    @Query("SELECT COUNT(*) FROM reading_progress WHERE userId = :userId AND docId NOT LIKE 'app_study_session_%'")
     fun getReadDocumentsCount(userId: String): Flow<Int>
 
     @Query("SELECT SUM(lastPageRead) FROM reading_progress WHERE userId = :userId")
@@ -275,7 +284,7 @@ interface ReadingDao {
     @Query("SELECT COALESCE(SUM(readingTimeSeconds), 0) FROM reading_progress")
     fun getTotalReadingTimeAllUsers(): Flow<Long>
 
-    @Query("SELECT COUNT(*) FROM reading_progress")
+    @Query("SELECT COUNT(*) FROM reading_progress WHERE docId NOT LIKE 'app_study_session_%'")
     fun getTotalReadCountAllUsers(): Flow<Int>
 
     @Query("SELECT COUNT(DISTINCT userId) FROM reading_progress")
@@ -284,7 +293,7 @@ interface ReadingDao {
     @Query("SELECT COALESCE(SUM(readingTimeSeconds), 0) FROM reading_progress WHERE userId = :userId")
     suspend fun getUserReadingTimeDirect(userId: String): Int
 
-    @Query("SELECT COUNT(*) FROM reading_progress WHERE userId = :userId")
+    @Query("SELECT COUNT(*) FROM reading_progress WHERE userId = :userId AND docId NOT LIKE 'app_study_session_%'")
     suspend fun getUserReadCountDirect(userId: String): Int
 
     @Query("SELECT MAX(lastReadTimestamp) FROM reading_progress WHERE userId = :userId")
@@ -431,6 +440,12 @@ interface BadgeDao {
     @Query("UPDATE badges SET currentProgress = :progress, isUnlocked = CASE WHEN :progress >= targetThreshold THEN 1 ELSE isUnlocked END, unlockedAt = CASE WHEN :progress >= targetThreshold AND isUnlocked = 0 THEN :now ELSE unlockedAt END WHERE code = :code")
     suspend fun updateBadgeProgress(code: String, progress: Int, now: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM badges")
+    suspend fun getAllBadgesDirect(): List<BadgeEntity>
+
+    @Query("DELETE FROM badges WHERE code = 'WELCOME_BF' OR id = 'badge_welcome'")
+    suspend fun deleteWelcomeBadge()
+
     @Query("SELECT * FROM badges WHERE code = :code LIMIT 1")
     suspend fun getBadgeByCode(code: String): BadgeEntity?
 
@@ -463,6 +478,9 @@ interface NotificationDao {
 
     @Query("DELETE FROM notifications WHERE id = :notificationId")
     suspend fun deleteNotification(notificationId: String)
+
+    @Query("DELETE FROM notifications WHERE userId = :userId")
+    suspend fun deleteAllNotificationsForUser(userId: String)
 }
 
 @Dao
@@ -499,6 +517,9 @@ interface ChatMessageDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: ChatMessageEntity)
+
+    @Query("UPDATE chat_messages SET text = :newText WHERE id = :messageId")
+    suspend fun updateMessageText(messageId: String, newText: String)
 
     @Query("DELETE FROM chat_messages WHERE userId = :userId")
     suspend fun clearHistoryForUser(userId: String)
@@ -601,6 +622,12 @@ interface DocumentRequestDao {
     @Query("SELECT * FROM document_requests WHERE studentId = :studentId ORDER BY requestedAt DESC")
     fun getRequestsForStudent(studentId: String): Flow<List<DocumentRequestEntity>>
 
+    @Query("SELECT * FROM document_requests WHERE studentId = :studentId ORDER BY requestedAt DESC")
+    suspend fun getRequestsForStudentDirect(studentId: String): List<DocumentRequestEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRequests(requests: List<DocumentRequestEntity>)
+
     @Query("SELECT * FROM document_requests WHERE studentId = :studentId AND status = 'FULFILLED' AND isNotified = 0")
     suspend fun getUnnotifiedFulfilledRequests(studentId: String): List<DocumentRequestEntity>
 
@@ -640,4 +667,201 @@ interface DocumentCommentDao {
     @Query("DELETE FROM document_comments WHERE id = :commentId OR parentId = :commentId")
     suspend fun deleteComment(commentId: String)
 }
+
+@Dao
+interface EducationalVideoDao {
+    @Query("SELECT * FROM educational_videos ORDER BY createdAt DESC")
+    fun getAllVideos(): Flow<List<EducationalVideoEntity>>
+
+    @Query("SELECT * FROM educational_videos ORDER BY createdAt DESC")
+    suspend fun getAllVideosDirect(): List<EducationalVideoEntity>
+
+    @Query("SELECT * FROM educational_videos WHERE gradeLevel = :grade ORDER BY createdAt DESC")
+    fun getVideosByGrade(grade: String): Flow<List<EducationalVideoEntity>>
+
+    @Query("SELECT * FROM educational_videos WHERE subject = :subject ORDER BY createdAt DESC")
+    fun getVideosBySubject(subject: String): Flow<List<EducationalVideoEntity>>
+
+    @Query("SELECT * FROM educational_videos WHERE gradeLevel = :grade AND subject = :subject ORDER BY createdAt DESC")
+    fun getVideosByGradeAndSubject(grade: String, subject: String): Flow<List<EducationalVideoEntity>>
+
+    @Query("SELECT * FROM educational_videos WHERE LOWER(title) LIKE '%' || LOWER(:query) || '%' OR LOWER(subject) LIKE '%' || LOWER(:query) || '%' OR LOWER(summaryText) LIKE '%' || LOWER(:query) || '%' ORDER BY createdAt DESC")
+    fun searchVideos(query: String): Flow<List<EducationalVideoEntity>>
+
+    @Query("SELECT * FROM educational_videos WHERE LOWER(title) LIKE '%' || LOWER(:query) || '%' OR LOWER(subject) LIKE '%' || LOWER(:query) || '%' LIMIT :limit")
+    suspend fun searchVideosDirect(query: String, limit: Int = 10): List<EducationalVideoEntity>
+
+    @Query("SELECT * FROM educational_videos WHERE id = :id LIMIT 1")
+    fun getVideoById(id: String): Flow<EducationalVideoEntity?>
+
+    @Query("SELECT * FROM educational_videos WHERE id = :id LIMIT 1")
+    suspend fun getVideoByIdDirect(id: String): EducationalVideoEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVideos(videos: List<EducationalVideoEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVideo(video: EducationalVideoEntity)
+
+    @Query("UPDATE educational_videos SET viewCount = viewCount + 1 WHERE id = :id")
+    suspend fun incrementViewCount(id: String)
+
+    @Query("SELECT COUNT(*) FROM educational_videos")
+    suspend fun getVideoCount(): Int
+}
+
+@Dao
+interface QuizDao {
+    @Query("SELECT * FROM quizzes ORDER BY createdAt DESC")
+    fun getAllQuizzes(): Flow<List<QuizEntity>>
+
+    @Query("SELECT * FROM quizzes WHERE gradeLevel = :grade ORDER BY createdAt DESC")
+    fun getQuizzesByGrade(grade: String): Flow<List<QuizEntity>>
+
+    @Query("SELECT * FROM quizzes WHERE sourceId = :sourceId ORDER BY createdAt DESC")
+    fun getQuizzesBySource(sourceId: String): Flow<List<QuizEntity>>
+
+    @Query("SELECT * FROM quizzes WHERE id = :id LIMIT 1")
+    fun getQuizById(id: String): Flow<QuizEntity?>
+
+    @Query("SELECT * FROM quizzes WHERE id = :id LIMIT 1")
+    suspend fun getQuizByIdDirect(id: String): QuizEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuiz(quiz: QuizEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuestions(questions: List<QuizQuestionEntity>)
+
+    @Query("SELECT * FROM quiz_questions WHERE quizId = :quizId")
+    fun getQuestionsForQuiz(quizId: String): Flow<List<QuizQuestionEntity>>
+
+    @Query("SELECT * FROM quiz_questions WHERE quizId = :quizId")
+    suspend fun getQuestionsForQuizDirect(quizId: String): List<QuizQuestionEntity>
+
+    @Query("UPDATE quizzes SET bestScore = CASE WHEN :newScore > bestScore THEN :newScore ELSE bestScore END, timesTaken = timesTaken + 1 WHERE id = :quizId")
+    suspend fun recordQuizAttempt(quizId: String, newScore: Int)
+
+    @Query("SELECT COUNT(*) FROM quizzes")
+    suspend fun getQuizCount(): Int
+
+    @Query("DELETE FROM quizzes WHERE id = :quizId")
+    suspend fun deleteQuizById(quizId: String)
+
+    @Query("DELETE FROM quiz_questions WHERE quizId = :quizId")
+    suspend fun deleteQuestionsForQuiz(quizId: String)
+}
+
+@Dao
+interface FlashcardDao {
+    @Query("SELECT * FROM flashcard_decks ORDER BY createdAt DESC")
+    fun getAllDecks(): Flow<List<FlashcardDeckEntity>>
+
+    @Query("SELECT * FROM flashcard_decks WHERE gradeLevel = :grade ORDER BY createdAt DESC")
+    fun getDecksByGrade(grade: String): Flow<List<FlashcardDeckEntity>>
+
+    @Query("SELECT * FROM flashcard_decks WHERE sourceId = :sourceId ORDER BY createdAt DESC")
+    fun getDecksBySource(sourceId: String): Flow<List<FlashcardDeckEntity>>
+
+    @Query("SELECT * FROM flashcard_decks WHERE id = :id LIMIT 1")
+    fun getDeckById(id: String): Flow<FlashcardDeckEntity?>
+
+    @Query("SELECT * FROM flashcard_decks WHERE id = :id LIMIT 1")
+    suspend fun getDeckByIdDirect(id: String): FlashcardDeckEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeck(deck: FlashcardDeckEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItems(items: List<FlashcardItemEntity>)
+
+    @Query("SELECT * FROM flashcard_items WHERE deckId = :deckId")
+    fun getItemsForDeck(deckId: String): Flow<List<FlashcardItemEntity>>
+
+    @Query("SELECT * FROM flashcard_items WHERE deckId = :deckId")
+    suspend fun getItemsForDeckDirect(deckId: String): List<FlashcardItemEntity>
+
+    @Query("UPDATE flashcard_items SET isMastered = :isMastered WHERE id = :itemId")
+    suspend fun updateItemMastery(itemId: String, isMastered: Boolean)
+
+    @Query("UPDATE flashcard_decks SET cardCount = :cardCount, masteredCount = :masteredCount WHERE id = :deckId")
+    suspend fun updateDeckCounts(deckId: String, cardCount: Int, masteredCount: Int)
+
+    @Query("SELECT COUNT(*) FROM flashcard_decks")
+    suspend fun getDeckCount(): Int
+
+    @Query("DELETE FROM flashcard_decks WHERE id = :deckId")
+    suspend fun deleteDeckById(deckId: String)
+
+    @Query("DELETE FROM flashcard_items WHERE deckId = :deckId")
+    suspend fun deleteItemsForDeck(deckId: String)
+}
+
+@Dao
+interface StudyStatsDao {
+    @Query("SELECT * FROM study_stats WHERE userId = :userId LIMIT 1")
+    fun getStatsForUser(userId: String): Flow<StudyStatsEntity?>
+
+    @Query("SELECT * FROM study_stats WHERE userId = :userId LIMIT 1")
+    suspend fun getStatsForUserDirect(userId: String): StudyStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateStats(stats: StudyStatsEntity)
+
+    @Query("UPDATE study_stats SET quizzesCompleted = quizzesCompleted + 1, totalQuestionsAnswered = totalQuestionsAnswered + :questionsAnswered, correctAnswersCount = correctAnswersCount + :correctAnswers, lastStudyDateMillis = :now WHERE userId = :userId")
+    suspend fun recordQuizCompleted(userId: String, questionsAnswered: Int, correctAnswers: Int, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE study_stats SET flashcardsMastered = MAX(0, flashcardsMastered + :delta), lastStudyDateMillis = :now WHERE userId = :userId")
+    suspend fun updateMasteredCards(userId: String, delta: Int, now: Long = System.currentTimeMillis())
+}
+
+@Dao
+interface AstuceDao {
+    @Query("SELECT * FROM astuces ORDER BY createdAt DESC")
+    fun getAllAstuces(): Flow<List<AstuceEntity>>
+
+    @Query("SELECT * FROM astuces ORDER BY createdAt DESC")
+    suspend fun getAllAstucesDirect(): List<AstuceEntity>
+
+    @Query("SELECT * FROM astuces WHERE category = :category ORDER BY createdAt DESC")
+    fun getAstucesByCategory(category: String): Flow<List<AstuceEntity>>
+
+    @Query("SELECT * FROM astuces WHERE id = :id")
+    fun getAstuceById(id: String): Flow<AstuceEntity?>
+
+    @Query("SELECT * FROM astuces WHERE id = :id")
+    suspend fun getAstuceByIdDirect(id: String): AstuceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAstuce(astuce: AstuceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAstuces(astuces: List<AstuceEntity>)
+
+    @Delete
+    suspend fun deleteAstuce(astuce: AstuceEntity)
+
+    @Query("DELETE FROM astuces WHERE id = :id")
+    suspend fun deleteAstuceById(id: String)
+
+    @Query("UPDATE astuces SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun updateFavorite(id: String, isFavorite: Boolean)
+
+    @Query("SELECT COUNT(*) FROM astuces")
+    suspend fun getAstucesCount(): Int
+}
+
+@Dao
+interface DailyActivityDao {
+    @Query("SELECT * FROM daily_activity WHERE userId = :userId AND dayKey >= :minDayKey ORDER BY dayKey ASC")
+    fun observeActivitySince(userId: String, minDayKey: String): Flow<List<DailyActivityEntity>>
+
+    @Query("SELECT * FROM daily_activity WHERE userId = :userId AND dayKey = :dayKey LIMIT 1")
+    suspend fun getActivityForDay(userId: String, dayKey: String): DailyActivityEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdate(activity: DailyActivityEntity)
+}
+
+
 

@@ -21,9 +21,24 @@ object ExternalPdfLauncher {
     fun isScannedDocument(doc: DocumentEntity?): Boolean {
         if (doc == null) return false
         val raw = doc.pdfSamplePagesJson.trim()
-        val hasScannedJson = raw.startsWith("[") && (raw.contains(".jpg") || raw.contains(".jpeg") || raw.contains("/scanned_documents/"))
-        val hasScannedType = doc.docType.contains("Scanné", ignoreCase = true) || doc.category.contains("Scanné", ignoreCase = true)
-        val hasImageUris = !doc.imageUrisJson.isNullOrBlank()
+        val hasScannedJson = raw.startsWith("[") && (raw.contains(".jpg", ignoreCase = true) ||
+            raw.contains(".jpeg", ignoreCase = true) || raw.contains(".png", ignoreCase = true) ||
+            raw.contains("/scanned_documents/", ignoreCase = true))
+
+        val rawImages = doc.imageUrisJson?.trim() ?: ""
+        val hasImageUris = if (rawImages.startsWith("[")) {
+            try {
+                val arr = org.json.JSONArray(rawImages)
+                (0 until arr.length()).any { arr.optString(it).isNotBlank() }
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            rawImages.isNotBlank() && !rawImages.equals("null", ignoreCase = true)
+        }
+
+        val hasScannedType = (doc.docType.contains("Scanné", ignoreCase = true) ||
+            doc.category.contains("Scanné", ignoreCase = true)) && doc.pdfUrl.isNullOrBlank()
         return hasScannedType || hasScannedJson || hasImageUris
     }
 
@@ -36,23 +51,31 @@ object ExternalPdfLauncher {
         doc: DocumentEntity,
         scope: CoroutineScope,
         onStatusChange: (Boolean, String?) -> Unit = { _, _ -> },
+        onProgress: (Float) -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
         scope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 onStatusChange(true, "Préparation du document PDF...")
+                onProgress(0.05f)
             }
             try {
                 var file = PdfStorageManager.getLocalFile(context, doc.id)
                 if (file == null || !file.exists() || file.length() < 50) {
                     withContext(Dispatchers.Main) {
                         onStatusChange(true, "Téléchargement du document PDF...")
+                        onProgress(0.15f)
                     }
-                    val result = PdfStorageManager.downloadPdf(context, doc)
+                    val result = PdfStorageManager.downloadPdf(context, doc) { progressVal ->
+                        scope.launch(Dispatchers.Main) {
+                            onProgress(progressVal)
+                        }
+                    }
                     file = result.getOrNull()
                 }
 
                 withContext(Dispatchers.Main) {
+                    onProgress(1.0f)
                     onStatusChange(false, null)
                     if (file != null && file.exists() && PdfStorageManager.isPdfValid(file)) {
                         launchChooser(context, file, doc.title)

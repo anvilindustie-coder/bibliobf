@@ -1,15 +1,42 @@
 package com.example.ui.screens.onboarding
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -18,972 +45,957 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.ui.theme.*
-import com.example.util.NetworkHelper
+import com.example.ui.theme.ThemeState
+import com.example.util.HapticHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
-
-/**
- * High-end presentation model for PowerPoint/Keynote-style onboarding slides.
- */
-private data class PresentationSlide(
-    val id: Int,
-    val badgeText: String,
-    val badgeIcon: ImageVector,
-    val primaryColor: Color,
-    val secondaryColor: Color,
-    val imageResId: Int,
-    val floatingTag1: String,
-    val floatingTag2: String,
-    val title: String,
-    val subtitle: String,
-    val bullets: List<SlideBullet>
-)
-
-private data class SlideBullet(
-    val icon: ImageVector,
-    val title: String,
-    val description: String
-)
 
 @Composable
 fun WelcomeScreen(
     onNavigateToAuth: (isSignUp: Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val isOnline by remember(context) { NetworkHelper.observeNetwork(context) }
-        .collectAsStateWithLifecycle(initialValue = NetworkHelper.isOnline(context))
-    val isDark = ThemeState.isDarkMode
     val coroutineScope = rememberCoroutineScope()
+    val isDark = ThemeState.isDarkMode
+    val reduceMotion = ThemeState.reduceAnimations
 
-    // 4 richly illustrated, animated presentation slides
-    val slides = remember {
-        listOf(
-            PresentationSlide(
-                id = 0,
-                badgeText = "PROGRAMME NATIONAL BURKINA FASO",
-                badgeIcon = Icons.Filled.Verified,
-                primaryColor = Color(0xFF0EA5E9), // Sky Blue
-                secondaryColor = Color(0xFF38BDF8),
-                imageResId = R.drawable.onboarding_library_1786750924660,
-                floatingTag1 = "📚 +500 Annales & Cours",
-                floatingTag2 = "⚡ 100% Hors-Ligne",
-                title = "Toute votre scolarité dans votre poche",
-                subtitle = "Accédez instantanément aux manuels officiels, fascicules et corrigés types de la 6e à la Terminale, conformes au programme MENAPLN.",
-                bullets = listOf(
-                    SlideBullet(
-                        icon = Icons.Filled.School,
-                        title = "Cours & Fascicules Officiels",
-                        description = "Maths, SVT, PC, Français, Histoire-Géo, Philo et toutes séries."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.WorkspacePremium,
-                        title = "Annales Complètes BEPC & BAC",
-                        description = "Sujets d'examens officiels avec corrections pas-à-pas."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.OfflinePin,
-                        title = "Mode Révision 100% Hors-Ligne",
-                        description = "Téléchargez vos fiches et révisez partout, même sans connexion."
-                    )
-                )
-            ),
-            PresentationSlide(
-                id = 1,
-                badgeText = "ACCOMPAGNEMENT PÉDAGOGIQUE DU FASO",
-                badgeIcon = Icons.Filled.School,
-                primaryColor = Color(0xFF14B8A6), // Teal Emerald
-                secondaryColor = Color(0xFF0D9488),
-                imageResId = R.drawable.onboarding_ai_tutor_1786750938473,
-                floatingTag1 = "🎓 Tuteur Disponible 24h/24",
-                floatingTag2 = "💡 Démarche Pas-à-Pas",
-                title = "Votre tuteur scolaire personnalisé 24h/24",
-                subtitle = "Une incompréhension sur un exercice, une formule ou un cours ? Posez votre question et recevez une explication claire et pédagogique.",
-                bullets = listOf(
-                    SlideBullet(
-                        icon = Icons.Filled.Psychology,
-                        title = "Méthodologie & Raisonnement",
-                        description = "Comprenez le principe étape par étape plutôt que la simple solution."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.Calculate,
-                        title = "Sciences & Formules Détaillées",
-                        description = "Théorèmes, équations mathématiques et réactions chimiques expliqués."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.AutoAwesome,
-                        title = "Pédagogie Calibrée par Classe",
-                        description = "Du collège au lycée, des réponses adaptées à votre niveau."
-                    )
-                )
-            ),
-            PresentationSlide(
-                id = 2,
-                badgeText = "PROGRESSION & STATISTIQUES",
-                badgeIcon = Icons.Filled.Timeline,
-                primaryColor = Color(0xFFF59E0B), // Amber Gold
-                secondaryColor = Color(0xFFD97706),
-                imageResId = R.drawable.onboarding_progress_1786750950345,
-                floatingTag1 = "📊 Pics d'Étude 7 Jours",
-                floatingTag2 = "🏆 Trophées & Badges",
-                title = "Suivez vos progrès & débloquez des trophées",
-                subtitle = "Gardez votre motivation au plus haut avec des statistiques graphiques sur vos temps de lecture et vos séries d'assiduité.",
-                bullets = listOf(
-                    SlideBullet(
-                        icon = Icons.Filled.BarChart,
-                        title = "Graphiques de Régularité",
-                        description = "Visualisez vos pics de révision sur 7 jours et vos temps d'étude."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.MilitaryTech,
-                        title = "Badges & Trophées d'Excellence",
-                        description = "Débloquez les titres de Major, Assidu et Maître des Révisions."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.Lightbulb,
-                        title = "Conseils & Phrases Inspirantes",
-                        description = "Chaque jour, des encouragements ciblés pour rester concentré."
-                    )
-                )
-            ),
-            PresentationSlide(
-                id = 3,
-                badgeText = "EXCELLENCE & SOLIDARITÉ NATIONALE",
-                badgeIcon = Icons.Filled.EmojiEvents,
-                primaryColor = Color(0xFF6366F1), // Royal Indigo
-                secondaryColor = Color(0xFF8B5CF6),
-                imageResId = R.drawable.img_banner_exam_success_1787227457652,
-                floatingTag1 = "🎓 Objectif Mention",
-                floatingTag2 = "🇧🇫 Gratuit & Ouvert",
-                title = "Votre passeport pour décrocher votre diplôme",
-                subtitle = "Rejoignez la communauté des élèves de Ouagadougou, Bobo-Dioulasso, Koudougou, Kaya et de toutes les régions du Burkina Faso.",
-                bullets = listOf(
-                    SlideBullet(
-                        icon = Icons.Filled.Stars,
-                        title = "Préparation aux Sessions d'Examen",
-                        description = "Arrivez serein et confiant pour affronter les épreuves du BEPC et BAC."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.Groups,
-                        title = "Partage & Entraide Scolaire",
-                        description = "Partagez et accédez aux meilleures fiches et devoirs corrigés."
-                    ),
-                    SlideBullet(
-                        icon = Icons.Filled.Favorite,
-                        title = "Projet 100% Libre et Bénévole",
-                        description = "Tous les cours et outils sont gratuits pour chaque enfant du pays."
-                    )
+    val pagerState = rememberPagerState(pageCount = { 4 })
+
+    BackHandler(enabled = pagerState.currentPage > 0) {
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(
+                page = pagerState.currentPage - 1,
+                animationSpec = if (reduceMotion) tween(0) else spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow
                 )
             )
-        )
+        }
     }
 
-    val pagerState = rememberPagerState(pageCount = { slides.size })
-    val currentSlide = slides[pagerState.currentPage.coerceIn(0, slides.size - 1)]
+    val floatOffset = if (reduceMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "onboarding_float")
+        val value by infiniteTransition.animateFloat(
+            initialValue = -4f,
+            targetValue = 4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2700, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "illustration_float"
+        )
+        value
+    }
 
-    // Dynamic background tint that smoothly adapts as slides change
-    val animatedBgColor by animateColorAsState(
-        targetValue = currentSlide.primaryColor.copy(alpha = if (isDark) 0.10f else 0.05f),
-        animationSpec = tween(durationMillis = 500),
-        label = "bgColorAnim"
-    )
-
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background
-    ) { paddingValues ->
-        Box(
+    OnboardingAtmosphericBackground(
+        isDark = isDark,
+        modifier = Modifier.testTag("onboarding_container")
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(animatedBgColor)
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(paddingValues)
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // =============================================================
-                // 1. TOP PRESENTATION STORY BAR & HEADER
-                // =============================================================
-                PresentationTopBar(
-                    slideCount = slides.size,
-                    currentSlideIndex = pagerState.currentPage,
-                    currentSlideColor = currentSlide.primaryColor,
-                    isDark = isDark,
-                    onSkip = {
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(
-                                page = slides.size - 1,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
-                            )
-                        }
-                    },
-                    onDotClick = { targetIndex ->
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(
-                                page = targetIndex,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
-                            )
-                        }
-                    }
-                )
+            // 1. EN-TÊTE : Logo BiblioBF + Raccourci Passer
+            OnboardingHeaderBar(
+                isDark = isDark,
+                onSkip = {
+                    HapticHelper.performClick(context)
+                    onNavigateToAuth(true)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            )
 
-                // =============================================================
-                // 2. MAIN HORIZONTAL PAGER WITH 3D POWERPOINT ZOOM & PUSH EFFECT
-                // =============================================================
-                HorizontalPager(
-                    state = pagerState,
+            // 2. PAGER FLUIDE AVEC PARALLAXE SUR LES 4 ÉCRANS
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { pageIndex ->
+                val pageOffset = ((pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction)
+                val absOffset = pageOffset.absoluteValue.coerceIn(0f, 1f)
+                val contentAlpha = if (reduceMotion) 1f else (1f - absOffset * 0.45f).coerceIn(0.2f, 1f)
+
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) { pageIndex ->
-                    val slide = slides[pageIndex]
+                        .fillMaxSize()
+                        .testTag("onboarding_page_$pageIndex"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    OnboardingSlideContent(
+                        pageIndex = pageIndex,
+                        isCurrentPage = pagerState.currentPage == pageIndex,
+                        pageOffset = pageOffset,
+                        contentAlpha = contentAlpha,
+                        isDark = isDark,
+                        reduceMotion = reduceMotion,
+                        floatOffset = floatOffset
+                    )
+                }
+            }
 
-                    // Calculate page offset for high-end PowerPoint slide animation
-                    val pageOffset = ((pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction)
-                    val absOffset = pageOffset.absoluteValue.coerceIn(0f, 1f)
-
-                    // 3D rotation, scaling and depth transformation
-                    val scale = 1f - (absOffset * 0.12f)
-                    val alpha = 1f - (absOffset * 0.65f)
-                    val rotationY = pageOffset * -12f
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                this.scaleX = scale
-                                this.scaleY = scale
-                                this.alpha = alpha
-                                this.rotationY = rotationY
-                                this.cameraDistance = 16f * density
-                            }
-                    ) {
-                        SlidePresentationContent(
-                            slide = slide,
-                            isDark = isDark,
-                            isActive = pagerState.currentPage == pageIndex,
-                            pageOffset = pageOffset
+            // 3. ZONE INFÉRIEURE : 4 points élastiques + boutons discrets Retour / Continuer
+            OnboardingBottomControls(
+                currentPage = pagerState.currentPage,
+                isDark = isDark,
+                reduceMotion = reduceMotion,
+                onBack = {
+                    HapticHelper.performClick(context)
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage(
+                            page = (pagerState.currentPage - 1).coerceAtLeast(0),
+                            animationSpec = if (reduceMotion) tween(0) else spring(
+                                dampingRatio = 0.85f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
                         )
                     }
-                }
+                },
+                onNextOrStart = {
+                    HapticHelper.performClick(context)
+                    if (pagerState.currentPage < 3) {
+                        coroutineScope.launch {
+                            pagerState.animateScrollToPage(
+                                page = pagerState.currentPage + 1,
+                                animationSpec = if (reduceMotion) tween(0) else spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
+                    } else {
+                        onNavigateToAuth(true)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            )
+        }
+    }
+}
 
-                // =============================================================
-                // 3. BOTTOM PRESENTATION NAVIGATION DOCK
-                // =============================================================
-                PresentationBottomDock(
-                    pagerState = pagerState,
-                    slideCount = slides.size,
-                    currentSlide = currentSlide,
-                    isOnline = isOnline,
-                    isDark = isDark,
-                    onPreviousClick = {
-                        if (pagerState.currentPage > 0) {
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage(
-                                    page = pagerState.currentPage - 1,
-                                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
-                                )
-                            }
-                        }
-                    },
-                    onNextClick = {
-                        if (pagerState.currentPage < slides.size - 1) {
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage(
-                                    page = pagerState.currentPage + 1,
-                                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
-                                )
-                            }
-                        }
-                    },
-                    onSignUp = { onNavigateToAuth(true) },
-                    onLogin = { onNavigateToAuth(false) }
+@Composable
+private fun OnboardingHeaderBar(
+    isDark: Boolean,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = if (isDark) OnboardingPalette.CardBgDark else Color.White,
+                shadowElevation = if (isDark) 0.dp else 2.dp
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.icone_biblio_bf),
+                    contentDescription = "Logo BiblioBF",
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = "BiblioBF",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
+                )
+                Text(
+                    text = "Bibliothèque éducative",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isDark) OnboardingPalette.TextSecondaryDark else OnboardingPalette.TextSecondaryLight
+                )
+            }
+        }
+
+        Surface(
+            onClick = onSkip,
+            shape = RoundedCornerShape(18.dp),
+            color = if (isDark) OnboardingPalette.CardBgDark else Color.White.copy(alpha = 0.92f),
+            border = BorderStroke(
+                1.dp,
+                if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
+            ),
+            shadowElevation = if (isDark) 0.dp else 2.dp,
+            modifier = Modifier.testTag("onboarding_skip_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Passer",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Passer l'introduction",
+                    tint = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue,
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
     }
 }
 
-/**
- * Top Segmented Presentation Progress Bar + Logo & Slide Counter
- */
 @Composable
-private fun PresentationTopBar(
-    slideCount: Int,
-    currentSlideIndex: Int,
-    currentSlideColor: Color,
+private fun OnboardingSlideContent(
+    pageIndex: Int,
+    isCurrentPage: Boolean,
+    pageOffset: Float,
+    contentAlpha: Float,
     isDark: Boolean,
-    onSkip: () -> Unit,
-    onDotClick: (Int) -> Unit
+    reduceMotion: Boolean,
+    floatOffset: Float
+) {
+    val entryProgress = remember(pageIndex) { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(isCurrentPage, reduceMotion) {
+        if (reduceMotion) {
+            entryProgress.snapTo(1f)
+        } else if (isCurrentPage) {
+            entryProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 560.dp)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val compactHeight = maxHeight < 540.dp
+        val veryCompact = maxHeight < 420.dp
+        val illustrationHeight: Dp = if (compactHeight) {
+            (maxHeight * 0.35f).coerceIn(110.dp, 200.dp)
+        } else {
+            (maxHeight * 0.46f).coerceIn(240.dp, 315.dp)
+        }
+
+        val scrollModifier = if (compactHeight) {
+            Modifier.verticalScroll(rememberScrollState())
+        } else {
+            Modifier
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(scrollModifier)
+                .padding(bottom = if (veryCompact) 2.dp else if (compactHeight) 4.dp else 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = if (compactHeight) Arrangement.spacedBy(if (veryCompact) 6.dp else 8.dp) else Arrangement.SpaceEvenly
+        ) {
+            val (drawableRes, imgDescription) = when (pageIndex) {
+                0 -> R.drawable.img_onboarding_library to "Jeune lycéen africain bien coiffé utilisant BiblioBF sur smartphone entouré de livres"
+                1 -> R.drawable.img_onboarding_assistant to "Jeune étudiant africain bien coiffé utilisant l'assistant pédagogique BiblioBF"
+                2 -> R.drawable.img_onboarding_learn to "Jeune étudiant africain bien coiffé révisant avec livres, flashcards et quiz"
+                else -> R.drawable.img_onboarding_community to "Trois jeunes étudiants africains bien coiffés de la communauté BiblioBF"
+            }
+
+            val heroParallaxX = if (reduceMotion) 0f else pageOffset * -48f
+            val heroScale = if (reduceMotion) {
+                1f
+            } else {
+                (0.94f + 0.06f * entryProgress.value) * (1f - pageOffset.absoluteValue.coerceIn(0f, 1f) * 0.06f)
+            }
+
+            // Grande illustration sans bordure, fondue avec l'arrière-plan bleu ciel
+            OnboardingHeroIllustration(
+                drawableRes = drawableRes,
+                contentDescription = imgDescription,
+                isDark = isDark,
+                translationXPx = heroParallaxX,
+                translationYPx = floatOffset,
+                scale = heroScale,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(illustrationHeight)
+                    .graphicsLayer { alpha = contentAlpha }
+            )
+
+            // Contenu textuel + cartes propres avec parallaxe douce et entrée fluide
+            val bodyParallaxX = if (reduceMotion) 0f else pageOffset * 20f
+            val bodySlideY = if (reduceMotion) 0f else (1f - entryProgress.value) * 24f
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+                    .graphicsLayer {
+                        alpha = contentAlpha * entryProgress.value
+                        translationX = bodyParallaxX
+                        translationY = bodySlideY
+                    }
+            ) {
+                when (pageIndex) {
+                    0 -> Screen1LibraryContent(isDark = isDark, compact = compactHeight, active = isCurrentPage, reduceMotion = reduceMotion)
+                    1 -> Screen2AssistantContent(isDark = isDark, compact = compactHeight, active = isCurrentPage, reduceMotion = reduceMotion)
+                    2 -> Screen3LearnContent(isDark = isDark, compact = compactHeight, active = isCurrentPage, reduceMotion = reduceMotion)
+                    else -> Screen4CommunityContent(isDark = isDark, compact = compactHeight, active = isCurrentPage, reduceMotion = reduceMotion)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingTitleBlock(
+    prefix: String,
+    highlight: String,
+    suffix: String = "",
+    subtitle: String,
+    isDark: Boolean,
+    compact: Boolean
+) {
+    val primaryTextColor = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight
+    val highlightColor = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
+    val secondaryTextColor = if (isDark) OnboardingPalette.TextSecondaryDark else OnboardingPalette.TextSecondaryLight
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = buildAnnotatedString {
+                append(prefix)
+                withStyle(SpanStyle(color = highlightColor)) {
+                    append(highlight)
+                }
+                append(suffix)
+            },
+            fontSize = if (compact) 21.sp else 24.5.sp,
+            lineHeight = if (compact) 26.sp else 30.5.sp,
+            letterSpacing = (-0.3).sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = primaryTextColor,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(7.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(30.dp)
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(OnboardingPalette.BiblioBlueBright)
+            )
+            Box(
+                modifier = Modifier
+                    .width(12.dp)
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(OnboardingPalette.GreenAccent)
+            )
+            Box(
+                modifier = Modifier
+                    .width(7.dp)
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(OnboardingPalette.YellowAccent)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(if (compact) 7.dp else 9.dp))
+
+        Text(
+            text = subtitle,
+            fontSize = if (compact) 13.5.sp else 14.5.sp,
+            lineHeight = if (compact) 19.sp else 21.sp,
+            fontWeight = FontWeight.Medium,
+            color = secondaryTextColor,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(0.96f)
+        )
+    }
+}
+
+@Composable
+private fun StaggeredItemMotion(
+    index: Int,
+    active: Boolean,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(active, reduceMotion) {
+        if (reduceMotion) {
+            progress.snapTo(1f)
+        } else if (active) {
+            delay(index * 45L)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.80f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = progress.value
+            translationY = if (reduceMotion) 0f else (1f - progress.value) * 18f
+            val s = if (reduceMotion) 1f else 0.96f + 0.04f * progress.value
+            scaleX = s
+            scaleY = s
+        }
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun Screen1LibraryContent(
+    isDark: Boolean,
+    compact: Boolean,
+    active: Boolean,
+    reduceMotion: Boolean
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        // Segmented Progress Bars (PowerPoint / Keynote slide tracker)
+        OnboardingTitleBlock(
+            prefix = "",
+            highlight = "+1 000 000 de documents",
+            suffix = " à votre disposition",
+            subtitle = "Cours, sujets, astuces et bien plus encore pour réussir vos études !",
+            isDark = isDark,
+            compact = compact
+        )
+
+        OnboardingTwoByTwoGrid(
+            items = listOf(
+                Feature2DItem("Cours", Onboarding2DIconType.COURS, AccentTone.BLUE),
+                Feature2DItem("Sujets", Onboarding2DIconType.SUJETS, AccentTone.SKY),
+                Feature2DItem("Examens & Corrigés", Onboarding2DIconType.EXAMENS_CORRIGES, AccentTone.GREEN),
+                Feature2DItem("Romans", Onboarding2DIconType.ROMANS, AccentTone.YELLOW)
+            ),
+            isDark = isDark,
+            compact = compact,
+            active = active,
+            reduceMotion = reduceMotion
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Screen2AssistantContent(
+    isDark: Boolean,
+    compact: Boolean,
+    active: Boolean,
+    reduceMotion: Boolean
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OnboardingTitleBlock(
+            prefix = "Votre ",
+            highlight = "assistant pédagogique",
+            suffix = " intelligent",
+            subtitle = "Posez vos questions, comprenez vos cours et progressez à votre rythme grâce à votre assistant.",
+            isDark = isDark,
+            compact = compact
+        )
+
+        val features = listOf(
+            Feature2DItem("Explications des cours", Onboarding2DIconType.ASSISTANT_EXPLICATIONS, AccentTone.BLUE),
+            Feature2DItem("Réponses aux questions", Onboarding2DIconType.ASSISTANT_QUESTIONS, AccentTone.SKY),
+            Feature2DItem("Aide aux exercices", Onboarding2DIconType.ASSISTANT_EXERCICES, AccentTone.GREEN),
+            Feature2DItem("Illustrations pédagogiques", Onboarding2DIconType.ASSISTANT_ILLUSTRATIONS, AccentTone.YELLOW),
+            Feature2DItem("Soutien aux révisions", Onboarding2DIconType.ASSISTANT_REVISIONS, AccentTone.BLUE)
+        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            features.forEachIndexed { index, item ->
+                StaggeredItemMotion(
+                    index = index,
+                    active = active,
+                    reduceMotion = reduceMotion
+                ) {
+                    Feature2DPill(item = item, isDark = isDark, compact = compact)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Screen3LearnContent(
+    isDark: Boolean,
+    compact: Boolean,
+    active: Boolean,
+    reduceMotion: Boolean
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OnboardingTitleBlock(
+            prefix = "Apprendre ",
+            highlight = "autrement",
+            subtitle = "Découvrez des méthodes efficaces pour mieux comprendre, mémoriser et réussir.",
+            isDark = isDark,
+            compact = compact
+        )
+
+        OnboardingTwoByTwoGrid(
+            items = listOf(
+                Feature2DItem("Astuces intelligentes", Onboarding2DIconType.ASTUCES, AccentTone.YELLOW),
+                Feature2DItem("Quiz interactifs", Onboarding2DIconType.QUIZ, AccentTone.GREEN),
+                Feature2DItem("Flashcards", Onboarding2DIconType.FLASHCARDS, AccentTone.BLUE),
+                Feature2DItem("Méthodes de travail", Onboarding2DIconType.METHODES, AccentTone.SKY)
+            ),
+            isDark = isDark,
+            compact = compact,
+            active = active,
+            reduceMotion = reduceMotion
+        )
+    }
+}
+
+@Composable
+private fun Screen4CommunityContent(
+    isDark: Boolean,
+    compact: Boolean,
+    active: Boolean,
+    reduceMotion: Boolean
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OnboardingTitleBlock(
+            prefix = "Rejoignez la ",
+            highlight = "communauté BiblioBF",
+            subtitle = "Retrouvez les ressources adaptées à votre classe et démarrez vos révisions dès maintenant.",
+            isDark = isDark,
+            compact = compact
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val items = listOf(
+                Feature2DItem("Selon votre classe", Onboarding2DIconType.COMMUNAUTE_CLASSE, AccentTone.BLUE),
+                Feature2DItem("À votre rythme", Onboarding2DIconType.COMMUNAUTE_RYTHME, AccentTone.GREEN),
+                Feature2DItem("Entraide élèves", Onboarding2DIconType.COMMUNAUTE_ENTRAIDE, AccentTone.YELLOW)
+            )
+            items.forEachIndexed { index, item ->
+                StaggeredItemMotion(
+                    index = index,
+                    active = active,
+                    reduceMotion = reduceMotion,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Feature2DVerticalTile(
+                        item = item,
+                        isDark = isDark,
+                        compact = compact,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+private enum class AccentTone {
+    BLUE,
+    SKY,
+    GREEN,
+    YELLOW
+}
+
+private data class Feature2DItem(
+    val label: String,
+    val iconType: Onboarding2DIconType,
+    val tone: AccentTone
+)
+
+private fun badgeBackground(tone: AccentTone, isDark: Boolean): Color = when (tone) {
+    AccentTone.BLUE -> if (isDark) Color(0x330EA5E9) else OnboardingPalette.SoftBlueBg
+    AccentTone.SKY -> if (isDark) Color(0x3338BDF8) else Color(0xFFE0F2FE)
+    AccentTone.GREEN -> if (isDark) Color(0x3310B981) else OnboardingPalette.SoftGreenBg
+    AccentTone.YELLOW -> if (isDark) Color(0x33FACC15) else OnboardingPalette.SoftYellowBg
+}
+
+@Composable
+private fun OnboardingTwoByTwoGrid(
+    items: List<Feature2DItem>,
+    isDark: Boolean,
+    compact: Boolean,
+    active: Boolean,
+    reduceMotion: Boolean
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            StaggeredItemMotion(0, active, reduceMotion, modifier = Modifier.weight(1f)) {
+                Feature2DHorizontalCard(item = items[0], isDark = isDark, compact = compact, modifier = Modifier.fillMaxWidth())
+            }
+            StaggeredItemMotion(1, active, reduceMotion, modifier = Modifier.weight(1f)) {
+                Feature2DHorizontalCard(item = items[1], isDark = isDark, compact = compact, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            StaggeredItemMotion(2, active, reduceMotion, modifier = Modifier.weight(1f)) {
+                Feature2DHorizontalCard(item = items[2], isDark = isDark, compact = compact, modifier = Modifier.fillMaxWidth())
+            }
+            StaggeredItemMotion(3, active, reduceMotion, modifier = Modifier.weight(1f)) {
+                Feature2DHorizontalCard(item = items[3], isDark = isDark, compact = compact, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun Feature2DHorizontalCard(
+    item: Feature2DItem,
+    isDark: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (isDark) OnboardingPalette.CardBgDark else OnboardingPalette.CardBgLight,
+        border = BorderStroke(
+            1.dp,
+            if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
+        ),
+        shadowElevation = if (isDark) 0.dp else 3.dp
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 10.dp, vertical = if (compact) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            repeat(slideCount) { idx ->
-                val isCompleted = idx < currentSlideIndex
-                val isCurrent = idx == currentSlideIndex
-                val barColor = when {
-                    isCurrent -> currentSlideColor
-                    isCompleted -> currentSlideColor.copy(alpha = 0.55f)
-                    else -> if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(4.5.dp)
-                        .clip(CircleShape)
-                        .background(barColor)
-                        .clickable { onDotClick(idx) }
-                )
-            }
-        }
-
-        // Header Action Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // App Logo Pill
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isDark) Color(0x331E293B) else Color(0x18007AFF),
-                border = BorderStroke(1.dp, currentSlideColor.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.icone_biblio_bf),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(19.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        contentScale = ContentScale.Fit
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "BiblioBF 🇧🇫",
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.sp,
-                        color = currentSlideColor
-                    )
-                }
-            }
-
-            // Skip Button (hidden on the last slide)
-            if (currentSlideIndex < slideCount - 1) {
-                TextButton(
-                    onClick = onSkip,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "Passer",
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        tint = if (isDark) DarkTextSecondary else LightTextSecondary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.width(48.dp))
-            }
-        }
-    }
-}
-
-/**
- * Slide Presentation Body with Staggered PowerPoint-style Reveal
- */
-@Composable
-private fun SlidePresentationContent(
-    slide: PresentationSlide,
-    isDark: Boolean,
-    isActive: Boolean,
-    pageOffset: Float
-) {
-    // Staggered animation triggers when slide becomes active
-    var showBadge by remember { mutableStateOf(false) }
-    var showHero by remember { mutableStateOf(false) }
-    var showTitle by remember { mutableStateOf(false) }
-    var showBullets by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isActive) {
-        if (isActive) {
-            showBadge = true
-            delay(70)
-            showHero = true
-            delay(90)
-            showTitle = true
-            delay(120)
-            showBullets = true
-        } else {
-            showBadge = false
-            showHero = false
-            showTitle = false
-            showBullets = false
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // 1. TOP CATEGORY BADGE (Slides down with bounce)
-        AnimatedVisibility(
-            visible = showBadge,
-            enter = fadeIn(animationSpec = tween(280)) + slideInVertically(
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-                initialOffsetY = { -it / 2 }
-            )
-        ) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = slide.primaryColor.copy(alpha = if (isDark) 0.22f else 0.12f),
-                border = BorderStroke(1.dp, slide.primaryColor.copy(alpha = 0.5f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = slide.badgeIcon,
-                        contentDescription = null,
-                        tint = slide.primaryColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = slide.badgeText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        color = slide.primaryColor,
-                        letterSpacing = 0.6.sp
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 2. HERO VISUAL SHOWCASE CARD (Parallax depth + breathing animation)
-        AnimatedVisibility(
-            visible = showHero,
-            enter = fadeIn(animationSpec = tween(350)) + scaleIn(
-                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-                initialScale = 0.88f
-            )
-        ) {
-            SlideHeroShowcaseCard(
-                slide = slide,
-                isDark = isDark,
-                pageOffset = pageOffset
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 3. TITLE & SUBTITLE (Keynote typography)
-        AnimatedVisibility(
-            visible = showTitle,
-            enter = fadeIn(animationSpec = tween(300)) + slideInVertically(
-                animationSpec = tween(350, easing = FastOutSlowInEasing),
-                initialOffsetY = { it / 3 }
-            )
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = slide.title,
-                    fontSize = 21.sp,
-                    lineHeight = 27.sp,
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = slide.subtitle,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 4. STAGGERED BULLET POINTS (Like PowerPoint animated points)
-        AnimatedVisibility(
-            visible = showBullets,
-            enter = fadeIn(animationSpec = tween(300))
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                slide.bullets.forEachIndexed { index, bullet ->
-                    StaggeredPresentationBullet(
-                        bullet = bullet,
-                        index = index,
-                        accentColor = slide.primaryColor,
-                        isDark = isDark
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-    }
-}
-
-/**
- * Hero Card with Visual Artwork, Ambient Glow, and Floating Chips
- */
-@Composable
-private fun SlideHeroShowcaseCard(
-    slide: PresentationSlide,
-    isDark: Boolean,
-    pageOffset: Float
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "heroFloating")
-    val floatOffset by infiniteTransition.animateFloat(
-        initialValue = -3f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "floatingAnim"
-    )
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(180.dp)
-            .shadow(
-                elevation = if (isDark) 12.dp else 6.dp,
-                shape = RoundedCornerShape(24.dp),
-                spotColor = slide.primaryColor.copy(alpha = 0.45f)
-            ),
-        shape = RoundedCornerShape(24.dp),
-        color = if (isDark) Color(0xFF1E293B) else Color.White,
-        border = BorderStroke(1.5.dp, slide.primaryColor.copy(alpha = 0.4f))
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Main Image
-            Image(
-                painter = painterResource(id = slide.imageResId),
-                contentDescription = slide.title,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        // Parallax effect as user swipes
-                        translationX = pageOffset * 40f
-                    },
-                contentScale = ContentScale.Crop
-            )
-
-            // Dynamic Gradient Overlay for contrast and readability
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.15f),
-                                Color.Black.copy(alpha = 0.65f)
-                            )
-                        )
-                    )
+                    .size(if (compact) 34.dp else 38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(badgeBackground(item.tone, isDark)),
+                contentAlignment = Alignment.Center
+            ) {
+                Onboarding2DIcon(
+                    type = item.iconType,
+                    isDark = isDark,
+                    size = if (compact) 22.dp else 24.dp
+                )
+            }
+            Spacer(modifier = Modifier.width(9.dp))
+            Text(
+                text = item.label,
+                fontSize = if (compact) 12.5.sp else 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-
-            // Top-Left Floating Pill
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color.Black.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, slide.primaryColor.copy(alpha = 0.8f)),
-                modifier = Modifier
-                    .padding(start = 12.dp, top = 12.dp)
-                    .align(Alignment.TopStart)
-                    .graphicsLayer { translationY = floatOffset }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(slide.primaryColor)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = slide.floatingTag1,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
-
-            // Bottom-Right Floating Pill
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color.Black.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.8f)),
-                modifier = Modifier
-                    .padding(end = 12.dp, bottom = 12.dp)
-                    .align(Alignment.BottomEnd)
-                    .graphicsLayer { translationY = -floatOffset }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = null,
-                        tint = Color(0xFF10B981),
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = slide.floatingTag2,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
         }
     }
 }
 
-/**
- * Presentation Bullet Point with Staggered Entrance Animation
- */
 @Composable
-private fun StaggeredPresentationBullet(
-    bullet: SlideBullet,
-    index: Int,
-    accentColor: Color,
-    isDark: Boolean
-) {
-    var isRevealed by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        delay(index * 90L)
-        isRevealed = true
-    }
-
-    AnimatedVisibility(
-        visible = isRevealed,
-        enter = fadeIn(animationSpec = tween(280)) + slideInHorizontally(
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-            initialOffsetX = { -it / 3 }
-        )
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = if (isDark) Color(0x331E293B) else Color(0x0C007AFF),
-            border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Icon Box
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(accentColor.copy(alpha = if (isDark) 0.22f else 0.15f))
-                        .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = bullet.icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = bullet.title,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isDark) DarkTextPrimary else LightTextPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = bullet.description,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Bottom Dock with Animated Slide Dots, Previous/Next, and Sign Up / Login Actions
- */
-@Composable
-private fun PresentationBottomDock(
-    pagerState: PagerState,
-    slideCount: Int,
-    currentSlide: PresentationSlide,
-    isOnline: Boolean,
+private fun Feature2DPill(
+    item: Feature2DItem,
     isDark: Boolean,
-    onPreviousClick: () -> Unit,
-    onNextClick: () -> Unit,
-    onSignUp: () -> Unit,
-    onLogin: () -> Unit
+    compact: Boolean
 ) {
-    val isLastPage = pagerState.currentPage == slideCount - 1
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Surface(
+        shape = RoundedCornerShape(15.dp),
+        color = if (isDark) OnboardingPalette.CardBgDark else OnboardingPalette.CardBgLight,
+        border = BorderStroke(
+            1.dp,
+            if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
+        ),
+        shadowElevation = if (isDark) 0.dp else 2.dp
     ) {
-        // Fluid Slide Indicator Dots
         Row(
-            modifier = Modifier.padding(bottom = 14.dp),
-            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 12.dp,
+                vertical = if (compact) 7.dp else 8.dp
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            repeat(slideCount) { idx ->
-                val isSelected = pagerState.currentPage == idx
-                val targetWidth = if (isSelected) 30.dp else 8.dp
-                val width by animateDpAsState(
-                    targetValue = targetWidth,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-                    label = "dotWidth"
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeBackground(item.tone, isDark)),
+                contentAlignment = Alignment.Center
+            ) {
+                Onboarding2DIcon(type = item.iconType, isDark = isDark, size = 19.dp)
+            }
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = item.label,
+                fontSize = if (compact) 12.sp else 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun Feature2DVerticalTile(
+    item: Feature2DItem,
+    isDark: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (isDark) OnboardingPalette.CardBgDark else OnboardingPalette.CardBgLight,
+        border = BorderStroke(
+            1.dp,
+            if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
+        ),
+        shadowElevation = if (isDark) 0.dp else 3.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = if (compact) 10.dp else 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(if (compact) 36.dp else 40.dp)
+                    .clip(CircleShape)
+                    .background(badgeBackground(item.tone, isDark)),
+                contentAlignment = Alignment.Center
+            ) {
+                Onboarding2DIcon(type = item.iconType, isDark = isDark, size = 23.dp)
+            }
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = item.label,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingBottomControls(
+    currentPage: Int,
+    isDark: Boolean,
+    reduceMotion: Boolean,
+    onBack: () -> Unit,
+    onNextOrStart: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // 4 points indicateurs de progression avec ressort doux
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 11.dp)
+        ) {
+            repeat(4) { index ->
+                val isSelected = currentPage == index
+                val dotWidth by animateDpAsState(
+                    targetValue = if (isSelected) 24.dp else 8.dp,
+                    animationSpec = if (reduceMotion) tween(0) else spring(
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "indicator_width"
                 )
-                val dotColor = if (isSelected) {
-                    currentSlide.primaryColor
-                } else {
-                    if (isDark) Color(0x44FFFFFF) else Color(0x33000000)
-                }
+                val dotColor by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        OnboardingPalette.BiblioBlue
+                    } else if (isDark) {
+                        Color(0xFF334155)
+                    } else {
+                        Color(0xFFBAE6FD)
+                    },
+                    animationSpec = tween(durationMillis = if (reduceMotion) 0 else 250),
+                    label = "indicator_color"
+                )
 
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 3.dp)
+                        .height(7.5.dp)
+                        .width(dotWidth)
                         .clip(CircleShape)
                         .background(dotColor)
-                        .height(7.dp)
-                        .width(width)
                 )
             }
         }
 
-        if (!isLastPage) {
-            // Navigation Controls: [Précédent] and [Suivant]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Previous Button
-                if (pagerState.currentPage > 0) {
-                    OutlinedButton(
-                        onClick = onPreviousClick,
-                        modifier = Modifier
-                            .weight(0.4f)
-                            .height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (isDark) DarkTextPrimary else LightTextPrimary
-                        )
+        // Boutons discrets et compacts (Retour absent sur l'écran 1)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (currentPage == 0) Arrangement.End else Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (currentPage > 0) {
+                Surface(
+                    onClick = onBack,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDark) OnboardingPalette.CardBgDark else Color.White,
+                    contentColor = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextSecondaryLight,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
+                    ),
+                    shadowElevation = if (isDark) 0.dp else 2.dp,
+                    modifier = Modifier.testTag("onboarding_back_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Précédent",
-                            modifier = Modifier.size(16.dp)
+                            contentDescription = "Retour à l'écran précédent",
+                            modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Retour", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Retour",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                }
-
-                // Next Button
-                Button(
-                    onClick = onNextClick,
-                    modifier = Modifier
-                        .weight(if (pagerState.currentPage > 0) 0.6f else 1f)
-                        .height(52.dp)
-                        .testTag("btn_welcome_next"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = currentSlide.primaryColor)
-                ) {
-                    Text(
-                        text = "Continuer",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
                 }
             }
-        } else {
-            // Final Slide Actions: Sign Up & Login
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+
+            Surface(
+                onClick = onNextOrStart,
+                shape = RoundedCornerShape(14.dp),
+                color = OnboardingPalette.BiblioBlue,
+                contentColor = Color.White,
+                shadowElevation = if (isDark) 0.dp else 3.dp,
+                modifier = Modifier.testTag("onboarding_next_button")
             ) {
-                if (!isOnline) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFEF4444).copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Filled.WifiOff,
-                                contentDescription = null,
-                                tint = Color(0xFFEF4444),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Aucune connexion Internet • Connexion requise",
-                                color = Color(0xFFEF4444),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                AnimatedContent(
+                    targetState = if (currentPage == 3) "Commencer" else "Continuer",
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        } else {
+                            fadeIn(tween(200)) togetherWith fadeOut(tween(140))
                         }
+                    },
+                    label = "next_button_label"
+                ) { labelText ->
+                    Row(
+                        modifier = Modifier.padding(horizontal = 17.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = labelText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-                }
-
-                // Primary CTA: Inscription
-                Button(
-                    onClick = onSignUp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("btn_welcome_signup"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = currentSlide.primaryColor)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PersonAdd,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Créer mon compte scolaire",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Secondary CTA: Connexion
-                OutlinedButton(
-                    onClick = onLogin,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("btn_welcome_login"),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.5.dp, currentSlide.primaryColor),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = currentSlide.primaryColor)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Login,
-                        contentDescription = null,
-                        tint = currentSlide.primaryColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "J'ai déjà un compte • Se connecter",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }

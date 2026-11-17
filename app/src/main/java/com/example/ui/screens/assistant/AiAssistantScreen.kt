@@ -9,6 +9,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,13 +21,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -38,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -46,26 +55,46 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.data.ai.AiEducationalTutor
 import com.example.data.ai.ChatMessage
+import com.example.data.model.AstuceEntity
 import com.example.data.model.ChatSessionEntity
+import com.example.data.model.DocumentEntity
+import com.example.data.model.StudyStatsEntity
+import com.example.data.model.UserEntity
+import com.example.data.model.UserStats
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
+import com.example.data.seed.AstucesCatalogSeeder
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LanguageState
+import com.example.ui.screens.learn.AstuceCardThumbnail
+import com.example.ui.screens.learn.AstuceNativeReaderView
 import com.example.ui.theme.*
+import com.example.util.PdfThumbnailHelper
 import com.example.util.SpeechToTextManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +103,9 @@ fun AiAssistantScreen(
     initialQuestion: String? = null,
     repository: BibliobfRepository,
     authRepository: AuthRepository,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToDocument: (String) -> Unit = {},
+    onNavigateToReader: (String, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -109,7 +140,38 @@ fun AiAssistantScreen(
     }
 
     var inputText by remember { mutableStateOf("") }
+    
+    // Transcrit automatiquement les paroles reconnues dans le champ de texte en temps réel
+    LaunchedEffect(sttManager.recognizedText) {
+        val recognized = sttManager.recognizedText
+        if (recognized.isNotBlank()) {
+            inputText = recognized
+        }
+    }
+
     var isLoading by remember { mutableStateOf(false) }
+    var streamingResponse by remember { mutableStateOf<String?>(null) }
+    var lastTruncatedMessageId by remember { mutableStateOf<String?>(null) }
+    var activeGenerationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    val onStopGeneration: () -> Unit = {
+        activeGenerationJob?.cancel()
+        activeGenerationJob = null
+        val currentStream = streamingResponse
+        if (!currentStream.isNullOrBlank() && userId.isNotEmpty()) {
+            coroutineScope.launch {
+                repository.saveChatMessageInSession(
+                    userId = userId,
+                    sessionId = currentSessionId,
+                    text = currentStream,
+                    isUser = false
+                )
+            }
+        }
+        streamingResponse = null
+        isLoading = false
+    }
+
     var showHistorySheet by remember { mutableStateOf(false) }
     var showClearAllConfirmation by remember { mutableStateOf(false) }
     var historySearchQuery by remember { mutableStateOf("") }
@@ -124,6 +186,10 @@ fun AiAssistantScreen(
     // Lightbox / Fullscreen Image Dialog State
     var lightboxImageUri by remember { mutableStateOf<String?>(null) }
     var lightboxImageBase64 by remember { mutableStateOf<String?>(null) }
+
+    // Suggestions display and variation states
+    var showSuggestions by remember { mutableStateOf(true) }
+    var suggestionSeed by remember { mutableIntStateOf(0) }
 
     // Sync speech-to-text recognized text into input
     LaunchedEffect(sttManager.recognizedText) {
@@ -176,6 +242,7 @@ fun AiAssistantScreen(
             tts?.stop()
             currentlySpeakingMessageId = messageId
             val cleanSpeech = textToSpeak
+                .replace(Regex("""\[(?:DOC_CARD|ASTUCE_CARD|IMAGE_SEARCH|DIAGRAM):[^\]]+\]"""), "")
                 .replace(Regex("[*#_`~]"), "")
                 .replace(Regex("\\s+"), " ")
                 .trim()
@@ -261,13 +328,73 @@ fun AiAssistantScreen(
     // Fetch all past saved discussions for user history
     val allSavedSessions by repository.getChatSessions(userId).collectAsStateWithLifecycle(initialValue = emptyList())
 
+    // Live visible documents index for instant card & thumbnail resolution
+    val allVisibleDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
+    val docsById = remember(allVisibleDocs) { allVisibleDocs.associateBy { it.id } }
+
+    // Live astuces catalog index for instant suggestion cards & reader opening
+    val allAstuces by repository.getAllAstuces().collectAsStateWithLifecycle(initialValue = emptyList())
+    val astucesById = remember(allAstuces) {
+        AstucesCatalogSeeder.getAllBuiltinAstuces().associateBy { it.id } + allAstuces.associateBy { it.id }
+    }
+    var activeAstuceForPreview by remember { mutableStateOf<AstuceEntity?>(null) }
+    BackHandler(enabled = activeAstuceForPreview != null) {
+        activeAstuceForPreview = null
+    }
+
+    // Student habits & recent reading stats for dynamic context-aware opening greeting
+    val userStats by if (userId.isNotBlank()) {
+        repository.getUserStats(userId).collectAsStateWithLifecycle(initialValue = null)
+    } else {
+        remember { mutableStateOf<UserStats?>(null) }
+    }
+    val studyStats by if (userId.isNotBlank()) {
+        repository.getStudyStats(userId).collectAsStateWithLifecycle(initialValue = null)
+    } else {
+        remember { mutableStateOf<StudyStatsEntity?>(null) }
+    }
+    val readingHistory by if (userId.isNotBlank()) {
+        repository.getUserReadingHistory(userId).collectAsStateWithLifecycle(initialValue = emptyList())
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+    val lastReadDoc = remember(readingHistory, docsById) {
+        readingHistory.maxByOrNull { it.lastReadTimestamp }?.let { docsById[it.docId] }
+    }
+    val welcomeSeed = remember(currentSessionId) { abs(currentSessionId.hashCode()) }
+    val dynamicWelcomeText = remember(
+        welcomeSeed,
+        userName,
+        userGrade,
+        currentUser?.seriesOrOption,
+        currentUser?.preferredSubjects,
+        activeDocument?.id,
+        lastReadDoc?.id,
+        userStats?.documentsReadCount,
+        userStats?.activeStreakDays,
+        studyStats?.quizzesCompleted,
+        currentLang
+    ) {
+        buildPersonalizedWelcomeMessage(
+            userName = userName,
+            userGrade = userGrade,
+            user = currentUser,
+            userStats = userStats,
+            studyStats = studyStats,
+            lastReadDoc = lastReadDoc,
+            activeDocument = activeDocument,
+            languageCode = currentLang,
+            seed = welcomeSeed
+        )
+    }
+
     // Messages formatted for the current conversation UI
-    val messages = remember(dbSessionMessages, currentUser, currentLang) {
+    val messages = remember(dbSessionMessages, dynamicWelcomeText) {
         if (dbSessionMessages.isEmpty()) {
             listOf(
                 ChatMessage(
                     id = "welcome_msg",
-                    text = AppStrings.t("ai_welcome_msg_personalized", userName),
+                    text = dynamicWelcomeText,
                     isUser = false
                 )
             )
@@ -285,24 +412,28 @@ fun AiAssistantScreen(
         }
     }
 
-    // Contextual Suggestions generated based on the active topic
-    val contextualSuggestions = remember(messages, userGrade) {
-        calculateContextualSuggestions(messages, userGrade)
+    // Contextual Suggestions generated based on the active topic, grade, series, and refreshed dynamically
+    val userSeries = currentUser?.seriesOrOption ?: ""
+    val contextualSuggestions = remember(messages, userGrade, userSeries, suggestionSeed) {
+        calculateContextualSuggestions(messages, userGrade, suggestionSeed, userSeries)
     }
 
     // Auto-send initial question if passed from document reader or detail
     LaunchedEffect(initialQuestion, userId, currentSessionId, activeDocument) {
         if (!initialQuestion.isNullOrBlank() && userId.isNotEmpty()) {
             if (messages.none { it.text == initialQuestion && it.isUser }) {
-                repository.saveChatMessageInSession(
-                    userId = userId,
-                    sessionId = currentSessionId,
-                    text = initialQuestion,
-                    isUser = true,
-                    sessionTitle = initialQuestion
-                )
                 isLoading = true
-                coroutineScope.launch {
+                streamingResponse = ""
+                activeGenerationJob = coroutineScope.launch {
+                    val saveUserMsgJob = launch(Dispatchers.IO) {
+                        repository.saveChatMessageInSession(
+                            userId = userId,
+                            sessionId = currentSessionId,
+                            text = initialQuestion,
+                            isUser = true,
+                            sessionTitle = initialQuestion
+                        )
+                    }
                     val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
                     val transcription = targetDoc?.let { doc ->
                         val rawOcr = doc.pdfSamplePagesJson.trim()
@@ -311,81 +442,270 @@ fun AiAssistantScreen(
                         }
                     }
 
-                    val answer = aiTutor.askTutor(
-                        question = initialQuestion,
-                        userGrade = userGrade,
-                        userName = userName,
-                        chatHistory = messages,
-                        activeDocTitle = targetDoc?.title ?: activeDocument?.title,
-                        activeSubject = targetDoc?.subject ?: activeDocument?.subject,
-                        activePageContent = transcription,
-                        languageCode = currentLang
-                    )
-                    repository.saveChatMessageInSession(
-                        userId = userId,
-                        sessionId = currentSessionId,
-                        text = answer,
-                        isUser = false
-                    )
+                    val needsLibraryCatalog = shouldQueryLibraryCatalogForAi(initialQuestion)
+                    val needsAstucesCatalog = shouldQueryAstucesCatalogForAi(initialQuestion)
+                    val catalogContext = if (needsLibraryCatalog) {
+                        repository.buildAiLibraryCatalogContext(
+                            query = initialQuestion,
+                            userGrade = userGrade
+                        ).first
+                    } else null
+                    val astucesContext = if (needsAstucesCatalog) {
+                        repository.buildAiAstucesCatalogContext(
+                            query = initialQuestion,
+                            userGrade = userGrade
+                        ).first
+                    } else null
+
+                    val accumulated = StringBuilder()
+                    var lastScrollMs = 0L
+                    try {
+                        aiTutor.askTutorStream(
+                            question = initialQuestion,
+                            userGrade = userGrade,
+                            userName = userName,
+                            chatHistory = messages,
+                            activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                            activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                            activePageContent = transcription,
+                            languageCode = currentLang,
+                            availableDocumentsContext = catalogContext,
+                            availableAstucesContext = astucesContext
+                        ).collect { token ->
+                            accumulated.append(token)
+                            streamingResponse = accumulated.toString()
+                            val nowMs = System.currentTimeMillis()
+                            if (messages.isNotEmpty() && nowMs - lastScrollMs >= 150L) {
+                                lastScrollMs = nowMs
+                                listState.scrollToItem(messages.size)
+                            }
+                        }
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        // cancelled by user
+                    } catch (_: Exception) {
+                        if (accumulated.isEmpty()) {
+                            accumulated.append("Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer.")
+                        }
+                    }
+
+                    saveUserMsgJob.join()
+                    val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
+                    val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                    if (textToSave.isNotBlank()) {
+                        repository.saveChatMessageInSession(
+                            userId = userId,
+                            sessionId = currentSessionId,
+                            text = textToSave,
+                            isUser = false
+                        )
+                    }
+                    lastTruncatedMessageId = if (wasCut) "latest_assistant" else null
+                    streamingResponse = null
                     isLoading = false
+                    activeGenerationJob = null
                     if (messages.isNotEmpty()) {
-                        listState.animateScrollToItem(messages.size - 1)
+                        launch { listState.animateScrollToItem(messages.size) }
                     }
                 }
             }
         }
     }
 
+    val onSendMessage: () -> Unit = {
+        val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
+        if (canSend) {
+            val q = inputText.trim()
+            val sentImageBase64 = selectedImageBase64
+            val sentImageUri = selectedImageUri
+
+            inputText = ""
+            selectedImageUri = null
+            selectedImageBitmap = null
+            selectedImageBase64 = null
+
+            keyboardController?.hide()
+            focusManager.clearFocus()
+
+            isLoading = true
+            streamingResponse = ""
+            activeGenerationJob = coroutineScope.launch {
+                val questionToSave = if (q.isNotBlank()) {
+                    if (sentImageBase64 != null) "[Photo] $q" else q
+                } else {
+                    "Analyse et résous cet exercice photographié"
+                }
+
+                // Persist user message and scroll concurrently so streaming starts immediately without waiting ~300ms
+                val saveUserMsgJob = if (userId.isNotEmpty()) {
+                    launch(Dispatchers.IO) {
+                        repository.saveChatMessageInSession(
+                            userId = userId,
+                            sessionId = currentSessionId,
+                            text = questionToSave,
+                            isUser = true,
+                            sessionTitle = questionToSave,
+                            imageUri = sentImageUri?.toString(),
+                            imageBase64 = sentImageBase64
+                        )
+                    }
+                } else null
+                launch {
+                    runCatching { listState.animateScrollToItem(messages.size) }
+                }
+
+                val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
+                val transcription = targetDoc?.let { doc ->
+                    val rawOcr = doc.pdfSamplePagesJson.trim()
+                    if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
+                        doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
+                    }
+                }
+
+                val effectiveQuery = q.ifBlank { questionToSave }
+                val catalogContext = if (shouldQueryLibraryCatalogForAi(effectiveQuery)) {
+                    repository.buildAiLibraryCatalogContext(
+                        query = effectiveQuery,
+                        userGrade = userGrade
+                    ).first
+                } else null
+                val astucesContext = if (shouldQueryAstucesCatalogForAi(effectiveQuery)) {
+                    repository.buildAiAstucesCatalogContext(
+                        query = effectiveQuery,
+                        userGrade = userGrade
+                    ).first
+                } else null
+
+                val accumulated = StringBuilder()
+                var lastScrollMs = 0L
+                try {
+                    aiTutor.askTutorStream(
+                        question = q,
+                        userGrade = userGrade,
+                        userName = userName,
+                        chatHistory = messages,
+                        activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                        activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                        activePageContent = transcription,
+                        languageCode = currentLang,
+                        imageBase64 = sentImageBase64,
+                        availableDocumentsContext = catalogContext,
+                        availableAstucesContext = astucesContext
+                    ).collect { token ->
+                        accumulated.append(token)
+                        streamingResponse = accumulated.toString()
+                        val nowMs = System.currentTimeMillis()
+                        if (messages.isNotEmpty() && nowMs - lastScrollMs >= 150L) {
+                            lastScrollMs = nowMs
+                            listState.scrollToItem(messages.size)
+                        }
+                    }
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    // cancelled by stop button
+                } catch (e: Exception) {
+                    if (accumulated.isEmpty()) {
+                        accumulated.append("Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer.")
+                    }
+                }
+
+                saveUserMsgJob?.join()
+                val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
+                val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                if (textToSave.isNotBlank() && userId.isNotEmpty()) {
+                    repository.saveChatMessageInSession(
+                        userId = userId,
+                        sessionId = currentSessionId,
+                        text = textToSave,
+                        isUser = false
+                    )
+                }
+                lastTruncatedMessageId = if (wasCut) "latest_assistant" else null
+                streamingResponse = null
+                isLoading = false
+                activeGenerationJob = null
+                if (messages.isNotEmpty()) {
+                    launch { runCatching { listState.animateScrollToItem(messages.size) } }
+                }
+            }
+        }
+    }
+
+    val speechRecognizerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spokenText.isNullOrBlank()) {
+                inputText = spokenText
+            }
+        }
+    }
+
+    val toggleVoiceDictation: () -> Unit = {
+        val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        if (hasAudioPerm) {
+            if (sttManager.isListening) {
+                sttManager.stopListening()
+            } else {
+                val started = sttManager.startListening("fr-FR")
+                if (!started) {
+                    try {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Parlez maintenant pour dicter votre question...")
+                        }
+                        speechRecognizerLauncher.launch(intent)
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Dictée vocale : veuillez parler clairement.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } else {
+            recordAudioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.radialGradient(
-                                        listOf(BibliobfTeal, BibliobfBluePrimary)
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isDark) Color(0xFF1E232E) else Color(0xFFF1F5F9),
+                        border = BorderStroke(1.dp, if (isDark) Color(0xFF333B48) else Color(0xFFE2E8F0)),
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                Icons.Filled.SmartToy,
+                                imageVector = Icons.Filled.AutoAwesome,
                                 contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(15.dp)
                             )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "Assistant BiblioBF",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = BibliobfTeal.copy(alpha = 0.15f)
-                                ) {
-                                    Text(
-                                        "Tuteur",
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = BibliobfTeal
-                                    )
-                                }
-                            }
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                "Classe : $userGrade • Programme National",
-                                fontSize = 11.sp,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                text = "Assistant BiblioBF",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) Color.White else Color(0xFF0F172A),
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "• $userGrade",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
+                                maxLines = 1
                             )
                         }
                     }
@@ -407,7 +727,7 @@ fun AiAssistantScreen(
                         Icon(
                             Icons.Filled.History,
                             contentDescription = "Historique des discussions passées",
-                            tint = SlateBluePrimary
+                            tint = if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
                         )
                     }
 
@@ -435,311 +755,296 @@ fun AiAssistantScreen(
             )
         },
         bottomBar = {
-            // FLOATING GLASS INPUT CONTAINER
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = if (isDark) Color(0xEE1E293B) else Color(0xEEFFFFFF),
-                    border = BorderStroke(1.5.dp, ElectricBlueGlow.copy(alpha = 0.35f)),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth()
+                // SUGGESTIONS HORIZONTALES STYLE CHATGPT (S'affichent quand aucun texte n'est saisi)
+                AnimatedVisibility(
+                    visible = showSuggestions && inputText.isBlank() && selectedImageBase64 == null && !isLoading && contextualSuggestions.isNotEmpty(),
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        // CONTEXTUAL SUGGESTIONS
-                        AnimatedVisibility(
-                            visible = contextualSuggestions.isNotEmpty(),
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
-                        ) {
-                            Row(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Spacer(modifier = Modifier.width(14.dp))
+                        contextualSuggestions.forEach { suggestion ->
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (isDark) Color(0xFF1E2430) else Color(0xFFF1F5F9),
+                                border = BorderStroke(1.dp, if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 6.dp)
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                contextualSuggestions.forEach { suggestion ->
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = BibliobfTeal.copy(alpha = if (isDark) 0.22f else 0.12f),
-                                        border = BorderStroke(1.dp, BibliobfTeal.copy(alpha = 0.35f)),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable {
-                                                if (!isLoading) {
-                                                    val cleanText = if (suggestion.contains(" ")) suggestion.substringAfter(" ") else suggestion
-                                                    inputText = cleanText
-                                                }
-                                            }
-                                    ) {
-                                        Text(
-                                            text = suggestion,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isDark) Color(0xFF5EEAD4) else Color(0xFF0F766E)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // ATTACHED IMAGE PREVIEW
-                        AnimatedVisibility(visible = selectedImageUri != null || selectedImageBitmap != null) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(modifier = Modifier.size(52.dp)) {
-                                    if (selectedImageUri != null) {
-                                        AsyncImage(
-                                            model = selectedImageUri,
-                                            contentDescription = "Image sélectionnée",
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .border(1.5.dp, SlateBluePrimary, RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    lightboxImageUri = selectedImageUri.toString()
-                                                    lightboxImageBase64 = null
-                                                },
-                                            contentScale = ContentScale.Crop
-                                        )
-                                    } else if (selectedImageBitmap != null) {
-                                        Image(
-                                            bitmap = selectedImageBitmap!!.asImageBitmap(),
-                                            contentDescription = "Photo prise",
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .border(1.5.dp, SlateBluePrimary, RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    lightboxImageUri = null
-                                                    lightboxImageBase64 = selectedImageBase64
-                                                },
-                                            contentScale = ContentScale.Crop
-                                        )
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.75f),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(20.dp)
-                                            .clickable {
-                                                selectedImageUri = null
-                                                selectedImageBitmap = null
-                                                selectedImageBase64 = null
-                                            }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Filled.Close,
-                                                contentDescription = "Supprimer l'image",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(12.dp)
-                                            )
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        if (!isLoading) {
+                                            val cleanText = if (suggestion.contains(" ")) suggestion.substringAfter(" ") else suggestion
+                                            inputText = cleanText
                                         }
                                     }
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
+                            ) {
                                 Text(
-                                    text = "Photo jointe (cliquer pour agrandir)",
-                                    fontSize = 12.sp,
+                                    text = suggestion,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                    color = if (isDark) Color(0xFFE2E8F0) else Color(0xFF1E293B)
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.width(14.dp))
+                    }
+                }
 
-                        // INPUT ROW
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                // BARRE D'ENTRÉE STYLE CHATGPT : PILULE COMPACTE (~44dp) SUR UNE SEULE LIGNE PAR DÉFAUT
+                val isExpandedInput = inputText.contains('\n') || inputText.length > 48 || selectedImageBase64 != null || selectedImageUri != null || sttManager.isListening
+                val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(if (isExpandedInput) 22.dp else 24.dp),
+                        color = if (isDark) Color(0xFF212328) else Color(0xFFF1F5F9),
+                        border = BorderStroke(1.dp, if (isDark) Color(0xFF323640) else Color(0xFFE2E8F0)),
+                        shadowElevation = if (isDark) 3.dp else 1.5.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
                         ) {
-                            // Photo Button
-                            IconButton(
-                                onClick = { showImageSourceDialog = true },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selectedImageBase64 != null) SlateBluePrimary.copy(alpha = 0.25f)
-                                        else (if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9))
-                                    )
-                                    .testTag("btn_ai_attach_image")
-                            ) {
-                                Icon(
-                                    Icons.Filled.AddPhotoAlternate,
-                                    contentDescription = "Joindre une photo",
-                                    tint = if (selectedImageBase64 != null) SlateBluePrimary else (if (isDark) DarkTextSecondary else LightTextSecondary),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            // Speech-to-Text Button
-                            IconButton(
-                                onClick = {
-                                    val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
-                                        context,
-                                        android.Manifest.permission.RECORD_AUDIO
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
-                                    if (hasAudioPerm) {
-                                        if (sttManager.isListening) {
-                                            sttManager.stopListening()
-                                        } else {
-                                            sttManager.startListening("fr-FR")
-                                        }
-                                    } else {
-                                        recordAudioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (sttManager.isListening) Color(0xFFEF4444).copy(alpha = 0.2f)
-                                        else (if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9))
-                                    )
-                                    .testTag("btn_ai_voice_dictation")
-                            ) {
-                                Icon(
-                                    imageVector = if (sttManager.isListening) Icons.Filled.Stop else Icons.Filled.Mic,
-                                    contentDescription = if (sttManager.isListening) "Arrêter la dictée" else "Dictée vocale",
-                                    tint = if (sttManager.isListening) Color(0xFFEF4444) else (if (isDark) DarkTextSecondary else LightTextSecondary),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            // Center: TextField or Waveform
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (sttManager.isListening) {
-                                    WaveformAudioVisualizer(
-                                        rmsDb = sttManager.rmsDb,
-                                        isDark = isDark
-                                    )
-                                } else {
-                                    TextField(
-                                        value = inputText,
-                                        onValueChange = { inputText = it },
-                                        placeholder = {
-                                            Text(
-                                                if (selectedImageBase64 != null) "Précise ta question sur la photo..." else "Pose ta question ou dicte-la...",
-                                                fontSize = 12.5.sp
+                            // APERÇU PHOTO JOINTE SI PRÉSENTE
+                            AnimatedVisibility(visible = selectedImageUri != null || selectedImageBitmap != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(modifier = Modifier.size(44.dp)) {
+                                        if (selectedImageUri != null) {
+                                            AsyncImage(
+                                                model = selectedImageUri,
+                                                contentDescription = "Image sélectionnée",
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .border(1.dp, Color(0xFF2563EB), RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        lightboxImageUri = selectedImageUri.toString()
+                                                        lightboxImageBase64 = null
+                                                    },
+                                                contentScale = ContentScale.Crop
                                             )
-                                        },
-                                        singleLine = false,
-                                        maxLines = 4,
-                                        colors = TextFieldDefaults.colors(
-                                            focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent,
-                                            focusedIndicatorColor = Color.Transparent,
-                                            unfocusedIndicatorColor = Color.Transparent
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("ai_input_field")
+                                        } else if (selectedImageBitmap != null) {
+                                            Image(
+                                                bitmap = selectedImageBitmap!!.asImageBitmap(),
+                                                contentDescription = "Photo prise",
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .border(1.dp, Color(0xFF2563EB), RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        lightboxImageUri = null
+                                                        lightboxImageBase64 = selectedImageBase64
+                                                    },
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.75f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(18.dp)
+                                                .clickable {
+                                                    selectedImageUri = null
+                                                    selectedImageBitmap = null
+                                                    selectedImageBase64 = null
+                                                }
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Filled.Close,
+                                                    contentDescription = "Supprimer l'image",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(10.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Photo jointe pour l'exercice",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
                                     )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(6.dp))
+                            // SINGLE-ROW CHATGPT CAPSULE ([ + ]  Demander à l'assistant...  [ 🎤 / ↑ / ■ ])
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = if (isExpandedInput) Alignment.Bottom else Alignment.CenterVertically
+                            ) {
+                                // Left Attachment (+) compact circle (no 48dp IconButton min-size bloat)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showImageSourceDialog = true }
+                                        .testTag("btn_ai_attach_image"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "Joindre un document ou photo",
+                                        tint = if (selectedImageBase64 != null) Color(0xFF38BDF8) else (if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569)),
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
 
-                            // Send Button
-                            val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
-                            IconButton(
-                                onClick = {
-                                    if (canSend) {
-                                        val q = inputText.trim()
-                                        val sentImageBase64 = selectedImageBase64
-                                        val sentImageUri = selectedImageUri
-
-                                        inputText = ""
-                                        selectedImageUri = null
-                                        selectedImageBitmap = null
-                                        selectedImageBase64 = null
-
-                                        keyboardController?.hide()
-                                        focusManager.clearFocus()
-
-                                        coroutineScope.launch {
-                                            val questionToSave = if (q.isNotBlank()) {
-                                                if (sentImageBase64 != null) "[Photo] $q" else q
-                                            } else {
-                                                "Analyse et résous cet exercice photographié"
-                                            }
-
-                                            if (userId.isNotEmpty()) {
-                                                repository.saveChatMessageInSession(
-                                                    userId = userId,
-                                                    sessionId = currentSessionId,
-                                                    text = questionToSave,
-                                                    isUser = true,
-                                                    sessionTitle = questionToSave,
-                                                    imageUri = sentImageUri?.toString(),
-                                                    imageBase64 = sentImageBase64
-                                                )
-                                            }
-                                            isLoading = true
-                                            listState.animateScrollToItem(messages.size)
-                                            val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
-                                            val transcription = targetDoc?.let { doc ->
-                                                val rawOcr = doc.pdfSamplePagesJson.trim()
-                                                if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
-                                                    doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
+                                // Center text field (compact single-line by default, expands smoothly if multiline)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 24.dp, max = 120.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (sttManager.isListening) {
+                                        WaveformAudioVisualizer(
+                                            rmsDb = sttManager.rmsDb,
+                                            isDark = isDark
+                                        )
+                                    } else {
+                                        BasicTextField(
+                                            value = inputText,
+                                            onValueChange = { inputText = it },
+                                            singleLine = false,
+                                            maxLines = 5,
+                                            textStyle = TextStyle(
+                                                color = if (isDark) Color.White else Color(0xFF0F172A),
+                                                fontSize = 15.sp,
+                                                lineHeight = 20.sp
+                                            ),
+                                            cursorBrush = SolidColor(if (isDark) Color.White else Color(0xFF2563EB)),
+                                            decorationBox = { innerTextField ->
+                                                if (inputText.isEmpty() && selectedImageBase64 == null) {
+                                                    Text(
+                                                        text = if (activeDocument != null) "Poser une question sur le document..." else "Demander à l'assistant...",
+                                                        color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
+                                                        fontSize = 14.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
-                                            }
-                                            val answer = aiTutor.askTutor(
-                                                question = q,
-                                                userGrade = userGrade,
-                                                userName = userName,
-                                                chatHistory = messages,
-                                                activeDocTitle = targetDoc?.title ?: activeDocument?.title,
-                                                activeSubject = targetDoc?.subject ?: activeDocument?.subject,
-                                                activePageContent = transcription,
-                                                languageCode = currentLang,
-                                                imageBase64 = sentImageBase64
-                                            )
-                                            if (userId.isNotEmpty()) {
-                                                repository.saveChatMessageInSession(
-                                                    userId = userId,
-                                                    sessionId = currentSessionId,
-                                                    text = answer,
-                                                    isUser = false
+                                                innerTextField()
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                                .testTag("ai_input_field")
+                                        )
+                                    }
+                                }
+
+                                // Right Dynamic Action Circle (Voice / Stop Dictation / Stop Generation / Send)
+                                when {
+                                    isLoading -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFF2563EB),
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onStopGeneration() }
+                                                .testTag("btn_stop_ai_generation")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(11.dp)
+                                                        .background(Color.White, RoundedCornerShape(2.dp))
                                                 )
                                             }
-                                            isLoading = false
-                                            listState.animateScrollToItem(messages.size)
                                         }
                                     }
-                                },
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(if (canSend) SlateBluePrimary else Color.Gray.copy(alpha = 0.35f))
-                                    .testTag("btn_send_ai_question"),
-                                enabled = canSend
-                            ) {
-                                Icon(
-                                    Icons.Filled.Send,
-                                    contentDescription = "Envoyer",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                    sttManager.isListening -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFEF4444),
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .clickable { toggleVoiceDictation() }
+                                                .testTag("btn_stop_voice_dictation")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Stop,
+                                                    contentDescription = "Arrêter la dictée vocale",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    canSend -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFF2563EB),
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onSendMessage() }
+                                                .testTag("btn_send_ai_question")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ArrowUpward,
+                                                    contentDescription = "Envoyer",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFF2563EB),
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .clickable { toggleVoiceDictation() }
+                                                .testTag("btn_ai_voice_mode")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.GraphicEq,
+                                                    contentDescription = "Mode vocal",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -776,6 +1081,10 @@ fun AiAssistantScreen(
                 }
             }
 
+            val lastAssistantMsgId = remember(messages) {
+                messages.lastOrNull { !it.isUser }?.id
+            }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -784,7 +1093,27 @@ fun AiAssistantScreen(
                 contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                items(messages, key = { it.id }) { msg ->
+                itemsIndexed(messages, key = { _, it -> it.id }) { index, msg ->
+                    val isLastAssistant = (msg.id == lastAssistantMsgId)
+                    val canShowContinue = isLastAssistant && (lastTruncatedMessageId != null || com.example.util.ResponseTextSanitizer.isGenuinelyTruncated(msg.text))
+                    val precedingUserPrompt = remember(messages, index) {
+                        if (msg.isUser) "" else {
+                            var k = index - 1
+                            var found = ""
+                            while (k >= 0) {
+                                if (messages[k].isUser) {
+                                    found = messages[k].text
+                                    break
+                                }
+                                k--
+                            }
+                            found
+                        }
+                    }
+                    val isExplicitImgReq = remember(precedingUserPrompt) {
+                        AiEducationalTutor.isExplicitImageRequest(precedingUserPrompt)
+                    }
+
                     StructuredChatBubble(
                         message = msg,
                         isDark = isDark,
@@ -800,34 +1129,148 @@ fun AiAssistantScreen(
                         onImageClick = { uri, base64 ->
                             lightboxImageUri = uri
                             lightboxImageBase64 = base64
-                        }
+                        },
+                        docsById = docsById,
+                        astucesById = astucesById,
+                        repository = repository,
+                        onOpenDocument = onNavigateToDocument,
+                        onReadDocument = { targetId -> onNavigateToReader(targetId, 1) },
+                        onOpenAstuce = { targetAstuce -> activeAstuceForPreview = targetAstuce },
+                        canShowContinue = canShowContinue,
+                        isExplicitImageRequest = isExplicitImgReq,
+                        onContinueResponse = if (canShowContinue && !isLoading) {
+                            {
+                                coroutineScope.launch {
+                                    isLoading = true
+                                    streamingResponse = ""
+                                    val baseText = msg.text.trimEnd()
+                                    val accumulated = StringBuilder(baseText)
+                                    accumulated.append("\n\n")
+
+                                    // Centrage immédiat sur la suite qui arrive (non bloquant)
+                                    if (messages.isNotEmpty()) {
+                                        launch { runCatching { listState.animateScrollToItem(messages.size - 1, scrollOffset = 300) } }
+                                    }
+
+                                    try {
+                                        val lastUserQ = messages.lastOrNull { it.isUser }?.text ?: baseText.take(200)
+                                        val catalogContext = if (shouldQueryLibraryCatalogForAi(lastUserQ)) {
+                                            repository.buildAiLibraryCatalogContext(
+                                                query = lastUserQ,
+                                                userGrade = userGrade
+                                            ).first
+                                        } else null
+                                        val astucesContext = if (shouldQueryAstucesCatalogForAi(lastUserQ)) {
+                                            repository.buildAiAstucesCatalogContext(
+                                                query = lastUserQ,
+                                                userGrade = userGrade
+                                            ).first
+                                        } else null
+                                        aiTutor.continueTutorStream(
+                                            previousAnswer = baseText,
+                                            userGrade = userGrade,
+                                            userName = userName,
+                                            chatHistory = messages,
+                                            languageCode = currentLang,
+                                            availableDocumentsContext = catalogContext,
+                                            availableAstucesContext = astucesContext
+                                        ).collect { token ->
+                                            accumulated.append(token)
+                                            streamingResponse = accumulated.toString()
+                                            // Maintien du centrage en continu sur le nouveau texte en cours d'écriture
+                                            if (messages.isNotEmpty()) {
+                                                listState.scrollToItem(messages.size, scrollOffset = 450)
+                                            }
+                                        }
+                                    } catch (_: Exception) {}
+
+                                    val (finalContinued, stillCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
+                                    val updatedText = if (finalContinued.isNotBlank()) finalContinued else accumulated.toString().trim()
+                                    if (updatedText.isNotBlank() && userId.isNotEmpty()) {
+                                        repository.updateChatMessageText(msg.id, updatedText)
+                                    }
+                                    lastTruncatedMessageId = if (stillCut) "latest_assistant" else null
+                                    streamingResponse = null
+                                    isLoading = false
+
+                                    // Centrage final sur le nouveau contenu complété
+                                    if (messages.isNotEmpty()) {
+                                        listState.animateScrollToItem(messages.size - 1, scrollOffset = 400)
+                                    }
+                                }
+                            }
+                        } else null
                     )
                 }
 
                 if (isLoading) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isDark) Color(0xFF1E293B) else Color.White,
-                            border = BorderStroke(1.dp, BibliobfTeal.copy(alpha = 0.3f)),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    if (!streamingResponse.isNullOrEmpty()) {
+                        item(key = "streaming_current_bubble") {
+                            val streamingExplicitImgReq = remember(messages) {
+                                AiEducationalTutor.isExplicitImageRequest(messages.lastOrNull { it.isUser }?.text.orEmpty())
+                            }
+                            StructuredChatBubble(
+                                message = ChatMessage(
+                                    id = "streaming_current_msg",
+                                    text = streamingResponse!! + " ▌",
+                                    isUser = false,
+                                    isStreaming = true
+                                ),
+                                isDark = isDark,
+                                onCopy = {
+                                    clipboardManager.setText(AnnotatedString(streamingResponse ?: ""))
+                                    Toast.makeText(context, "Texte copié !", Toast.LENGTH_SHORT).show()
+                                },
+                                onReport = {},
+                                onImageClick = { uri, base64 ->
+                                    lightboxImageUri = uri
+                                    lightboxImageBase64 = base64
+                                },
+                                docsById = docsById,
+                                astucesById = astucesById,
+                                repository = repository,
+                                onOpenDocument = onNavigateToDocument,
+                                onReadDocument = { targetId -> onNavigateToReader(targetId, 1) },
+                                onOpenAstuce = { targetAstuce -> activeAstuceForPreview = targetAstuce },
+                                isExplicitImageRequest = streamingExplicitImgReq
+                            )
+                        }
+                    } else {
+                        item(key = "thinking_indicator_bubble") {
+                            val infiniteTransition = rememberInfiniteTransition(label = "pulseDot")
+                            val pulseAlpha by infiniteTransition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(600, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "pulse"
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isDark) Color(0xFF1E293B) else Color.White,
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f)),
+                                modifier = Modifier.padding(vertical = 4.dp)
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = BibliobfTeal,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = "L'Assistant BiblioBF prépare votre réponse...",
-                                    fontSize = 12.5.sp,
-                                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF38BDF8).copy(alpha = pulseAlpha))
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "L'Assistant BiblioBF réfléchit...",
+                                        fontSize = 13.sp,
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                    )
+                                }
                             }
                         }
                     }
@@ -1087,6 +1530,26 @@ fun AiAssistantScreen(
             }
         )
     }
+
+    activeAstuceForPreview?.let { previewAstuce ->
+        val latestAstuce = astucesById[previewAstuce.id] ?: previewAstuce
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            AstuceNativeReaderView(
+                astuce = latestAstuce,
+                onBack = { activeAstuceForPreview = null },
+                onToggleFavorite = { newFav ->
+                    coroutineScope.launch {
+                        repository.toggleAstuceFavorite(latestAstuce.id, newFav)
+                        activeAstuceForPreview = latestAstuce.copy(isFavorite = newFav)
+                    }
+                }
+            )
+        }
+    }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1328,6 +1791,10 @@ private fun ImageLightboxModal(
     imageBase64: String?,
     onDismiss: () -> Unit
 ) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
@@ -1335,18 +1802,62 @@ private fun ImageLightboxModal(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
-                .clickable { onDismiss() },
+                .background(Color.Black.copy(alpha = 0.95f)),
             contentAlignment = Alignment.Center
         ) {
+            val gestureModifier = Modifier
+                .fillMaxWidth(0.96f)
+                .wrapContentHeight()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 5f)
+                        if (scale > 1f) {
+                            offsetX += pan.x
+                            offsetY += pan.y
+                        } else {
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                    }
+                }
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offsetX,
+                    translationY = offsetY
+                )
+                .clip(RoundedCornerShape(16.dp))
+
             if (imageUri != null) {
+                val lightboxContext = LocalContext.current
+                val lightboxModel = remember(imageUri) {
+                    if (imageUri.startsWith("http", ignoreCase = true)) {
+                        ImageRequest.Builder(lightboxContext)
+                            .data(imageUri)
+                            .addHeader("User-Agent", "BiblioBF-Educational-App/1.0 (https://bibliobf.com; contact@bibliobf.com)")
+                            .crossfade(true)
+                            .build()
+                    } else {
+                        imageUri
+                    }
+                }
                 AsyncImage(
-                    model = imageUri,
-                    contentDescription = "Agrandissement photo",
-                    modifier = Modifier
-                        .fillMaxWidth(0.95f)
-                        .wrapContentHeight()
-                        .clip(RoundedCornerShape(16.dp)),
+                    model = lightboxModel,
+                    contentDescription = "Schéma ou photo agrandie",
+                    modifier = gestureModifier,
                     contentScale = ContentScale.Fit
                 )
             } else if (imageBase64 != null) {
@@ -1359,86 +1870,327 @@ private fun ImageLightboxModal(
                 if (bitmap != null) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Agrandissement photo",
-                        modifier = Modifier
-                            .fillMaxWidth(0.95f)
-                            .wrapContentHeight()
-                            .clip(RoundedCornerShape(16.dp)),
+                        contentDescription = "Schéma ou photo agrandie",
+                        modifier = gestureModifier,
                         contentScale = ContentScale.Fit
                     )
                 }
             }
 
-            IconButton(
-                onClick = onDismiss,
+            // Top action bar with Zoom reset indicator & Close button
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.2f))
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = "Fermer",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+                if (scale > 1.1f) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.25f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.ZoomOut,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Réinitialiser (${String.format(Locale.US, "%.1fx", scale)})",
+                                fontSize = 12.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "Pincez pour zoomer ou double-cliquez",
+                            fontSize = 11.5.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.25f))
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Fermer",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }
 }
 
-private fun calculateContextualSuggestions(
+internal fun calculateContextualSuggestions(
     messages: List<ChatMessage>,
-    userGrade: String
+    userGrade: String,
+    seed: Int = 0,
+    userSeries: String = ""
 ): List<String> {
+    val gLower = userGrade.trim().lowercase()
+    val sLower = userSeries.trim().lowercase()
+
+    val isTechOrPro = gLower.contains("bep") || gLower.contains("cap") ||
+        gLower.contains("bac pro") || gLower.contains("technique") ||
+        sLower.contains("f1") || sLower.contains("f2") || sLower.contains("f3") ||
+        sLower.contains("f4") || sLower.contains("g1") || sLower.contains("g2") ||
+        sLower.contains("technique") || sLower.contains("pro")
+    val isBtsOrHigher = gLower.contains("bts") || gLower.contains("licence") || gLower.contains("université")
+    val isCollege = gLower in listOf("6e", "5e", "4e", "3e") || gLower.contains("collège")
+    val isTeacher = gLower.contains("enseignant") || gLower.contains("professeur")
+
+    val examLabel = when {
+        gLower.contains("bep") -> "BEP"
+        gLower.contains("cap") -> "CAP"
+        gLower.contains("bac pro") -> "Bac Pro"
+        isTechOrPro -> "Bac Technique"
+        isBtsOrHigher -> "BTS"
+        gLower.contains("3e") -> "BEPC"
+        isCollege -> "devoirs"
+        else -> "BAC"
+    }
+
     if (messages.size <= 1) {
-        return listOf(
-            "📐 Expliquer le théorème de Pythagore",
-            "📝 Méthode de la dissertation en Français",
-            "🇧🇫 Grandes dates de l'histoire du Burkina",
-            "🧪 Équilibrer une équation en chimie",
-            "🎯 5 conseils pour réussir le BEPC / BAC"
-        )
+        val pools = when {
+            isTechOrPro -> listOf(
+                listOf(
+                    "📂 Trouve-moi des documents de $userGrade",
+                    "💡 Donne-moi des astuces pour réussir en TP et en atelier",
+                    "⚡ Calculer P = U × I et rendement électrique",
+                    "📏 Règles du cartouche et dessin technique",
+                    "📊 Bilan, TVA et comptabilité analytique",
+                    "🎯 Conseils pour réussir l'examen du $examLabel"
+                ),
+                listOf(
+                    "🔧 Résoudre un exercice d'électrotechnique / atelier",
+                    "📐 Trigonométrie et géométrie appliquées aux chantiers",
+                    "💼 Rédiger un rapport de stage ou lettre pro",
+                    "🔌 Lois de Kirchhoff et circuits série / parallèle",
+                    "📅 Créer mon planning de révision $examLabel"
+                ),
+                listOf(
+                    "⚙️ Calcul de couple, vitesse et puissance mécanique",
+                    "📄 Comprendre un dossier technique pas à pas",
+                    "🇬🇧 Vocabulaire technique essentiel en anglais",
+                    "🧮 Équations et proportionnalité appliquée",
+                    "🎯 Gérer son temps aux épreuves pratiques"
+                )
+            )
+            isBtsOrHigher -> listOf(
+                listOf(
+                    "📂 Documents et annales pour $userGrade",
+                    "💡 Astuces de révision et mémorisation efficace",
+                    "📊 Méthodologie de l'étude de cas ($examLabel)",
+                    "📝 Structurer un rapport de stage / mémoire",
+                    "🎯 Stratégie de révision pour les partiels"
+                ),
+                listOf(
+                    "📈 Analyse quantitative et statistiques appliquées",
+                    "💼 Préparer la soutenance orale efficacement",
+                    "🇬🇧 Rédaction professionnelle en anglais",
+                    "📅 Planning de révisions intensives"
+                )
+            )
+            isTeacher -> listOf(
+                listOf(
+                    "📝 Générer une fiche de cours structurée",
+                    "🧪 Créer un QCM d'évaluation pour ma classe",
+                    "📂 Chercher des annales dans la bibliothèque",
+                    "💡 Suggère des astuces méthodologiques de l'app",
+                    "🎯 Idées d'activités pédagogiques en classe"
+                )
+            )
+            isCollege -> listOf(
+                listOf(
+                    "📂 Trouve-moi des documents de $userGrade",
+                    "💡 Donne-moi des astuces de l'application pour bien réviser",
+                    if (gLower.contains("3e") || gLower.contains("4e")) "📐 Expliquer le théorème de Thalès & Pythagore" else "📐 Maîtriser fractions, angles et périmètres",
+                    "🧪 Comprendre les bases de Physique-Chimie",
+                    "✍️ Rédiger une rédaction claire et sans fautes",
+                    if (gLower.contains("3e")) "🎯 Conseils pour réussir le BEPC" else "🎯 Méthode pour réussir mes compositions"
+                ),
+                listOf(
+                    "🌿 Découvrir l'organisation de la cellule (SVT)",
+                    "⚡ Circuit électrique simple et intensité",
+                    "🔢 Résoudre une équation du 1er degré pas à pas",
+                    "🌍 Relief, climat et hydrographie du Burkina",
+                    "📅 Organiser mon planning de devoirs"
+                )
+            )
+            else -> listOf( // Lycée Général (2nde, 1ère, Terminale)
+                listOf(
+                    "📂 Trouve-moi des documents de $userGrade",
+                    "💡 Quelles astuces de l'app pour mieux mémoriser ?",
+                    "📈 Dérivées, limites et étude de fonction",
+                    "🧪 Équilibrer une réaction chimique et bilan molaire",
+                    "📝 Méthode de la dissertation / commentaire",
+                    "🎯 Conseils pour viser une mention au BAC"
+                ),
+                listOf(
+                    "🧬 Comprendre la génétique et l'ADN (SVT)",
+                    "🚀 Appliquer les lois de Newton pas à pas",
+                    "🔢 Calculer des probabilités et suites numériques",
+                    "🌍 Enjeux contemporains et géographie du Burkina",
+                    "📅 Planning efficace jusqu'au Baccalauréat"
+                )
+            )
+        }
+        val positiveSeed = (seed % pools.size + pools.size) % pools.size
+        return pools[positiveSeed]
     }
 
     val recentText = messages.takeLast(3).joinToString(" ") { it.text }.lowercase()
+    val variant = (seed % 2 + 2) % 2
 
     return when {
         recentText.contains("math") || recentText.contains("pythagore") || recentText.contains("thales") ||
-        recentText.contains("calcul") || recentText.contains("équation") || recentText.contains("fonction") -> listOf(
-            "💡 Peux-tu me donner un exemple corrigé ?",
-            "📝 Donne-moi un exercice à résoudre",
-            "🎓 Quel piège éviter sur ce chapitre au BEPC/BAC ?"
-        )
+        recentText.contains("calcul") || recentText.contains("équation") || recentText.contains("fonction") ||
+        recentText.contains("dérivé") || recentText.contains("probab") || recentText.contains("géométrie") -> {
+            if (variant == 0) {
+                listOf(
+                    "💡 Donne-moi un exemple résolu pas à pas",
+                    "📝 Propose-moi un exercice d'entraînement",
+                    "🎯 Quel piège éviter sur ce chapitre ($examLabel) ?"
+                )
+            } else {
+                listOf(
+                    "📐 Quelles sont les formules indispensables ?",
+                    "🔍 Peux-tu réexpliquer cette étape plus simplement ?",
+                    "✏️ Comment vérifier mon résultat facilement ?"
+                )
+            }
+        }
 
-        recentText.contains("fran") || recentText.contains("texte") || recentText.contains("dissertation") ||
-        recentText.contains("commentaire") || recentText.contains("roman") || recentText.contains("auteur") -> listOf(
-            "✍️ Comment rédiger une bonne accroche ?",
-            "📚 Proposer des citations d'auteurs africains",
-            "📝 Faire un plan détaillé (Thèse, Antithèse)"
-        )
-
-        recentText.contains("histoire") || recentText.contains("géographie") || recentText.contains("burkina") ||
-        recentText.contains("sankara") || recentText.contains("climat") || recentText.contains("relief") -> listOf(
-            "🇧🇫 Résumer les causes et conséquences",
-            "🌍 Expliquer le relief et le climat du Burkina",
-            "📝 Poser une question de quiz pour vérifier mes connaissances"
-        )
+        recentText.contains("svt") || recentText.contains("génétique") || recentText.contains("cellule") ||
+        recentText.contains("immun") || recentText.contains("séisme") || recentText.contains("reproduction") -> {
+            if (variant == 0) {
+                listOf(
+                    "🧬 Décris le mécanisme étape par étape",
+                    "📝 Propose un schéma annoté récapitulatif",
+                    "🎯 Quelle question type d'examen porte sur ce sujet ?"
+                )
+            } else {
+                listOf(
+                    "🌿 Explique le rôle biologique concret",
+                    "💡 Quels sont les mots-clés exigés au corrigé ?",
+                    "🔬 Quelle expérience met ce phénomène en évidence ?"
+                )
+            }
+        }
 
         recentText.contains("physique") || recentText.contains("chimie") || recentText.contains("électricité") ||
-        recentText.contains("svt") || recentText.contains("cellule") || recentText.contains("réaction") -> listOf(
-            "🧪 Expliquer la formule étape par étape",
-            "📝 Proposer un schéma ou une expérience type",
-            "🎯 Quel est le point clé à retenir pour le devoir ?"
-        )
+        recentText.contains("newton") || recentText.contains("molaire") || recentText.contains("optique") -> {
+            if (variant == 0) {
+                listOf(
+                    "🧪 Explique la formule avec ses unités (SI)",
+                    "⚡ Comment poser correctement les calculs ?",
+                    "🎯 Quel est le point clé à retenir pour le devoir ?"
+                )
+            } else {
+                listOf(
+                    "🔬 Donne-moi un protocole d'expérience type",
+                    "💡 Astuce pour convertir les unités sans erreur",
+                    "📝 Propose une application numérique pour m'exercer"
+                )
+            }
+        }
 
-        else -> listOf(
-            "💡 Peux-tu m'expliquer cela plus en détail ?",
-            "📝 Donne-moi un exemple concret d'application",
-            "🎯 Quels sont les points clés à retenir ?"
-        )
+        recentText.contains("fran") || recentText.contains("texte") || recentText.contains("dissertation") ||
+        recentText.contains("commentaire") || recentText.contains("roman") || recentText.contains("auteur") ||
+        recentText.contains("philo") || recentText.contains("citation") -> {
+            if (variant == 0) {
+                listOf(
+                    "✍️ Comment rédiger une bonne accroche ?",
+                    "📚 Proposer des citations d'auteurs africains",
+                    "📝 Faire un plan détaillé (Thèse, Antithèse)"
+                )
+            } else {
+                listOf(
+                    "💡 Peux-tu analyser ce passage clé ?",
+                    "🎯 Quels procédés littéraires relever en priorité ?",
+                    "📝 Comment réussir la transition entre deux parties ?"
+                )
+            }
+        }
+
+        recentText.contains("histoire") || recentText.contains("géographie") || recentText.contains("burkina") ||
+        recentText.contains("sankara") || recentText.contains("climat") || recentText.contains("relief") ||
+        recentText.contains("afrique") || recentText.contains("décolonisation") -> {
+            if (variant == 0) {
+                listOf(
+                    "🇧🇫 Résumer les causes et conséquences",
+                    "🌍 Expliquer le relief et le climat du Burkina",
+                    "📝 Poser une question de quiz pour vérifier mes connaissances"
+                )
+            } else {
+                listOf(
+                    "🗺️ Quels repères spatiaux placer sur la carte ?",
+                    "📜 Quelles sont les dates clés à mémoriser ?",
+                    "🎯 Plan type pour un sujet de bac sur ce thème"
+                )
+            }
+        }
+
+        recentText.contains("anglais") || recentText.contains("english") || recentText.contains("grammar") -> {
+            if (variant == 0) {
+                listOf(
+                    "🇬🇧 Donne-moi 3 phrases d'exemple en contexte",
+                    "📝 Comment éviter les faux amis courants ?",
+                    "🎯 Astuce pour la rédaction en anglais"
+                )
+            } else {
+                listOf(
+                    "💡 Explique la règle grammaticale simplement",
+                    "✍️ Propose un exercice de traduction",
+                    "🗣️ Vocabulaire indispensable sur ce sujet"
+                )
+            }
+        }
+
+        else -> {
+            if (variant == 0) {
+                listOf(
+                    "💡 Peux-tu m'expliquer cela avec une analogie simple ?",
+                    "📝 Donne-moi un exemple concret d'application",
+                    "🎯 Quels sont les points clés à retenir ?"
+                )
+            } else {
+                listOf(
+                    "📚 Quels chapitres sont liés à ce sujet ?",
+                    "✍️ Rédige un mémo synthétique à copier",
+                    "❓ Pose-moi une question pour voir si j'ai compris"
+                )
+            }
+        }
     }
 }
 
@@ -1577,7 +2329,16 @@ private fun StructuredChatBubble(
     onSpeakToggle: () -> Unit = {},
     onCopy: () -> Unit,
     onReport: () -> Unit,
-    onImageClick: (String?, String?) -> Unit
+    onImageClick: (String?, String?) -> Unit,
+    docsById: Map<String, DocumentEntity> = emptyMap(),
+    astucesById: Map<String, AstuceEntity> = emptyMap(),
+    repository: BibliobfRepository? = null,
+    onOpenDocument: (String) -> Unit = {},
+    onReadDocument: (String) -> Unit = {},
+    onOpenAstuce: (AstuceEntity) -> Unit = {},
+    canShowContinue: Boolean = false,
+    isExplicitImageRequest: Boolean = false,
+    onContinueResponse: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1674,8 +2435,52 @@ private fun StructuredChatBubble(
                     } else {
                         RichAiTextContent(
                             rawText = message.text,
-                            isDark = isDark
+                            isDark = isDark,
+                            isExplicitImageRequest = isExplicitImageRequest,
+                            onImageClick = { url -> onImageClick(url, null) },
+                            docsById = docsById,
+                            astucesById = astucesById,
+                            repository = repository,
+                            onOpenDocument = onOpenDocument,
+                            onReadDocument = onReadDocument,
+                            onOpenAstuce = onOpenAstuce
                         )
+                    }
+                }
+
+                // Petit bouton continuer discret (affiché uniquement sur la dernière réponse si elle a été coupée)
+                if (!message.isUser && !message.isStreaming && canShowContinue && onContinueResponse != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Surface(
+                            onClick = onContinueResponse,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isDark) Color(0xFF0F2642) else Color(0xFFE0F2FE),
+                            border = BorderStroke(1.dp, if (isDark) Color(0xFF0284C7) else Color(0xFF38BDF8)),
+                            shadowElevation = 1.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Continuer",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1733,19 +2538,835 @@ private fun StructuredChatBubble(
 }
 
 @Composable
+private fun PedagogicalImageCard(
+    title: String,
+    imageUrl: String,
+    isDark: Boolean,
+    candidateUrls: List<String> = emptyList(),
+    isExplicitRequest: Boolean = false,
+    onClick: (String) -> Unit
+) {
+    val initialUrls = remember(imageUrl, candidateUrls) {
+        (listOf(imageUrl) + candidateUrls).filter { it.isNotBlank() }.distinct()
+    }
+    if (initialUrls.isEmpty()) return
+
+    // 1. If this matches an educational diagram (Thalès, Pythagore, Dessin technique, Circuit...), render instant vector canvas!
+    val detectedDiagram = remember(title, imageUrl) {
+        EducationalDiagramDetector.detect("$title $imageUrl")
+    }
+    if (detectedDiagram != null) {
+        EducationalDiagramCard(
+            diagramType = detectedDiagram,
+            customTitle = title,
+            isDark = isDark
+        )
+        return
+    }
+
+    // 2. Multi-candidate photo rendering: automatically falls back across verified candidates if one host fails.
+    var extraUrls by remember(initialUrls) { mutableStateOf<List<String>>(emptyList()) }
+    val allUrls = remember(initialUrls, extraUrls) { (initialUrls + extraUrls).distinct() }
+    var currentIdx by remember(initialUrls) { mutableIntStateOf(0) }
+    var needsExtraSearch by remember(initialUrls) { mutableStateOf(false) }
+    var allFailed by remember(initialUrls) { mutableStateOf(false) }
+    var isLoaded by remember(initialUrls) { mutableStateOf(false) }
+
+    LaunchedEffect(needsExtraSearch) {
+        if (needsExtraSearch && isExplicitRequest) {
+            val fresh = com.example.util.EducationalImageHelper.resolveImageCandidates(title, relentless = true)
+            val unseen = fresh.filter { it !in allUrls }
+            if (unseen.isNotEmpty()) {
+                extraUrls = extraUrls + unseen
+                currentIdx++
+            } else {
+                allFailed = true
+            }
+            needsExtraSearch = false
+        }
+    }
+
+    if (allFailed) {
+        return
+    }
+
+    val activeUrl = allUrls.getOrNull(currentIdx)
+    if (activeUrl.isNullOrBlank()) return
+
+    val context = LocalContext.current
+    val imageRequest = remember(activeUrl) {
+        val isGoogleOrBing = activeUrl.contains("gstatic.com") || activeUrl.contains("bing.net")
+        ImageRequest.Builder(context)
+            .data(activeUrl)
+            .addHeader(
+                "User-Agent",
+                if (isGoogleOrBing) {
+                    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                } else {
+                    "BiblioBF-Educational-App/1.0 (https://bibliobf.com; contact@bibliobf.com)"
+                }
+            )
+            .addHeader("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+            .crossfade(true)
+            .build()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+        border = if (isLoaded || isExplicitRequest) {
+            BorderStroke(1.dp, if (isDark) Color(0xFF38BDF8).copy(alpha = 0.35f) else Color(0xFFBFDBFE))
+        } else null,
+        shadowElevation = if (isLoaded) 2.dp else 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = if (isLoaded || isExplicitRequest) 6.dp else 0.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = isLoaded) { onClick(activeUrl) }
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = if (isLoaded) 160.dp else 1.dp, max = 340.dp)
+                    .background(
+                        if (isLoaded || isExplicitRequest) {
+                            if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+                        } else Color.Transparent
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                SubcomposeAsyncImage(
+                    model = imageRequest,
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight(),
+                    loading = {
+                        if (isExplicitRequest) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(120.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB)
+                                )
+                            }
+                        } else {
+                            // Zero-footprint loading for illustrative images so text appears instantly without lag
+                            Spacer(modifier = Modifier.height(1.dp))
+                        }
+                    },
+                    onSuccess = {
+                        isLoaded = true
+                    },
+                    onError = {
+                        if (currentIdx + 1 < allUrls.size) {
+                            currentIdx++
+                        } else if (isExplicitRequest && extraUrls.isEmpty() && !needsExtraSearch) {
+                            needsExtraSearch = true
+                        } else {
+                            allFailed = true
+                        }
+                    }
+                )
+            }
+            if (isLoaded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isDark) Color(0xFF1E232E) else Color(0xFFF1F5F9))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ZoomIn,
+                        contentDescription = null,
+                        tint = if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = title.ifBlank { "Illustration (Toucher pour agrandir)" },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDark) Color(0xFFE2E8F0) else Color(0xFF1E293B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Agrandir",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerifiedWikimediaCard(
+    query: String,
+    title: String,
+    isDark: Boolean,
+    isExplicitRequest: Boolean = false,
+    onClick: (String) -> Unit
+) {
+    var retryTick by remember(query) { mutableIntStateOf(0) }
+    var candidateUrls by remember(query) { mutableStateOf<List<String>>(emptyList()) }
+    var isResolving by remember(query) { mutableStateOf(true) }
+
+    LaunchedEffect(query, isExplicitRequest, retryTick) {
+        isResolving = true
+        val resolved = if (isExplicitRequest) {
+            var list = com.example.util.EducationalImageHelper.resolveImageCandidates(query, relentless = true)
+            if (list.isEmpty()) {
+                delay(350)
+                list = com.example.util.EducationalImageHelper.resolveImageCandidates(query, relentless = true)
+            }
+            list
+        } else {
+            // Illustrative photo: fast background lookup, never blocks/slows text display
+            kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                com.example.util.EducationalImageHelper.resolveImageCandidates(query, relentless = false)
+            }.orEmpty()
+        }
+        candidateUrls = resolved
+        isResolving = false
+    }
+
+    if (candidateUrls.isNotEmpty()) {
+        PedagogicalImageCard(
+            title = title,
+            imageUrl = candidateUrls.first(),
+            candidateUrls = candidateUrls,
+            isExplicitRequest = isExplicitRequest,
+            isDark = isDark,
+            onClick = { loadedUrl -> onClick(loadedUrl) }
+        )
+    } else if (isResolving && isExplicitRequest) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .height(40.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (isDark) Color(0x1838BDF8) else Color(0x120284C7)),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Recherche sur Google Images...",
+                    fontSize = 11.sp,
+                    color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+                )
+            }
+        }
+    } else if (!isResolving) {
+        val detected = EducationalDiagramDetector.detect(query) ?: EducationalDiagramDetector.detect(title)
+        if (detected != null) {
+            EducationalDiagramCard(diagramType = detected, customTitle = title, isDark = isDark)
+        } else if (isExplicitRequest) {
+            // Relentless user retry option without ever showing a false internet error
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isDark) Color(0x1A38BDF8) else Color(0x120284C7),
+                border = BorderStroke(1.dp, if (isDark) Color(0x4438BDF8) else Color(0x440284C7)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { retryTick++ }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Relancer la recherche d'image",
+                        tint = if (isDark) Color(0xFF38BDF8) else Color(0xFF2563EB),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Image introuvable pour « $title » — Toucher pour relancer",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDark) Color(0xFFBAE6FD) else Color(0xFF0369A1)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiDocumentThumbnailView(
+    document: DocumentEntity,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
+    var currentBitmap by remember(document.id) { mutableStateOf(memoryBitmap) }
+    var thumbFile by remember(document.id) {
+        mutableStateOf(PdfThumbnailHelper.getLocalCoverFile(context, document.id))
+    }
+
+    val firstScannedImage = remember(document.id, document.imageUrisJson) {
+        val raw = document.imageUrisJson?.trim() ?: ""
+        if (raw.startsWith("[")) {
+            try {
+                val arr = org.json.JSONArray(raw)
+                if (arr.length() > 0) arr.optString(0)?.takeIf { it.isNotBlank() } else null
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+    }
+
+    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl) {
+        val exists = thumbFile?.exists() == true
+        if (currentBitmap == null && !exists) {
+            withContext(Dispatchers.IO) {
+                val generated = PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
+                if (generated != null && generated.exists()) {
+                    withContext(Dispatchers.Main) {
+                        thumbFile = generated
+                        PdfThumbnailHelper.getFromMemory(document.id)?.let { currentBitmap = it }
+                    }
+                }
+            }
+        }
+    }
+
+    val isScanned = !document.imageUrisJson.isNullOrBlank() || document.id.startsWith("doc_scan_")
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isDark) Color(0xFF0F172A) else Color(0xFFF1F5F9))
+            .border(
+                1.dp,
+                if (isDark) Color(0x3338BDF8) else Color(0x220F172A),
+                RoundedCornerShape(10.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        val activeFile = thumbFile
+        val activeBmp = currentBitmap
+        val remoteOrScanCover = document.coverUrl?.takeIf { it.isNotBlank() } ?: firstScannedImage
+
+        when {
+            activeFile != null && activeFile.exists() && activeFile.length() > 50 -> {
+                AsyncImage(
+                    model = activeFile,
+                    contentDescription = "Miniature de ${document.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            activeBmp != null -> {
+                Image(
+                    bitmap = activeBmp.asImageBitmap(),
+                    contentDescription = "Miniature de ${document.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            !remoteOrScanCover.isNullOrBlank() -> {
+                val modelData: Any = if (!remoteOrScanCover.startsWith("http", ignoreCase = true) && File(remoteOrScanCover).exists()) {
+                    File(remoteOrScanCover)
+                } else {
+                    remoteOrScanCover
+                }
+                AsyncImage(
+                    model = modelData,
+                    contentDescription = "Miniature de ${document.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                if (isDark) listOf(Color(0xFF1E293B), Color(0xFF0F172A))
+                                else listOf(Color(0xFFE0F2FE), Color(0xFFF8FAFC))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isScanned) Icons.Filled.Collections else Icons.Filled.PictureAsPdf,
+                            contentDescription = null,
+                            tint = if (isScanned) BibliobfTeal else Color(0xFFDC2626),
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = document.docType.ifBlank { "PDF" },
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Format badge in bottom-start corner
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(4.dp),
+            shape = RoundedCornerShape(4.dp),
+            color = if (isScanned) BibliobfTeal.copy(alpha = 0.9f) else Color(0xFFDC2626).copy(alpha = 0.9f)
+        ) {
+            Text(
+                text = if (isScanned) "SCAN" else "PDF",
+                fontSize = 8.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiSuggestedDocumentCard(
+    docId: String,
+    docsById: Map<String, DocumentEntity>,
+    repository: BibliobfRepository?,
+    isDark: Boolean,
+    onOpenDocument: (String) -> Unit,
+    onReadDocument: (String) -> Unit
+) {
+    var resolvedDoc by remember(docId, docsById[docId]) {
+        mutableStateOf(docsById[docId])
+    }
+    var lookupFinished by remember(docId) { mutableStateOf(docsById[docId] != null) }
+
+    LaunchedEffect(docId, docsById[docId]) {
+        val fromMap = docsById[docId]
+        if (fromMap != null) {
+            resolvedDoc = fromMap
+            lookupFinished = true
+        } else if (repository != null) {
+            val direct = withContext(Dispatchers.IO) {
+                repository.getDocumentByIdDirect(docId)
+            }
+            resolvedDoc = direct
+            lookupFinished = true
+        } else {
+            lookupFinished = true
+        }
+    }
+
+    val doc = resolvedDoc
+    if (doc == null) {
+        if (!lookupFinished) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                border = BorderStroke(1.dp, if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .height(72.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = SlateBluePrimary
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Chargement du document...",
+                        fontSize = 12.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+        border = BorderStroke(1.dp, if (isDark) Color(0x4438BDF8) else Color(0xFFCBD5E1)),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onOpenDocument(doc.id) }
+            .testTag("ai_doc_card_${doc.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AiDocumentThumbnailView(
+                document = doc,
+                isDark = isDark,
+                modifier = Modifier.size(width = 70.dp, height = 94.dp)
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = doc.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isDark) Color.White else Color(0xFF0F172A),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 18.sp
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = SlateBluePrimary.copy(alpha = if (isDark) 0.25f else 0.12f)
+                    ) {
+                        Text(
+                            text = doc.gradeLevel,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) Color(0xFF7DD3FC) else SlateBluePrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = BibliobfTeal.copy(alpha = if (isDark) 0.22f else 0.12f)
+                    ) {
+                        Text(
+                            text = doc.subject,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) Color(0xFF5EEAD4) else BibliobfTeal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 110.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "${doc.docType} • ${doc.year} • ${doc.pageCount} p.",
+                    fontSize = 11.sp,
+                    color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = { onReadDocument(doc.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = SlateBluePrimary,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 38.dp)
+                            .testTag("ai_doc_consult_${doc.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = "Consulter le document",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Consulter",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { onOpenDocument(doc.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0).copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 38.dp)
+                            .testTag("ai_doc_detail_${doc.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Fiche du document",
+                                tint = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Fiche",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) Color(0xFFE2E8F0) else Color(0xFF334155)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiSuggestedAstuceCard(
+    astuceId: String,
+    astucesById: Map<String, AstuceEntity>,
+    isDark: Boolean,
+    onOpenAstuce: (AstuceEntity) -> Unit
+) {
+    val astuce = remember(astuceId, astucesById) {
+        astucesById[astuceId]
+            ?: AstucesCatalogSeeder.getAllBuiltinAstuces().firstOrNull { it.id == astuceId }
+    } ?: return
+
+    val categoryMeta = remember(astuce.category) {
+        com.example.data.seed.AstucesCategories.findMeta(astuce.category)
+    }
+    val accentColor = remember(categoryMeta) {
+        Color(categoryMeta?.accentHex ?: 0xFF0284C7L)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = if (isDark) 0.45f else 0.30f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onOpenAstuce(astuce) }
+            .testTag("ai_astuce_card_${astuce.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AstuceCardThumbnail(
+                thumbnailUri = astuce.thumbnailUri,
+                categoryColor = accentColor,
+                contentDescription = "Miniature de l'astuce ${astuce.title}",
+                modifier = Modifier.size(76.dp)
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = accentColor.copy(alpha = if (isDark) 0.25f else 0.14f)
+                    ) {
+                        Text(
+                            text = categoryMeta?.shortTitle ?: astuce.category,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) Color(0xFFBAE6FD) else accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 130.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "${astuce.readingTimeMinutes} min",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = astuce.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isDark) Color.White else Color(0xFF0F172A),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 18.sp
+                )
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Text(
+                    text = astuce.subtitle.ifBlank { astuce.contentSummary },
+                    fontSize = 11.5.sp,
+                    color = if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 15.sp
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = astuce.gradeLevel,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        onClick = { onOpenAstuce(astuce) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = accentColor,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 36.dp)
+                            .testTag("ai_astuce_open_${astuce.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lightbulb,
+                                contentDescription = "Ouvrir l'astuce",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Lire l'astuce",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RichAiTextContent(
     rawText: String,
-    isDark: Boolean
+    isDark: Boolean,
+    isExplicitImageRequest: Boolean = false,
+    onImageClick: (String) -> Unit = {},
+    docsById: Map<String, DocumentEntity> = emptyMap(),
+    astucesById: Map<String, AstuceEntity> = emptyMap(),
+    repository: BibliobfRepository? = null,
+    onOpenDocument: (String) -> Unit = {},
+    onReadDocument: (String) -> Unit = {},
+    onOpenAstuce: (AstuceEntity) -> Unit = {}
 ) {
+    // 1. Clean markdown formulas and extract/clean markdown images or truncated/raw Pollinations/Wikimedia URLs
     val cleanText = remember(rawText) {
-        rawText
+        var text = rawText
             .replace("$$", "")
             .replace("$", "")
             .replace("\\(", "")
             .replace("\\)", "")
             .replace("\\[", "")
             .replace("\\]", "")
+
+        // Normalize truncated or raw markdown images
+        val unclosedImgRegex = Regex("""!\[(.*?)\]\((https?://[^\s\)]+)$""")
+        text = unclosedImgRegex.replace(text) { match ->
+            val alt = match.groupValues[1]
+            val url = match.groupValues[2].trimEnd()
+            "![${if (alt.isBlank()) "Illustration pédagogique" else alt}]($url)"
+        }
+
+        // Convert standalone raw image URLs into full markdown image tags
+        val rawUrlRegex = Regex("""(?<!\()(https?://[^\s\)]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^\s\)]*)?)""", RegexOption.IGNORE_CASE)
+        text = rawUrlRegex.replace(text) { match ->
+            val url = match.groupValues[1]
+            "\n![Illustration pédagogique]($url)\n"
+        }
+
+        text
     }
+
+    val hasExplicitImageTag = remember(cleanText) {
+        cleanText.contains("[IMAGE_SEARCH:") || cleanText.contains("![")
+    }
+
     val lines = remember(cleanText) { cleanText.lines() }
     val titleColor = if (isDark) Color(0xFF38BDF8) else SlateBluePrimary
     val formulaColor = if (isDark) Color(0xFF67E8F9) else AcademicBluePrimary
@@ -1758,6 +3379,175 @@ private fun RichAiTextContent(
 
             if (line.isBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
+                i++
+                continue
+            }
+
+            // 0. Hide incomplete structured tags while streaming tokens arrive
+            val isIncompleteTag = (line.startsWith("[DOC_CARD:") ||
+                line.startsWith("[ASTUCE_CARD:") ||
+                line.startsWith("[IMAGE_SEARCH:") ||
+                line.startsWith("[DIAGRAM:")) && !line.contains("]")
+            if (isIncompleteTag) {
+                i++
+                continue
+            }
+
+            // 1. BiblioBF Suggested Document Card with Thumbnail: [DOC_CARD:docId]
+            val docCardRegex = Regex("""\[DOC_CARD:([^:\]\s]+)(?::[^\]]*)?\]""")
+            val docMatch = docCardRegex.find(line)
+            if (docMatch != null) {
+                val targetDocId = docMatch.groupValues[1].trim()
+                val beforeDoc = line.substring(0, docMatch.range.first).trim()
+                val afterDoc = line.substring(docMatch.range.last + 1).trim()
+                if (beforeDoc.isNotBlank()) {
+                    Text(
+                        text = buildAnnotatedText(beforeDoc),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
+                AiSuggestedDocumentCard(
+                    docId = targetDocId,
+                    docsById = docsById,
+                    repository = repository,
+                    isDark = isDark,
+                    onOpenDocument = onOpenDocument,
+                    onReadDocument = onReadDocument
+                )
+                if (afterDoc.isNotBlank()) {
+                    Text(
+                        text = buildAnnotatedText(afterDoc),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
+                i++
+                continue
+            }
+
+            // 1b. BiblioBF Suggested Astuce Card with Thumbnail: [ASTUCE_CARD:astuceId]
+            val astuceCardRegex = Regex("""\[ASTUCE_CARD:([^:\]\s]+)(?::[^\]]*)?\]""")
+            val astuceMatch = astuceCardRegex.find(line)
+            if (astuceMatch != null) {
+                val targetAstuceId = astuceMatch.groupValues[1].trim()
+                val beforeAstuce = line.substring(0, astuceMatch.range.first).trim()
+                val afterAstuce = line.substring(astuceMatch.range.last + 1).trim()
+                if (beforeAstuce.isNotBlank()) {
+                    Text(
+                        text = buildAnnotatedText(beforeAstuce),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
+                AiSuggestedAstuceCard(
+                    astuceId = targetAstuceId,
+                    astucesById = astucesById,
+                    isDark = isDark,
+                    onOpenAstuce = onOpenAstuce
+                )
+                if (afterAstuce.isNotBlank()) {
+                    Text(
+                        text = buildAnnotatedText(afterAstuce),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
+                i++
+                continue
+            }
+
+            // 2. Interactive Vector Educational Diagram: [DIAGRAM:type:title]
+            val diagramRegex = Regex("""\[DIAGRAM:([a-zA-Z0-9_]+)(?::([^\]]+))?\]""")
+            val diagMatch = diagramRegex.find(line)
+            if (diagMatch != null) {
+                val rawType = diagMatch.groupValues[1]
+                val customTitle = diagMatch.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+                val detectedType = when (rawType.lowercase()) {
+                    "thales", "thales_theorem" -> EducationalDiagramType.THALES
+                    "pythagoras", "pythagore" -> EducationalDiagramType.PYTHAGORAS
+                    "technical_drawing", "dessin_technique", "cartouche", "format_a4" -> EducationalDiagramType.TECHNICAL_DRAWING
+                    "electric_circuit", "circuit" -> EducationalDiagramType.ELECTRIC_CIRCUIT
+                    "optics", "lentille" -> EducationalDiagramType.OPTICS
+                    "cartesian_grid", "repere", "repère" -> EducationalDiagramType.CARTESIAN_GRID
+                    else -> EducationalDiagramDetector.detect(rawType) ?: EducationalDiagramType.THALES
+                }
+                EducationalDiagramCard(
+                    diagramType = detectedType,
+                    customTitle = customTitle,
+                    isDark = isDark
+                )
+                i++
+                continue
+            }
+
+            // 3. Verified Image Search: [IMAGE_SEARCH:query:title] (shown ONLY on explicit user image requests)
+            val imgSearchRegex = Regex("""\[IMAGE_SEARCH:([^:\]]+)(?::([^\]]+))?\]""")
+            val searchMatch = imgSearchRegex.find(line)
+            if (searchMatch != null) {
+                if (isExplicitImageRequest) {
+                    val query = searchMatch.groupValues[1]
+                    val customTitle = searchMatch.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() } ?: query
+                    VerifiedWikimediaCard(
+                        query = query,
+                        title = customTitle,
+                        isDark = isDark,
+                        isExplicitRequest = true,
+                        onClick = { url -> onImageClick(url) }
+                    )
+                }
+                i++
+                continue
+            }
+
+            // 3b. Markdown Pedagogical Image detection: ![alt](url) (shown ONLY on explicit user image requests)
+            val imgRegex = Regex("""!\[(.*?)\]\((https?://[^\)]+)\)""")
+            val imgMatch = imgRegex.find(line)
+            if (imgMatch != null) {
+                val alt = imgMatch.groupValues[1]
+                val url = imgMatch.groupValues[2].trim()
+                val before = line.substring(0, imgMatch.range.first).trim()
+                val after = line.substring(imgMatch.range.last + 1).trim()
+                if (before.isNotBlank()) {
+                    Text(
+                        text = buildAnnotatedText(before),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
+
+                if (isExplicitImageRequest) {
+                    val detectedDiag = EducationalDiagramDetector.detect("$alt $url")
+                    if (detectedDiag != null) {
+                        EducationalDiagramCard(
+                            diagramType = detectedDiag,
+                            customTitle = if (alt.isNotBlank()) alt else detectedDiag.title,
+                            isDark = isDark
+                        )
+                    } else {
+                        PedagogicalImageCard(
+                            title = if (alt.isBlank()) "Illustration" else alt,
+                            imageUrl = url,
+                            isExplicitRequest = true,
+                            isDark = isDark,
+                            onClick = { loadedUrl -> onImageClick(loadedUrl) }
+                        )
+                    }
+                }
+
+                if (after.isNotBlank()) {
+                    Text(
+                        text = buildAnnotatedText(after),
+                        fontSize = 13.5.sp,
+                        color = textColor,
+                        lineHeight = 21.sp
+                    )
+                }
                 i++
                 continue
             }
@@ -1934,11 +3724,52 @@ private fun RichAiTextContent(
                         color = textColor,
                         lineHeight = 21.sp
                     )
+                    // Safety net: ONLY trigger image lookup if user explicitly requested an image
+                    if (isExplicitImageRequest && !hasExplicitImageTag && !rawText.endsWith("▌")) {
+                        val photoLineMatch = Regex(
+                            """^(?:voici\s+(?:une\s+)?(?:photo|image|illustration|portrait)\s+(?:de|d'|du|des)\s+|here\s+is\s+(?:a\s+)?(?:photo|picture|image)\s+of\s+)(.+?)[:.!]*$""",
+                            RegexOption.IGNORE_CASE
+                        ).find(line.replace("**", "").trim())
+                        val subjectQuery = photoLineMatch?.groupValues?.getOrNull(1)?.trim()
+                        if (!subjectQuery.isNullOrBlank() && subjectQuery.length in 2..80) {
+                            VerifiedWikimediaCard(
+                                query = subjectQuery,
+                                title = subjectQuery,
+                                isDark = isDark,
+                                isExplicitRequest = true,
+                                onClick = { url -> onImageClick(url) }
+                            )
+                        }
+                    }
                 }
             }
             i++
         }
     }
+}
+
+private fun shouldQueryLibraryCatalogForAi(query: String): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isBlank()) return false
+    val docKeywords = listOf(
+        "document", "sujet", "annale", "devoir", "corrigé", "corrige",
+        "composition", "livre", "roman", "pdf", "fiche", "bibliothèque",
+        "bibliotheque", "catalogue", "cherche", "trouve", "propose",
+        "suggère", "suggere", "télécharge", "telecharge", "bepc", "bac"
+    )
+    return docKeywords.any { q.contains(it) }
+}
+
+private fun shouldQueryAstucesCatalogForAi(query: String): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isBlank()) return false
+    val astuceKeywords = listOf(
+        "astuce", "astuces", "conseil", "conseils", "méthode", "methode",
+        "réviser", "reviser", "révision", "revision", "mémoriser", "memoriser",
+        "pomodoro", "organisation", "planning", "concentration", "examen",
+        "procrastin", "atelier", "orientation", "application"
+    )
+    return astuceKeywords.any { q.contains(it) }
 }
 
 private fun buildAnnotatedText(rawText: String): AnnotatedString {
@@ -1960,4 +3791,146 @@ private fun buildAnnotatedText(rawText: String): AnnotatedString {
         }
     }
     return builder.toAnnotatedString()
+}
+
+private fun buildPersonalizedWelcomeMessage(
+    userName: String,
+    userGrade: String,
+    user: UserEntity?,
+    userStats: UserStats?,
+    studyStats: StudyStatsEntity?,
+    lastReadDoc: DocumentEntity?,
+    activeDocument: DocumentEntity?,
+    languageCode: String,
+    seed: Int
+): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val preferredList = user?.preferredSubjects
+        ?.split(",", ";", "/")
+        ?.map { it.trim() }
+        ?.filter { it.isNotBlank() }
+        .orEmpty()
+    val seriesLabel = user?.seriesOrOption?.takeIf {
+        it.isNotBlank() && !it.equals("Enseignement Général", ignoreCase = true)
+    }
+    val gradeWithSeries = if (seriesLabel != null) "$userGrade ($seriesLabel)" else userGrade
+
+    if (languageCode.equals("en", ignoreCase = true)) {
+        val timeGreeting = when (hour) {
+            in 5..11 -> "Good morning $userName"
+            in 12..17 -> "Good afternoon $userName"
+            in 18..21 -> "Good evening $userName"
+            else -> "Late study session, $userName"
+        }
+        if (activeDocument != null) {
+            return "$timeGreeting! Ready to work on « ${activeDocument.title} » (${activeDocument.subject}). Ask me to explain a passage, solve an exercise, or quiz you!"
+        }
+        if (lastReadDoc != null && seed % 2 == 0) {
+            return "$timeGreeting! You were recently studying « ${lastReadDoc.title} ». Would you like to continue with an exercise, review key formulas, or explore something else?"
+        }
+        val favSubject = preferredList.getOrNull(seed % maxOf(1, preferredList.size))
+        return if (favSubject != null) {
+            "$timeGreeting! In $gradeWithSeries, want to practice $favSubject today, check a lesson, or ask a question?"
+        } else {
+            "$timeGreeting! What lesson, exercise, or topic for $gradeWithSeries would you like to tackle right now?"
+        }
+    }
+
+    if (languageCode.equals("ar", ignoreCase = true)) {
+        val timeGreeting = when (hour) {
+            in 5..11 -> "صباح الخير يا $userName"
+            in 12..17 -> "طاب يومك يا $userName"
+            else -> "مساء الخير يا $userName"
+        }
+        if (activeDocument != null) {
+            return "$timeGreeting! نحن جاهزون للعمل على « ${activeDocument.title} ». اطرح أي سؤال أو اطلب شرحاً خطوة بخطوة!"
+        }
+        return "$timeGreeting! في صف $gradeWithSeries، أي درس أو تمرين ترغب أن نراجعه معاً الآن؟"
+    }
+
+    if (languageCode.equals("de", ignoreCase = true)) {
+        val timeGreeting = when (hour) {
+            in 5..11 -> "Guten Morgen $userName"
+            in 12..17 -> "Guten Tag $userName"
+            else -> "Guten Abend $userName"
+        }
+        return "$timeGreeting! Welches Thema oder welche Übung für $gradeWithSeries möchtest du jetzt angehen?"
+    }
+
+    // French (default) — varies by time of day, student profile, and study habits
+    val timeGreeting = when (hour) {
+        in 5..8 -> listOf(
+            "Bonjour $userName ! Début de journée parfait pour prendre de l'avance.",
+            "Bon réveil $userName ! Rien de tel qu'une bonne révision matinale."
+        )[seed % 2]
+        in 9..11 -> listOf(
+            "Bonjour $userName ! Comment avancent tes cours ce matin ?",
+            "Salut $userName ! Prêt pour une session productive ce matin ?"
+        )[seed % 2]
+        in 12..17 -> listOf(
+            "Bon après-midi $userName !",
+            "Salut $userName ! Bon courage pour tes révisions de cet après-midi."
+        )[seed % 2]
+        in 18..21 -> listOf(
+            "Bonsoir $userName ! C'est le moment idéal pour consolider la journée.",
+            "Bonsoir $userName ! Prêt pour faire le point sur tes devoirs de ce soir ?"
+        )[seed % 2]
+        else -> listOf(
+            "Encore au travail à cette heure, $userName ? Beau sérieux !",
+            "Session nocturne, $userName ! On garde les idées claires et efficaces."
+        )[seed % 2]
+    }
+
+    if (activeDocument != null) {
+        val prompts = listOf(
+            "On travaille ensemble sur « ${activeDocument.title} » (${activeDocument.subject}). Tu veux un résumé, une explication d'un passage ou qu'on résolve un exercice ?",
+            "J'ai bien le cours « ${activeDocument.title} » sous les yeux. Pose-moi directement ce qui te bloque !"
+        )
+        return "$timeGreeting\n\n${prompts[seed % prompts.size]}"
+    }
+
+    val readsCount = userStats?.documentsReadCount ?: 0
+    val streakDays = maxOf(userStats?.activeStreakDays ?: 0, studyStats?.studyStreakDays ?: 0)
+    val pagesCount = userStats?.pagesReadCount ?: 0
+    val quizzesDone = studyStats?.quizzesCompleted ?: 0
+    val favSubject = if (preferredList.isNotEmpty()) preferredList[seed % preferredList.size] else null
+
+    val habitOptions = mutableListOf<String>()
+
+    if (lastReadDoc != null) {
+        habitOptions.add(
+            "Tu as récemment consulté « ${lastReadDoc.title} » en ${lastReadDoc.subject}. Veux-tu qu'on approfondisse un point de ce cours ou qu'on passe à un exercice ?"
+        )
+    }
+    if (streakDays >= 2) {
+        val subjectFocus = favSubject ?: "tes matières de $gradeWithSeries"
+        habitOptions.add(
+            "Bravo pour ta régularité ($streakDays jours d'étude d'affilée) ! Sur quoi veux-tu avancer aujourd'hui en $subjectFocus ?"
+        )
+    }
+    if (pagesCount >= 10 || readsCount >= 2) {
+        habitOptions.add(
+            "Avec déjà $readsCount document(s) étudié(s) et $pagesCount pages lues, tu gardes un bon rythme ! Quelle notion ou quel devoir veut-on attaquer ?"
+        )
+    }
+    if (quizzesDone >= 1) {
+        habitOptions.add(
+            "Tu as déjà bouclé $quizzesDone quiz de révision ! Souhaites-tu t'entraîner encore en ${favSubject ?: gradeWithSeries} ou revoir une leçon précise ?"
+        )
+    }
+    if (favSubject != null) {
+        habitOptions.add(
+            "En $gradeWithSeries, on travaille souvent sur $favSubject. Tu as un exercice à débloquer, un TP à préparer ou une question de cours ?"
+        )
+    }
+
+    val genericVaried = listOf(
+        "En $gradeWithSeries, sur quelle matière ou quel devoir veux-tu que je t'aide maintenant ?",
+        "Pose ta question directement, envoie la photo d'un exercice ou demande-moi un document de $gradeWithSeries !",
+        "Tu prépares un devoir, un TP ou un examen ? Dis-moi le sujet et on avance étape par étape."
+    )
+
+    val combined = if (habitOptions.isNotEmpty()) habitOptions + genericVaried else genericVaried
+    val selectedBody = combined[seed % combined.size]
+    return "$timeGreeting\n\n$selectedBody"
 }

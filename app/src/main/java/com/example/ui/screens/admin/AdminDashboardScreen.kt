@@ -96,7 +96,7 @@ fun AdminDashboardScreen(
     var requestToDelete by remember { mutableStateOf<com.example.data.model.DocumentRequestEntity?>(null) }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Vue d'ensemble", "Demandes reçues", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Matières & Séries", "Signalements")
+    val tabTitles = listOf("Vue d'ensemble", "Demandes reçues", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Matières & Séries", "Signalements", "Outils d'Apprentissage")
 
     val snackbarHostState = remember { SnackbarHostState() }
     val classifier = remember { AiDocClassifier() }
@@ -117,12 +117,15 @@ fun AdminDashboardScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedGradeFilter by remember { mutableStateOf("Tous") }
     var documentToDelete by remember { mutableStateOf<DocumentEntity?>(null) }
+    var documentToEdit by remember { mutableStateOf<DocumentEntity?>(null) }
     var isDeleting by remember { mutableStateOf(false) }
+    var isSavingDocEdit by remember { mutableStateOf(false) }
 
     // --- Notification Center State ---
     var notifTargetType by remember { mutableStateOf("ALL") } // "ALL", "GRADE", "USER"
     var notifTargetGrade by remember { mutableStateOf("3e") }
     var notifTargetUser by remember { mutableStateOf<UserEntity?>(null) }
+    var notifUserSearchQuery by remember { mutableStateOf("") }
     var notifCategory by remember { mutableStateOf("SYSTEM") } // "SYSTEM", "EXAM_ALERT", "STUDY_REMINDER", "RECOMMENDATION", "URGENT"
     var notifTitle by remember { mutableStateOf("") }
     var notifMessage by remember { mutableStateOf("") }
@@ -159,31 +162,55 @@ fun AdminDashboardScreen(
                 val newItems = mutableListOf<AdminBatchPdfItem>()
                 for (uri in uris) {
                     try {
-                        val fileName = getFileNameFromUri(context, uri) ?: "Document_${System.currentTimeMillis()}.pdf"
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                        val isValidPdf = bytes.size >= 4 &&
-                                bytes[0] == '%'.code.toByte() &&
-                                bytes[1] == 'P'.code.toByte() &&
-                                bytes[2] == 'D'.code.toByte() &&
-                                bytes[3] == 'F'.code.toByte()
+                        var fileName = "Document_${System.currentTimeMillis()}.pdf"
+                        var fileSize = 0L
+                        if (uri.scheme == "content") {
+                            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (nameIndex != -1 && cursor.moveToFirst()) {
+                                    fileName = cursor.getString(nameIndex) ?: fileName
+                                }
+                                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                if (sizeIndex != -1 && cursor.moveToFirst()) {
+                                    fileSize = cursor.getLong(sizeIndex)
+                                }
+                            }
+                        } else {
+                            fileName = uri.path?.substringAfterLast('/') ?: fileName
+                        }
 
-                        if (bytes.size in 51..(50 * 1024 * 1024) && isValidPdf) {
+                        val header = ByteArray(4)
+                        val isValidPdf = try {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                val readCount = stream.read(header, 0, 4)
+                                readCount == 4 &&
+                                        header[0] == '%'.code.toByte() &&
+                                        header[1] == 'P'.code.toByte() &&
+                                        header[2] == 'D'.code.toByte() &&
+                                        header[3] == 'F'.code.toByte()
+                            } ?: false
+                        } catch (_: Throwable) {
+                            false
+                        }
+
+                        if (isValidPdf) {
                             val cleanName = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
                             val classified = classifier.analyzeDocument(cleanName)
-                            val pageCount = PdfThumbnailHelper.getExactPageCount(context, bytes)
-                            val sizeMb = bytes.size / (1024.0 * 1024.0)
-                            val sizeFormatted = if (sizeMb >= 1.0) String.format(Locale.US, "%.1f Mo", sizeMb) else "${bytes.size / 1024} Ko"
+                            val pageCount = PdfThumbnailHelper.getExactPageCountFromUri(context, uri)
+                            val sizeMb = fileSize / (1024.0 * 1024.0)
+                            val sizeFormatted = if (sizeMb >= 1.0) String.format(Locale.US, "%.1f Mo", sizeMb) else "${(fileSize / 1024).coerceAtLeast(1)} Ko"
 
                             newItems.add(
                                 AdminBatchPdfItem(
                                     originalFileName = fileName,
-                                    fileBytes = bytes,
+                                    fileBytes = ByteArray(0),
+                                    sourceUri = uri,
                                     title = cleanName.replace("_", " ").replace("-", " "),
                                     subject = classified.subject,
                                     gradeLevel = classified.gradeLevel,
                                     docType = classified.docType,
                                     category = if (classified.gradeLevel.startsWith("3")) "BEPC" else if (classified.gradeLevel.startsWith("T") || classified.gradeLevel.startsWith("1")) "BAC" else "Secondaire",
-                                    year = classified.year ?: Calendar.getInstance().get(Calendar.YEAR),
+                                    year = classified.year,
                                     description = "Document officiel PDF certifié par l'administrateur BiblioBF.",
                                     pageCount = pageCount,
                                     fileSizeFormatted = sizeFormatted
@@ -197,7 +224,7 @@ fun AdminDashboardScreen(
 
                 withContext(Dispatchers.Main) {
                     batchList.addAll(newItems)
-                    snackbarHostState.showSnackbar("${newItems.size} document(s) PDF chargé(s) et pré-classé(s) !")
+                    snackbarHostState.showSnackbar("${newItems.size} document(s) PDF chargé(s) et classé(s) individuellement !")
                 }
             }
         }
@@ -211,59 +238,7 @@ fun AdminDashboardScreen(
         } catch (_: Exception) {}
     }
 
-    // Check if external shared files arrived for mass import
-    LaunchedEffect(Unit) {
-        val shared = com.example.util.SharedImportManager.consumePendingUris()
-        if (shared.isNotEmpty()) {
-            coroutineScope.launch(Dispatchers.IO) {
-                val newItems = mutableListOf<AdminBatchPdfItem>()
-                for (uri in shared) {
-                    try {
-                        val fileName = getFileNameFromUri(context, uri) ?: "Document_${System.currentTimeMillis()}.pdf"
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                        val isValidPdf = bytes.size >= 4 &&
-                                bytes[0] == '%'.code.toByte() &&
-                                bytes[1] == 'P'.code.toByte() &&
-                                bytes[2] == 'D'.code.toByte() &&
-                                bytes[3] == 'F'.code.toByte()
 
-                        if (bytes.size in 51..(50 * 1024 * 1024) && isValidPdf) {
-                            val cleanName = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
-                            val classified = classifier.analyzeDocument(cleanName)
-                            val pageCount = PdfThumbnailHelper.getExactPageCount(context, bytes)
-                            val sizeMb = bytes.size / (1024.0 * 1024.0)
-                            val sizeFormatted = if (sizeMb >= 1.0) String.format(Locale.US, "%.1f Mo", sizeMb) else "${bytes.size / 1024} Ko"
-
-                            newItems.add(
-                                AdminBatchPdfItem(
-                                    originalFileName = fileName,
-                                    fileBytes = bytes,
-                                    title = cleanName.replace("_", " ").replace("-", " "),
-                                    subject = if (classified.subject.isNotBlank()) classified.subject else "Document utile",
-                                    gradeLevel = if (classified.gradeLevel.isNotBlank()) classified.gradeLevel else "Tous niveaux",
-                                    docType = classified.docType,
-                                    category = classified.category,
-                                    year = classified.year,
-                                    description = "Document officiel certifié par l'administrateur BiblioBF.",
-                                    pageCount = pageCount,
-                                    fileSizeFormatted = sizeFormatted
-                                )
-                            )
-                        }
-                    } catch (e: Exception) {
-                        Log.e("AdminBatch", "Erreur extraction PDF partagé: ${e.message}")
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    if (newItems.isNotEmpty()) {
-                        batchList.addAll(newItems)
-                        selectedTab = 5
-                        snackbarHostState.showSnackbar("${newItems.size} document(s) reçu(s) depuis l'extérieur !")
-                    }
-                }
-            }
-        }
-    }
 
     // Filtered & Ranked Users
     val filteredUsers = remember(userSummaries, userSearchQuery, selectedUserGradeFilter, userSortBy) {
@@ -478,6 +453,8 @@ fun AdminDashboardScreen(
                                         4 -> Icons.Filled.LibraryBooks
                                         5 -> Icons.Filled.UploadFile
                                         6 -> Icons.Filled.MenuBook
+                                        7 -> Icons.Filled.Report
+                                        8 -> Icons.Filled.School
                                         else -> Icons.Filled.Report
                                     }
                                     Icon(
@@ -1690,11 +1667,78 @@ fun AdminDashboardScreen(
                                                 }
                                             }
                                         } else {
-                                            Text(
-                                                "Veuillez choisir un élève depuis l'onglet « Élèves & Temps » ou via la recherche ci-dessous.",
-                                                fontSize = 11.sp,
-                                                color = BibliobfOrange
-                                            )
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                OutlinedTextField(
+                                                    value = notifUserSearchQuery,
+                                                    onValueChange = { notifUserSearchQuery = it },
+                                                    placeholder = { Text("Rechercher un élève par nom, classe...", fontSize = 11.sp) },
+                                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricBlueGlow) },
+                                                    trailingIcon = {
+                                                        if (notifUserSearchQuery.isNotEmpty()) {
+                                                            IconButton(onClick = { notifUserSearchQuery = "" }, modifier = Modifier.size(20.dp)) {
+                                                                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                            }
+                                                        }
+                                                    },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+
+                                                val matchingUsers = remember(userSummaries, notifUserSearchQuery) {
+                                                    val q = notifUserSearchQuery.trim().lowercase()
+                                                    userSummaries.map { it.user }
+                                                        .filter { u ->
+                                                            q.isBlank() ||
+                                                            u.fullName.lowercase().contains(q) ||
+                                                            u.gradeLevel.lowercase().contains(q) ||
+                                                            u.schoolName.lowercase().contains(q) ||
+                                                            u.email.lowercase().contains(q)
+                                                        }.take(8)
+                                                }
+
+                                                if (matchingUsers.isEmpty()) {
+                                                    Text(
+                                                        "Aucun élève trouvé pour cette recherche.",
+                                                        fontSize = 11.sp,
+                                                        color = Color.Gray,
+                                                        modifier = Modifier.padding(vertical = 4.dp)
+                                                    )
+                                                } else {
+                                                    Column(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        matchingUsers.forEach { u ->
+                                                            Surface(
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                color = if (isDark) Color(0x221E293B) else Color(0x11000000),
+                                                                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clickable {
+                                                                        notifTargetUser = u
+                                                                        notifTitle = "Message personnel à ${u.fullName}"
+                                                                    }
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically
+                                                                ) {
+                                                                    Icon(Icons.Filled.Person, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(14.dp))
+                                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                                    Column(modifier = Modifier.weight(1f)) {
+                                                                        Text(u.fullName, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isDark) DarkTextPrimary else LightTextPrimary)
+                                                                        Text("${u.gradeLevel} • ${u.schoolName}", fontSize = 10.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
+                                                                    }
+                                                                    Text("Sélectionner", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1845,113 +1889,42 @@ fun AdminDashboardScreen(
 
                                     // 3. Moment de diffusion (Immédiat ou Programmation hors des cours)
                                     Text(
-                                        "3. Moment d'envoi & Planification :",
+                                        "3. Mode d'envoi :",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isDark) DarkTextPrimary else LightTextPrimary
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ElectricBluePrimary.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.4f)),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (!isScheduledNotif) SlateBluePrimary.copy(alpha = 0.2f) else if (isDark) Color(0x33FFFFFF) else Color(0x11000000),
-                                            border = BorderStroke(1.dp, if (!isScheduledNotif) SlateBluePrimary else Color.Transparent),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { isScheduledNotif = false }
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center
-                                            ) {
-                                                Icon(Icons.Filled.Bolt, contentDescription = null, tint = if (!isScheduledNotif) SlateBluePrimary else Color.Gray, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                Icons.Filled.Bolt,
+                                                contentDescription = null,
+                                                tint = ElectricBlueGlow,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
                                                 Text(
-                                                    "Immédiat",
+                                                    "Diffusion instantanée en direct",
                                                     fontSize = 12.sp,
-                                                    fontWeight = if (!isScheduledNotif) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (!isScheduledNotif) SlateBluePrimary else if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ElectricBlueGlow
                                                 )
-                                            }
-                                        }
-
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (isScheduledNotif) ElectricBluePrimary.copy(alpha = 0.2f) else if (isDark) Color(0x33FFFFFF) else Color(0x11000000),
-                                            border = BorderStroke(1.dp, if (isScheduledNotif) ElectricBluePrimary else Color.Transparent),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { isScheduledNotif = true }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center
-                                            ) {
-                                                Icon(Icons.Filled.Schedule, contentDescription = null, tint = if (isScheduledNotif) ElectricBlueGlow else Color.Gray, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
-                                                    "Programmer",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isScheduledNotif) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (isScheduledNotif) ElectricBlueGlow else if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    "La notification part à la seconde sur les téléphones des élèves (alerte écran verrouillé).",
+                                                    fontSize = 11.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
                                                 )
-                                            }
-                                        }
-                                    }
-
-                                    if (isScheduledNotif) {
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Text(
-                                            "Heure programmée (adaptée aux élèves hors heures de cours) :",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        val schedulePresets = listOf(
-                                            "TONIGHT_1830" to "Ce soir à 18h30 (Après les cours)",
-                                            "TONIGHT_1930" to "Ce soir à 19h30 (Heure des devoirs)",
-                                            "TOMORROW_1830" to "Demain à 18h30",
-                                            "SATURDAY_1800" to "Samedi à 18h00 (Fin de semaine)"
-                                        )
-
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            schedulePresets.forEach { (presetKey, presetLabel) ->
-                                                val isSelected = scheduledPreset == presetKey
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (isSelected) ElectricBluePrimary.copy(alpha = 0.15f) else Color.Transparent,
-                                                    border = BorderStroke(1.dp, if (isSelected) ElectricBluePrimary else if (isDark) Color(0x22FFFFFF) else Color(0x22000000)),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable { scheduledPreset = presetKey }
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Icon(
-                                                            if (isSelected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
-                                                            contentDescription = null,
-                                                            tint = if (isSelected) ElectricBlueGlow else Color.Gray,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            presetLabel,
-                                                            fontSize = 11.5.sp,
-                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                            color = if (isSelected) ElectricBlueGlow else if (isDark) DarkTextPrimary else LightTextPrimary
-                                                        )
-                                                    }
-                                                }
                                             }
                                         }
                                     }
@@ -1959,14 +1932,8 @@ fun AdminDashboardScreen(
                                     Spacer(modifier = Modifier.height(16.dp))
 
                                     LiquidGlassButton(
-                                        text = if (isSendingNotification) {
-                                            "Diffusion en cours..."
-                                        } else if (isScheduledNotif) {
-                                            "Programmer la notification"
-                                        } else {
-                                            "Diffuser la notification"
-                                        },
-                                        icon = if (isSendingNotification) null else if (isScheduledNotif) Icons.Filled.Schedule else Icons.Filled.Send,
+                                        text = if (isSendingNotification) "Diffusion en cours..." else "Diffuser la notification",
+                                        icon = if (isSendingNotification) null else Icons.Filled.Send,
                                         isLoading = isSendingNotification,
                                         onClick = {
                                             if (notifTitle.isBlank() || notifMessage.isBlank()) {
@@ -1983,40 +1950,6 @@ fun AdminDashboardScreen(
                                                 return@LiquidGlassButton
                                             }
 
-                                            val targetTimestamp: Long? = if (isScheduledNotif) {
-                                                val cal = java.util.Calendar.getInstance()
-                                                when (scheduledPreset) {
-                                                    "TONIGHT_1830" -> {
-                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 18)
-                                                        cal.set(java.util.Calendar.MINUTE, 30)
-                                                        cal.set(java.util.Calendar.SECOND, 0)
-                                                        if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                                                    }
-                                                    "TONIGHT_1930" -> {
-                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 19)
-                                                        cal.set(java.util.Calendar.MINUTE, 30)
-                                                        cal.set(java.util.Calendar.SECOND, 0)
-                                                        if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                                                    }
-                                                    "TOMORROW_1830" -> {
-                                                        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 18)
-                                                        cal.set(java.util.Calendar.MINUTE, 30)
-                                                        cal.set(java.util.Calendar.SECOND, 0)
-                                                    }
-                                                    "SATURDAY_1800" -> {
-                                                        while (cal.get(java.util.Calendar.DAY_OF_WEEK) != java.util.Calendar.SATURDAY) {
-                                                            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                                                        }
-                                                        cal.set(java.util.Calendar.HOUR_OF_DAY, 18)
-                                                        cal.set(java.util.Calendar.MINUTE, 0)
-                                                        cal.set(java.util.Calendar.SECOND, 0)
-                                                        if (cal.timeInMillis <= System.currentTimeMillis()) cal.add(java.util.Calendar.WEEK_OF_YEAR, 1)
-                                                    }
-                                                }
-                                                cal.timeInMillis
-                                            } else null
-
                                             isSendingNotification = true
                                             coroutineScope.launch {
                                                 val result = repository.adminSendTargetedNotification(
@@ -2028,18 +1961,13 @@ fun AdminDashboardScreen(
                                                     message = notifMessage.trim(),
                                                     category = notifCategory,
                                                     targetDocId = notifSelectedDocId,
-                                                    scheduledFor = targetTimestamp
+                                                    scheduledFor = null
                                                 )
 
                                                 isSendingNotification = false
                                                 result.fold(
                                                     onSuccess = { count ->
-                                                        val msg = if (targetTimestamp != null) {
-                                                            "Notification programmée avec succès pour l'heure choisie !"
-                                                        } else {
-                                                            "Notification diffusée avec succès à $count élève(s) !"
-                                                        }
-                                                        snackbarHostState.showSnackbar(msg)
+                                                        snackbarHostState.showSnackbar("Notification diffusée avec succès à $count élève(s) !")
                                                         notifTitle = ""
                                                         notifMessage = ""
                                                     },
@@ -2198,10 +2126,13 @@ fun AdminDashboardScreen(
                                                     IconButton(onClick = { onNavigateToDetail(doc.id) }) {
                                                         Icon(Icons.Filled.Visibility, contentDescription = "Consulter", tint = ElectricBlueGlow)
                                                     }
+                                                    IconButton(onClick = { documentToEdit = doc }) {
+                                                        Icon(Icons.Filled.Edit, contentDescription = "Modifier", tint = BibliobfPurple)
+                                                    }
                                                     IconButton(onClick = {
                                                         coroutineScope.launch {
                                                             repository.adminToggleHide(doc.id, !doc.isHidden)
-                                                            snackbarHostState.showSnackbar(if (doc.isHidden) "Document réactivé" else "Document masqué")
+                                                            snackbarHostState.showSnackbar(if (doc.isHidden) "Document réactivé" else "Document masqué (invisible pour tous les élèves)")
                                                         }
                                                     }) {
                                                         Icon(
@@ -3010,6 +2941,12 @@ fun AdminDashboardScreen(
                             }
                         }
                     }
+                    8 -> {
+                        // TAB 8: OUTILS D'APPRENTISSAGE (ASTUCES, FLASHCARDS, QUIZ)
+                    AdminLearningToolsManagementView(
+                        repository = repository,
+                        snackbarHostState = snackbarHostState
+                    )
                 }
             }
         }
@@ -3313,6 +3250,26 @@ fun AdminDashboardScreen(
         )
     }
 
+    // --- Edit Published Document Dialog ---
+    documentToEdit?.let { doc ->
+        AdminEditDocumentDialog(
+            doc = doc,
+            availableSubjects = availableSubjectNames,
+            isDark = isDark,
+            isSaving = isSavingDocEdit,
+            onSave = { updatedDoc ->
+                isSavingDocEdit = true
+                coroutineScope.launch {
+                    repository.adminUpdateDocument(updatedDoc)
+                    isSavingDocEdit = false
+                    documentToEdit = null
+                    snackbarHostState.showSnackbar("Document « ${updatedDoc.title} » mis à jour et appliqué pour tous les élèves !")
+                }
+            },
+            onDismiss = { documentToEdit = null }
+        )
+    }
+
     // --- Fulfill Document Request Dialog ---
     requestToFulfill?.let { req ->
         var fulfillDocTitle by remember(req.id) { mutableStateOf(req.queryTitle) }
@@ -3502,6 +3459,7 @@ fun AdminDashboardScreen(
             }
         )
     }
+}
 }
 
 private fun getFileNameFromUri(context: Context, uri: Uri): String? {
@@ -3801,4 +3759,306 @@ private fun BatchPdfItemCard(
             }
         }
     }
+}
+
+// =========================================================================
+// ADMIN EDIT PUBLISHED DOCUMENT DIALOG
+// =========================================================================
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdminEditDocumentDialog(
+    doc: DocumentEntity,
+    availableSubjects: List<String>,
+    isDark: Boolean,
+    isSaving: Boolean,
+    onSave: (DocumentEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember(doc.id) { mutableStateOf(doc.title) }
+    var gradeLevel by remember(doc.id) { mutableStateOf(doc.gradeLevel) }
+    var subject by remember(doc.id) { mutableStateOf(doc.subject) }
+    var docType by remember(doc.id) { mutableStateOf(doc.docType) }
+    var category by remember(doc.id) { mutableStateOf(doc.category) }
+    var yearText by remember(doc.id) { mutableStateOf(doc.year.toString()) }
+    var sessionTour by remember(doc.id) { mutableStateOf(doc.sessionTour) }
+    var authorName by remember(doc.id) { mutableStateOf(doc.authorName) }
+    var description by remember(doc.id) { mutableStateOf(doc.description) }
+    var isHidden by remember(doc.id) { mutableStateOf(doc.isHidden) }
+
+    var isGradeExpanded by remember { mutableStateOf(false) }
+    var isSubjectExpanded by remember { mutableStateOf(false) }
+    var isDocTypeExpanded by remember { mutableStateOf(false) }
+    var isCategoryExpanded by remember { mutableStateOf(false) }
+
+    val gradeLevels = EducationTaxonomy.GRADE_LEVELS
+    val docTypes = listOf("Sujet", "Corrigé", "Cours", "Exercices", "Devoir", "Fiche", "Examen Blanc", "Livre")
+    val categories = listOf("BEPC", "BAC", "Composition", "Concours", "National", "Général")
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Edit, contentDescription = null, tint = ElectricBlueGlow)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Modifier le Document", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Titre du document") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Classe / Niveau
+                item {
+                    ExposedDropdownMenuBox(
+                        expanded = isGradeExpanded,
+                        onExpandedChange = { isGradeExpanded = !isGradeExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = gradeLevel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Classe / Niveau") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isGradeExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = isGradeExpanded,
+                            onDismissRequest = { isGradeExpanded = false }
+                        ) {
+                            gradeLevels.forEach { g ->
+                                DropdownMenuItem(
+                                    text = { Text(g, fontWeight = if (g == gradeLevel) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = {
+                                        gradeLevel = g
+                                        isGradeExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Matière
+                item {
+                    ExposedDropdownMenuBox(
+                        expanded = isSubjectExpanded,
+                        onExpandedChange = { isSubjectExpanded = !isSubjectExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = subject,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Matière") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSubjectExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = isSubjectExpanded,
+                            onDismissRequest = { isSubjectExpanded = false }
+                        ) {
+                            availableSubjects.forEach { s ->
+                                DropdownMenuItem(
+                                    text = { Text(s, fontWeight = if (s == subject) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = {
+                                        subject = s
+                                        isSubjectExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Type de document
+                item {
+                    ExposedDropdownMenuBox(
+                        expanded = isDocTypeExpanded,
+                        onExpandedChange = { isDocTypeExpanded = !isDocTypeExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = docType,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Type de document") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isDocTypeExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = isDocTypeExpanded,
+                            onDismissRequest = { isDocTypeExpanded = false }
+                        ) {
+                            docTypes.forEach { dt ->
+                                DropdownMenuItem(
+                                    text = { Text(dt, fontWeight = if (dt == docType) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = {
+                                        docType = dt
+                                        isDocTypeExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Catégorie
+                item {
+                    ExposedDropdownMenuBox(
+                        expanded = isCategoryExpanded,
+                        onExpandedChange = { isCategoryExpanded = !isCategoryExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = category,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Catégorie / Examen") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isCategoryExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = isCategoryExpanded,
+                            onDismissRequest = { isCategoryExpanded = false }
+                        ) {
+                            categories.forEach { cat ->
+                                DropdownMenuItem(
+                                    text = { Text(cat, fontWeight = if (cat == category) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = {
+                                        category = cat
+                                        isCategoryExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Année & Session
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = yearText,
+                            onValueChange = { yearText = it },
+                            label = { Text("Année") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = sessionTour,
+                            onValueChange = { sessionTour = it },
+                            label = { Text("Session / Tour") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Auteur
+                item {
+                    OutlinedTextField(
+                        value = authorName,
+                        onValueChange = { authorName = it },
+                        label = { Text("Auteur / Publication") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Description
+                item {
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Description / Notes") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Masquage / Visibilité
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isHidden) BibliobfOrange.copy(alpha = 0.12f) else ElectricBluePrimary.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, if (isHidden) BibliobfOrange.copy(alpha = 0.4f) else ElectricBlueGlow.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isHidden) "Document Masqué (Privé)" else "Document Visible par tous",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    color = if (isHidden) BibliobfOrange else ElectricBlueGlow
+                                )
+                                Text(
+                                    text = if (isHidden) "Ce document n'apparaît plus chez les élèves." else "Ce document est accessible à tous les élèves.",
+                                    fontSize = 10.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = isHidden,
+                                onCheckedChange = { isHidden = it }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parsedYear = yearText.trim().toIntOrNull() ?: doc.year
+                    val updated = doc.copy(
+                        title = title.trim(),
+                        gradeLevel = gradeLevel,
+                        subject = subject,
+                        docType = docType,
+                        category = category,
+                        year = parsedYear,
+                        sessionTour = sessionTour.trim(),
+                        authorName = authorName.trim(),
+                        description = description.trim(),
+                        isHidden = isHidden,
+                        contentKeywords = "${title.trim()} $subject $gradeLevel $category $docType ${authorName.trim()}"
+                    )
+                    onSave(updated)
+                },
+                enabled = !isSaving && title.isNotBlank()
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Enregistrer les modifications", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                Text("Annuler")
+            }
+        }
+    )
 }

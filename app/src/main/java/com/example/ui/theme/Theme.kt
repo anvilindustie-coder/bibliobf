@@ -2,6 +2,7 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
     primary = SkyBlueLight,
@@ -121,11 +123,13 @@ fun MyApplicationTheme(
         )
     }
 
+    val minTouchTarget = if (ThemeState.largeTouchTargets) 56.dp else 48.dp
     val currentLang = com.example.ui.i18n.LanguageState.currentLanguage
     val layoutDirection = if (com.example.ui.i18n.LanguageState.isRtl()) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
 
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
+        LocalMinimumInteractiveComponentSize provides minTouchTarget,
         androidx.compose.ui.platform.LocalLayoutDirection provides layoutDirection
     ) {
         androidx.compose.runtime.key(currentLang) {

@@ -30,16 +30,18 @@ sealed class Screen(val route: String) {
             "upload?isRoman=$isRoman&scanMode=$scanMode"
     }
     object Library : Screen("library")
+    object Learn : Screen("learn")
     object Profile : Screen("profile")
     object Settings : Screen("settings")
     object About : Screen("about")
     
     object DocumentDetail : Screen("document_detail/{docId}") {
-        fun createRoute(docId: String) = "document_detail/$docId"
+        fun createRoute(docId: String) = "document_detail/${android.net.Uri.encode(docId)}"
     }
     
-    object PdfReader : Screen("pdf_reader/{docId}?page={page}") {
-        fun createRoute(docId: String, page: Int = 1) = "pdf_reader/$docId?page=$page"
+    object PdfReader : Screen("pdf_reader/{docId}?page={page}&correction={correction}") {
+        fun createRoute(docId: String, page: Int = 1, correctionIndex: Int = -1) =
+            "pdf_reader/${android.net.Uri.encode(docId)}?page=$page&correction=$correctionIndex"
     }
     
     object AiAssistant : Screen("ai_assistant?docId={docId}&question={question}") {

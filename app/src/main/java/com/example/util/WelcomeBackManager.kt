@@ -26,18 +26,46 @@ object WelcomeBackManager {
     // Minimum absence threshold in days to trigger the welcome back popup
     const val MIN_ABSENCE_DAYS_FOR_WELCOME = 3
 
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
+
+    private fun userKey(base: String, userId: String?): String =
+        if (userId.isNullOrBlank()) base else "${base}_${userId}"
+
     /**
-     * Checks if the student has returned after an absence of 3+ days and retrieves
-     * a summary of new documents published during their absence.
+     * Marks an explicit fresh login or registration so reconnect/sign-up never immediately
+     * displays a Welcome Back / XP popup.
+     */
+    fun markUserSessionStarted(context: Context, userId: String) {
+        if (userId.isBlank()) return
+        try {
+            val now = System.currentTimeMillis()
+            prefs(context).edit()
+                .putLong(userKey(KEY_LAST_ACTIVE, userId), now)
+                .putLong(userKey(KEY_LAST_WELCOME_SHOWN, userId), now)
+                .remove(userKey(KEY_PREVIOUS_SESSION_ACTIVE, userId))
+                .putLong(KEY_LAST_ACTIVE, now)
+                .putLong(KEY_LAST_WELCOME_SHOWN, now)
+                .remove(KEY_PREVIOUS_SESSION_ACTIVE)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Checks if the student has returned passively after an absence of 3+ days (for their own account)
+     * and retrieves a summary of new documents published during their absence.
      */
     suspend fun evaluateWelcomeBack(
         context: Context,
         user: UserEntity?
     ): WelcomeBackSummary? = withContext(Dispatchers.IO) {
         try {
-            val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
-            val prevSessionTime = prefs.getLong(KEY_PREVIOUS_SESSION_ACTIVE, 0L)
-            val lastActiveTime = if (prevSessionTime > 0L) prevSessionTime else prefs.getLong(KEY_LAST_ACTIVE, 0L)
+            if (user == null || user.id.isBlank()) return@withContext null
+            if (UiOverlayCoordinator.isWithinPostAuthGrace(user.id)) return@withContext null
+
+            val prefs = prefs(context)
+            val prevSessionTime = prefs.getLong(userKey(KEY_PREVIOUS_SESSION_ACTIVE, user.id), 0L)
+            val lastActiveTime = if (prevSessionTime > 0L) prevSessionTime else prefs.getLong(userKey(KEY_LAST_ACTIVE, user.id), 0L)
             if (lastActiveTime <= 0L) return@withContext null
 
             val now = System.currentTimeMillis()
@@ -49,7 +77,7 @@ object WelcomeBackManager {
             }
 
             // Avoid showing multiple times on the same day
-            val lastWelcomeShown = prefs.getLong(KEY_LAST_WELCOME_SHOWN, 0L)
+            val lastWelcomeShown = prefs.getLong(userKey(KEY_LAST_WELCOME_SHOWN, user.id), 0L)
             val hoursSinceLastWelcome = (now - lastWelcomeShown) / (1000L * 3600L)
             if (hoursSinceLastWelcome < 20) {
                 return@withContext null
@@ -60,8 +88,8 @@ object WelcomeBackManager {
 
             // Fetch documents added during absence
             val allNewDocs = docDao.getDocumentsPublishedSinceDirect(lastActiveTime)
-            val userGrade = user?.gradeLevel ?: ""
-            val userSeries = user?.seriesOrOption ?: ""
+            val userGrade = user.gradeLevel
+            val userSeries = user.seriesOrOption
 
             val gradeFilteredDocs = if (userGrade.isNotBlank()) {
                 allNewDocs.filter { doc ->
@@ -90,11 +118,16 @@ object WelcomeBackManager {
     /**
      * Marks that the welcome-back dialog was displayed to avoid repetitive popups.
      */
-    fun markWelcomeBackDisplayed(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putLong(KEY_LAST_WELCOME_SHOWN, System.currentTimeMillis())
+    fun markWelcomeBackDisplayed(context: Context, userId: String? = null) {
+        val now = System.currentTimeMillis()
+        val editor = prefs(context).edit()
+            .putLong(KEY_LAST_WELCOME_SHOWN, now)
             .remove(KEY_PREVIOUS_SESSION_ACTIVE)
-            .apply()
+        if (!userId.isNullOrBlank()) {
+            editor
+                .putLong(userKey(KEY_LAST_WELCOME_SHOWN, userId), now)
+                .remove(userKey(KEY_PREVIOUS_SESSION_ACTIVE, userId))
+        }
+        editor.apply()
     }
 }

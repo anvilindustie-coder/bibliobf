@@ -7,12 +7,15 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.ui.theme.ThemeState
 import java.util.Locale
 
 object TtsHelper {
     private const val TAG = "TtsHelper"
     private var tts: TextToSpeech? = null
     private var isInitialized = false
+    private var pendingText: String? = null
+    private var pendingRate: Float = 1.0f
 
     var isSpeaking by mutableStateOf(false)
         private set
@@ -40,12 +43,19 @@ object TtsHelper {
                                     isSpeaking = false
                                 }
                             })
+                            pendingText?.let { queued ->
+                                val queuedRate = pendingRate
+                                pendingText = null
+                                speak(queued, rate = queuedRate)
+                            }
                             onReady?.invoke()
                         } else {
                             Log.e(TAG, "Initialisation TTS échouée avec le code $status")
+                            isSpeaking = false
                         }
                     } catch (e: Throwable) {
                         Log.w(TAG, "Erreur callback TTS : ${e.message}")
+                        isSpeaking = false
                     }
                 }
             } else if (isInitialized) {
@@ -53,13 +63,21 @@ object TtsHelper {
             }
         } catch (e: Throwable) {
             Log.w(TAG, "Initialisation TextToSpeech non supportée sur cet appareil : ${e.message}")
+            isSpeaking = false
         }
     }
 
-    fun speak(text: String, rate: Float = 1.0f) {
+    fun speak(text: String, rate: Float = ThemeState.ttsSpeed, context: Context? = null) {
         if (text.isBlank()) return
         if (tts == null || !isInitialized) {
-            Log.w(TAG, "TTS pas encore initialisé, appel ignoré.")
+            if (context != null) {
+                pendingText = text
+                pendingRate = rate
+                init(context)
+            } else {
+                Log.w(TAG, "TTS pas encore initialisé, appel ignoré.")
+                isSpeaking = false
+            }
             return
         }
         try {
@@ -74,6 +92,7 @@ object TtsHelper {
 
     fun stop() {
         try {
+            pendingText = null
             tts?.stop()
             isSpeaking = false
         } catch (e: Exception) {
@@ -83,6 +102,7 @@ object TtsHelper {
 
     fun shutdown() {
         try {
+            pendingText = null
             tts?.stop()
             tts?.shutdown()
             tts = null

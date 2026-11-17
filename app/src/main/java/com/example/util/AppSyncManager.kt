@@ -141,16 +141,6 @@ object AppSyncManager {
      * Vérification de la disponibilité du réseau avant toute requête.
      */
     fun isNetworkAvailable(context: Context): Boolean {
-        return try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val network = cm?.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-        } catch (_: Exception) {
-            true
-        }
+        return NetworkHelper.isOnline(context)
     }
 }

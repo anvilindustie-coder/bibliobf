@@ -26,9 +26,12 @@ class AuthRepository(
     val supabaseService: SupabaseService = SupabaseService(context)
 ) {
     private val prefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
+    private val legacyPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
 
     // Active User ID - loads from SharedPreferences, defaults to null for new users to show Welcome screen
-    private val _currentUserId = MutableStateFlow<String?>(prefs.getString("current_user_id", null))
+    private val _currentUserId = MutableStateFlow<String?>(
+        prefs.getString("current_user_id", null) ?: legacyPrefs.getString("current_user_id", null)
+    )
     val currentUserId: StateFlow<String?> = _currentUserId.asStateFlow()
 
     private fun sha256Hex(input: String): String {
@@ -98,12 +101,56 @@ class AuthRepository(
         }
     }
 
+    private fun normalizeSecretAnswer(raw: String): String {
+        val decomposed = java.text.Normalizer.normalize(raw.trim(), java.text.Normalizer.Form.NFD)
+        val noDiacritics = decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return noDiacritics.lowercase().replace(Regex("\\s+"), " ").trim()
+    }
+
+    fun hashSecretAnswer(answer: String): String {
+        val normalized = normalizeSecretAnswer(answer)
+        if (normalized.isBlank()) return ""
+        return sha256Hex(normalized + AUTH_SALT)
+    }
+
+    private suspend fun restoreRestoredStudyStatsIfNeeded(userId: String) {
+        if (userId.isBlank()) return
+        try {
+            val snapshot = com.example.util.UserStatsCloudPersistence.getSnapshot(context, userId)
+            if (snapshot.hasAnyProgress()) {
+                val dao = com.example.data.local.BibliobfDatabase.getInstance(context).studyStatsDao()
+                val localStats = dao.getStatsForUserDirect(userId)
+                val mergedStats = com.example.data.model.StudyStatsEntity(
+                    userId = userId,
+                    flashcardsMastered = maxOf(localStats?.flashcardsMastered ?: 0, snapshot.flashcardsMastered),
+                    quizzesCompleted = maxOf(localStats?.quizzesCompleted ?: 0, snapshot.quizzesCompleted),
+                    totalQuestionsAnswered = localStats?.totalQuestionsAnswered ?: (snapshot.quizzesCompleted * 5),
+                    correctAnswersCount = localStats?.correctAnswersCount ?: (snapshot.quizzesCompleted * 4),
+                    studyStreakDays = maxOf(localStats?.studyStreakDays ?: 0, snapshot.activeStreakDays, 1),
+                    lastStudyDateMillis = localStats?.lastStudyDateMillis ?: System.currentTimeMillis()
+                )
+                dao.insertOrUpdateStats(mergedStats)
+            }
+        } catch (_: Throwable) {}
+    }
+
     private fun setCurrentUserId(id: String?) {
         _currentUserId.value = id
         if (id != null) {
             prefs.edit().putString("current_user_id", id).apply()
+            legacyPrefs.edit().putString("current_user_id", id).apply()
         } else {
             prefs.edit().remove("current_user_id").apply()
+            legacyPrefs.edit().remove("current_user_id").apply()
+        }
+    }
+
+    private fun recordFreshAuthSession(userId: String, isNewUser: Boolean) {
+        if (userId.isBlank()) return
+        com.example.util.WelcomeBackManager.markUserSessionStarted(context, userId)
+        com.example.util.UiOverlayCoordinator.markAuthenticated(userId, isNewUser = isNewUser)
+        if (isNewUser) {
+            com.example.util.SecretQuestionPromptManager.markRegisteredInCurrentLaunch(context, userId)
         }
     }
 
@@ -167,6 +214,7 @@ class AuthRepository(
         val existingLocal = userDao.getUserByEmail(cleanEmail)
         if (existingLocal != null) {
             setCurrentUserId(existingLocal.id)
+            recordFreshAuthSession(existingLocal.id, isNewUser = false)
             return@withContext Result.success(existingLocal)
         }
 
@@ -175,6 +223,7 @@ class AuthRepository(
         if (existingSupabase != null) {
             userDao.insertUser(existingSupabase)
             setCurrentUserId(existingSupabase.id)
+            recordFreshAuthSession(existingSupabase.id, isNewUser = false)
             return@withContext Result.success(existingSupabase)
         }
 
@@ -183,6 +232,7 @@ class AuthRepository(
         if (existingRemote != null) {
             userDao.insertUser(existingRemote)
             setCurrentUserId(existingRemote.id)
+            recordFreshAuthSession(existingRemote.id, isNewUser = false)
             return@withContext Result.success(existingRemote)
         }
 
@@ -203,6 +253,7 @@ class AuthRepository(
         )
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
+        recordFreshAuthSession(uid, isNewUser = true)
 
         // Automatically sync to Supabase & Firestore
         supabaseService.syncProfile(newUser)
@@ -219,19 +270,27 @@ class AuthRepository(
         gradeLevel: String,
         schoolName: String,
         password: String,
-        city: String = "Kaya"
+        city: String = "Kaya",
+        seriesOrOption: String = "",
+        secretQuestion: String = "",
+        secretAnswer: String = ""
     ): Result<UserEntity> = withContext(Dispatchers.IO) {
         val cleanName = fullName.trim()
         val cleanGrade = gradeLevel.trim().ifBlank { "3e" }
         val cleanSchool = schoolName.trim()
         val cleanPass = password.trim()
         val cleanCity = city.trim().ifBlank { "Kaya" }
+        val cleanQuestion = secretQuestion.trim()
+        val cleanAnswer = secretAnswer.trim()
 
         if (cleanName.isBlank()) {
             return@withContext Result.failure(Exception("Veuillez saisir votre nom et prénom."))
         }
         if (cleanPass.length < 4) {
             return@withContext Result.failure(Exception("Le mot de passe doit contenir au moins 4 caractères."))
+        }
+        if (cleanQuestion.isNotBlank() && cleanAnswer.length < 2) {
+            return@withContext Result.failure(Exception("Veuillez saisir une réponse d'au moins 2 caractères pour votre question secrète."))
         }
 
         // Strict requirement: Active Internet connection
@@ -269,6 +328,7 @@ class AuthRepository(
                 }
                 userDao.insertUser(updatedUser)
                 setCurrentUserId(updatedUser.id)
+                recordFreshAuthSession(updatedUser.id, isNewUser = false)
                 return@withContext Result.success(updatedUser)
             }
         }
@@ -296,6 +356,7 @@ class AuthRepository(
                 }
                 userDao.insertUser(userToSave)
                 setCurrentUserId(userToSave.id)
+                recordFreshAuthSession(userToSave.id, isNewUser = false)
                 return@withContext Result.success(userToSave)
             }
         }
@@ -305,21 +366,26 @@ class AuthRepository(
         val shortUid = uid.replace("-", "").take(6)
         val cleanEmail = "${cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_")}_${shortUid}@bibliobf.bf"
 
-        val detectedSeries = when {
-            cleanGrade.contains("F1", ignoreCase = true) -> "Série F1 (Génie Mécanique)"
-            cleanGrade.contains("F2", ignoreCase = true) -> "Série F2 (Électronique)"
-            cleanGrade.contains("F3", ignoreCase = true) -> "Série F3 (Électrotechnique)"
-            cleanGrade.contains("F4", ignoreCase = true) -> "Série F4 (Génie Civil & Bâtiment)"
-            cleanGrade.contains("G1", ignoreCase = true) -> "Série G1 (Secrétariat & Bureautique)"
-            cleanGrade.contains("G2", ignoreCase = true) -> "Série G2 (Comptabilité & Gestion)"
-            cleanGrade.contains("Technique", ignoreCase = true) -> "Enseignement Technique"
-            cleanGrade.contains("BEP", ignoreCase = true) -> "Enseignement Professionnel (BEP)"
-            cleanGrade.contains("CAP", ignoreCase = true) -> "Enseignement Professionnel (CAP)"
-            cleanGrade.contains("Pro", ignoreCase = true) -> "Bac Professionnel"
-            cleanGrade.contains(" C", ignoreCase = true) || cleanGrade.endsWith("C") -> "Série C"
-            cleanGrade.contains(" A", ignoreCase = true) || cleanGrade.endsWith("A") -> "Série A"
-            cleanGrade.contains(" D", ignoreCase = true) || cleanGrade.endsWith("D") -> "Série D"
-            else -> "Enseignement Général"
+        val cleanSeries = seriesOrOption.trim()
+        val detectedSeries = if (cleanSeries.isNotBlank()) {
+            cleanSeries
+        } else {
+            when {
+                cleanGrade.contains("F1", ignoreCase = true) -> "Série F1 (Génie Mécanique / Construction)"
+                cleanGrade.contains("F2", ignoreCase = true) -> "Électronique & Systèmes (F2 / BEP / Bac Pro)"
+                cleanGrade.contains("F3", ignoreCase = true) -> "Électrotechnique / Énergie (F3 / BEP / Bac Pro)"
+                cleanGrade.contains("F4", ignoreCase = true) -> "Série F4 (Génie Civil / Bâtiment)"
+                cleanGrade.contains("G1", ignoreCase = true) -> "Série G1 (Secrétariat & Bureautique)"
+                cleanGrade.contains("G2", ignoreCase = true) -> "Série G2 (Comptabilité & Gestion)"
+                cleanGrade.contains("Technique", ignoreCase = true) -> "Enseignement Technique (Tronc commun)"
+                cleanGrade.contains("BEP", ignoreCase = true) -> "Électrotechnique / Énergie (F3 / BEP / Bac Pro)"
+                cleanGrade.contains("CAP", ignoreCase = true) -> "Mécanique Automobile (BEP / CAP / Bac Pro)"
+                cleanGrade.contains("Pro", ignoreCase = true) -> "Électrotechnique / Énergie (F3 / BEP / Bac Pro)"
+                cleanGrade.contains(" C", ignoreCase = true) || cleanGrade.endsWith("C") -> "Série C (Maths & Sciences)"
+                cleanGrade.contains(" A", ignoreCase = true) || cleanGrade.endsWith("A") -> "Série A (Littéraire)"
+                cleanGrade.contains(" D", ignoreCase = true) || cleanGrade.endsWith("D") -> "Série D (Scientifique)"
+                else -> "Enseignement Général"
+            }
         }
 
         val newUser = UserEntity(
@@ -334,7 +400,9 @@ class AuthRepository(
             preferredSubjects = "",
             role = "USER", // Rôle USER systématique : aucun privilège admin par défaut
             isVerified = true,
-            isProfileCompleted = false
+            isProfileCompleted = false,
+            secretQuestion = cleanQuestion,
+            secretAnswerHash = if (cleanQuestion.isNotBlank() && cleanAnswer.isNotBlank()) hashSecretAnswer(cleanAnswer) else ""
         )
 
         // Automatically sync to Supabase Cloud FIRST before authorizing
@@ -352,6 +420,7 @@ class AuthRepository(
 
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
+        recordFreshAuthSession(uid, isNewUser = true)
 
         Result.success(newUser)
     }
@@ -385,6 +454,7 @@ class AuthRepository(
             )
             userDao.insertUser(adminUser)
             setCurrentUserId(adminUser.id)
+            recordFreshAuthSession(adminUser.id, isNewUser = false)
             return@withContext Result.success(adminUser)
         }
 
@@ -394,6 +464,7 @@ class AuthRepository(
             val localUser = userDao.getUserByName(cleanName)
             if (localUser != null && (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass)) {
                 setCurrentUserId(localUser.id)
+                recordFreshAuthSession(localUser.id, isNewUser = false)
                 return@withContext Result.success(localUser)
             }
             return@withContext Result.failure(
@@ -405,7 +476,17 @@ class AuthRepository(
         val localUser = userDao.getUserByName(cleanName)
         if (localUser != null) {
             if (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass) {
-                val updatedUser = localUser.copy(password = hashed)
+                // Pull latest remote profile notes first so any higher XP/level/streak on cloud merges into local snapshot
+                val remoteUser = try {
+                    supabaseService.fetchProfile(localUser.id) ?: supabaseService.fetchProfileByName(cleanName)
+                } catch (_: Exception) {
+                    null
+                }
+                val updatedUser = localUser.copy(
+                    password = hashed,
+                    secretQuestion = localUser.secretQuestion.ifBlank { remoteUser?.secretQuestion ?: "" },
+                    secretAnswerHash = localUser.secretAnswerHash.ifBlank { remoteUser?.secretAnswerHash ?: "" }
+                )
                 val synced = try {
                     supabaseService.syncProfile(updatedUser)
                 } catch (e: Exception) {
@@ -417,14 +498,16 @@ class AuthRepository(
                     )
                 }
                 userDao.insertUser(updatedUser)
+                restoreRestoredStudyStatsIfNeeded(updatedUser.id)
                 setCurrentUserId(updatedUser.id)
+                recordFreshAuthSession(updatedUser.id, isNewUser = false)
                 return@withContext Result.success(updatedUser)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
         }
 
-        // 2. Query Supabase Cloud by name (e.g. user connecting from another phone)
+        // 2. Query Supabase Cloud by name (e.g. user connecting from another phone or after reconnect)
         val cloudUser = supabaseService.fetchProfileByName(cleanName)
         if (cloudUser != null) {
             if (cloudUser.password.isBlank() || cloudUser.password == hashed || cloudUser.password == cleanPass) {
@@ -444,7 +527,9 @@ class AuthRepository(
                     supabaseService.syncProfile(userToSave)
                 } catch (_: Exception) {}
                 userDao.insertUser(userToSave)
+                restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
+                recordFreshAuthSession(userToSave.id, isNewUser = false)
                 return@withContext Result.success(userToSave)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
@@ -452,6 +537,129 @@ class AuthRepository(
         }
 
         Result.failure(Exception("Aucun compte trouvé au nom de '$cleanName'. Veuillez créer votre compte."))
+    }
+
+    // -------------------------------------------------------------
+    // PASSWORD RESET VIA SECRET QUESTION (NO EMAIL / NO PHONE REQUIRED)
+    // -------------------------------------------------------------
+    suspend fun lookupSecretQuestionForReset(fullName: String): Result<UserEntity> = withContext(Dispatchers.IO) {
+        val cleanName = fullName.trim()
+        if (cleanName.isBlank()) {
+            return@withContext Result.failure(Exception("Veuillez saisir votre prénom et nom complet."))
+        }
+        if (isReservedIdentifier(cleanName)) {
+            return@withContext Result.failure(Exception("La réinitialisation par question secrète n'est pas disponible pour ce compte."))
+        }
+
+        // 1. Check local database first
+        val localMatches = userDao.getUsersByNameDirect(cleanName)
+        val localWithQuestion = localMatches.firstOrNull { it.secretQuestion.isNotBlank() && it.secretAnswerHash.isNotBlank() }
+        if (localWithQuestion != null) {
+            return@withContext Result.success(localWithQuestion)
+        }
+
+        // 2. Query Supabase Cloud if online
+        if (NetworkHelper.isOnline(context)) {
+            val cloudUser = try {
+                supabaseService.fetchProfileByName(cleanName)
+            } catch (_: Exception) {
+                null
+            }
+            if (cloudUser != null) {
+                if (cloudUser.secretQuestion.isNotBlank() && cloudUser.secretAnswerHash.isNotBlank()) {
+                    userDao.insertUser(cloudUser)
+                    return@withContext Result.success(cloudUser)
+                }
+                return@withContext Result.failure(
+                    Exception("Ce compte n'a pas encore configuré de question secrète. Connectez-vous d'abord ou ajoutez-la dans Paramètres > Sécurité du compte.")
+                )
+            }
+        } else if (localMatches.isNotEmpty()) {
+            return@withContext Result.failure(
+                Exception("Aucune question secrète configurée sur ce compte. Ajoutez-en une dans les Paramètres après connexion.")
+            )
+        }
+
+        if (localMatches.isNotEmpty()) {
+            return@withContext Result.failure(
+                Exception("Ce compte n'a pas encore de question secrète enregistrée.")
+            )
+        }
+
+        Result.failure(
+            Exception(
+                if (NetworkHelper.isOnline(context))
+                    "Aucun compte trouvé au nom de « $cleanName »."
+                else
+                    "Compte introuvable hors-ligne. Vérifiez votre connexion Internet."
+            )
+        )
+    }
+
+    suspend fun resetPasswordWithSecretAnswer(
+        userId: String,
+        secretAnswer: String,
+        newPassword: String
+    ): Result<UserEntity> = withContext(Dispatchers.IO) {
+        val cleanAnswer = secretAnswer.trim()
+        val cleanNewPass = newPassword.trim()
+        if (cleanAnswer.isBlank()) {
+            return@withContext Result.failure(Exception("Veuillez saisir votre réponse secrète."))
+        }
+        if (cleanNewPass.length < 4) {
+            return@withContext Result.failure(Exception("Le nouveau mot de passe doit contenir au moins 4 caractères."))
+        }
+
+        val user = userDao.getUserDirect(userId)
+            ?: return@withContext Result.failure(Exception("Compte introuvable."))
+
+        if (user.secretAnswerHash.isBlank()) {
+            return@withContext Result.failure(Exception("Aucune question secrète n'est configurée pour ce compte."))
+        }
+
+        val providedHash = hashSecretAnswer(cleanAnswer)
+        if (providedHash != user.secretAnswerHash) {
+            return@withContext Result.failure(Exception("Réponse secrète incorrecte. Veuillez réessayer."))
+        }
+
+        val newPassHash = hashPassword(cleanNewPass)
+        val updatedUser = user.copy(password = newPassHash)
+
+        if (NetworkHelper.isOnline(context)) {
+            try {
+                supabaseService.syncProfile(updatedUser)
+            } catch (_: Exception) {}
+        }
+
+        userDao.updatePassword(updatedUser.id, newPassHash)
+        userDao.insertUser(updatedUser)
+        setCurrentUserId(updatedUser.id)
+        Result.success(updatedUser)
+    }
+
+    suspend fun updateSecretRecovery(
+        secretQuestion: String,
+        secretAnswer: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val userId = _currentUserId.value ?: return@withContext Result.failure(Exception("Session non active."))
+        val cleanQ = secretQuestion.trim()
+        val cleanA = secretAnswer.trim()
+        if (cleanQ.length < 5) {
+            return@withContext Result.failure(Exception("Veuillez choisir ou saisir une question secrète valide."))
+        }
+        if (cleanA.length < 2) {
+            return@withContext Result.failure(Exception("La réponse secrète doit contenir au moins 2 caractères."))
+        }
+
+        val answerHash = hashSecretAnswer(cleanA)
+        userDao.updateSecretRecovery(userId, cleanQ, answerHash)
+        val updated = userDao.getUserDirect(userId)
+        if (updated != null && NetworkHelper.isOnline(context)) {
+            try {
+                supabaseService.syncProfile(updated)
+            } catch (_: Exception) {}
+        }
+        Result.success(Unit)
     }
 
     // -------------------------------------------------------------
@@ -479,6 +687,7 @@ class AuthRepository(
             )
             userDao.insertUser(adminUser)
             setCurrentUserId(adminUser.id)
+            recordFreshAuthSession(adminUser.id, isNewUser = false)
             return@withContext Result.success(adminUser)
         }
 
@@ -502,6 +711,7 @@ class AuthRepository(
                     u
                 } else localUser
                 setCurrentUserId(updatedUser.id)
+                recordFreshAuthSession(updatedUser.id, isNewUser = false)
                 supabaseService.syncProfile(updatedUser)
                 return@withContext Result.success(updatedUser)
             } else {
@@ -526,7 +736,9 @@ class AuthRepository(
                     profilePhotoUri = localPhotoPath
                 )
                 userDao.insertUser(userToSave)
+                restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
+                recordFreshAuthSession(userToSave.id, isNewUser = false)
                 supabaseService.syncProfile(userToSave)
                 return@withContext Result.success(userToSave)
             } else {
@@ -555,6 +767,7 @@ class AuthRepository(
             )
             userDao.insertUser(newUser)
             setCurrentUserId(uid)
+            recordFreshAuthSession(uid, isNewUser = false)
             supabaseService.syncProfile(newUser)
             return@withContext Result.success(newUser)
         }
@@ -634,6 +847,7 @@ class AuthRepository(
 
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
+        recordFreshAuthSession(uid, isNewUser = true)
 
         Result.success(newUser)
     }

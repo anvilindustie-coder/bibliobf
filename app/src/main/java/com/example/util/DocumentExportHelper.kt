@@ -113,10 +113,17 @@ object DocumentExportHelper {
                     putExtra(Intent.EXTRA_SUBJECT, "BiblioBF : ${docs.size} documents partagés")
                     putExtra(Intent.EXTRA_TEXT, "Voici ${docs.size} documents partagés depuis l'application BiblioBF.")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+                    val first = uris.first()
+                    val clip = android.content.ClipData.newUri(context.contentResolver, "BiblioBF Documents", first)
+                    for (idx in 1 until uris.size) {
+                        clip.addItem(android.content.ClipData.Item(uris[idx]))
+                    }
+                    clipData = clip
                 }
 
                 val chooser = Intent.createChooser(shareIntent, "Partager ${uris.size} documents vers...")
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(chooser)
             } catch (e: Exception) {
                 Toast.makeText(context, "Erreur lors du partage : ${e.message}", Toast.LENGTH_SHORT).show()

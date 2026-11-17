@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -39,7 +40,35 @@ import com.example.util.DocumentExportHelper
 import com.example.util.GradeMatcher
 import com.example.util.NetworkHelper
 import com.example.util.PdfStorageManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val LIB_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+private val LIB_NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]")
+private val LIB_WS_REGEX = Regex("\\s+")
+
+private fun normalizeLibText(input: String): String {
+    return java.text.Normalizer.normalize(input.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(LIB_DIACRITICS_REGEX, "")
+        .replace(LIB_NON_ALNUM_REGEX, " ")
+        .replace(LIB_WS_REGEX, " ")
+        .trim()
+}
+
+private fun matchesLibQuery(doc: com.example.data.model.DocumentEntity, query: String): Boolean {
+    if (query.isBlank()) return true
+    val haystack = normalizeLibText(
+        "${doc.title} ${doc.subject} ${doc.gradeLevel} ${doc.docType} ${doc.category} ${doc.authorName} ${doc.contentKeywords} ${doc.description} ${doc.year}"
+    )
+    val tokens = query.split(" ").filter { it.isNotBlank() }
+    return tokens.all { tok ->
+        haystack.contains(tok) ||
+            (tok in listOf("math", "maths") && haystack.contains("mathematique")) ||
+            (tok == "pc" && (haystack.contains("physique") || haystack.contains("chimie"))) ||
+            (tok == "philo" && haystack.contains("philosophie"))
+    }
+}
 
 @Composable
 fun LibraryScreen(
@@ -60,22 +89,47 @@ fun LibraryScreen(
 
     val isOnline by remember(context) { NetworkHelper.observeNetwork(context) }.collectAsStateWithLifecycle(initialValue = NetworkHelper.isOnline(context))
 
-    val downloads by repository.getAllDownloads().collectAsStateWithLifecycle(initialValue = emptyList())
-    val favoriteIds by repository.getUserFavoriteDocIds(userId).collectAsStateWithLifecycle(initialValue = emptyList())
-    val allDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
-    val myUploads by repository.getDocumentsByAuthorOrName(userId, currentUser?.fullName ?: "").collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloadsRaw by repository.getAllDownloads().collectAsStateWithLifecycle(initialValue = null)
+    val favoriteIdsRaw by repository.getUserFavoriteDocIds(userId).collectAsStateWithLifecycle(initialValue = null)
+    val allDocsRaw by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = null)
+    val myUploadsRaw by repository.getDocumentsByAuthorOrName(userId, currentUser?.fullName ?: "").collectAsStateWithLifecycle(initialValue = null)
+    val downloads = downloadsRaw ?: emptyList()
+    val favoriteIds = favoriteIdsRaw ?: emptyList()
+    val allDocs = allDocsRaw ?: emptyList()
+    val myUploads = myUploadsRaw ?: emptyList()
     val downloadStates by AppDownloadManager.downloadStates.collectAsStateWithLifecycle()
     val readingHistory by repository.getUserReadingHistory(userId).collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val downloadedDocs = remember(allDocs, downloads) {
-        allDocs.filter { doc -> downloads.any { it.docId == doc.id } || PdfStorageManager.isPdfCached(context, doc.id) }
+    val downloadedDocsState by produceState(
+        initialValue = emptyList<com.example.data.model.DocumentEntity>() to true,
+        allDocsRaw,
+        downloadsRaw
+    ) {
+        val docs = allDocsRaw
+        val dls = downloadsRaw
+        if (docs == null || dls == null) {
+            value = value.first to true
+        } else {
+            value = value.first to true
+            val resolved = withContext(Dispatchers.IO) {
+                val dbIds = dls.mapTo(HashSet()) { it.docId }
+                val cachedIds = PdfStorageManager.getAllCachedDocIds(context)
+                docs.filter { doc ->
+                    val rawId = doc.id.removePrefix("doc_")
+                    doc.id in dbIds || doc.id in cachedIds || rawId in cachedIds
+                }
+            }
+            value = resolved to false
+        }
     }
+    val downloadedDocs = downloadedDocsState.first
+    val isDownloadedLoading = downloadedDocsState.second
 
     // Analyse comportementale de l'élève (matières favorites, lectures réelles, appétence pour les romans)
     val userPreferredSubjects = remember(currentUser?.preferredSubjects) {
         currentUser?.preferredSubjects?.split(",", ";")?.map { it.trim().lowercase() }?.filter { it.isNotBlank() } ?: emptyList()
     }
-    val readDocIds = remember(readingHistory) { readingHistory.map { it.docId }.toSet() }
+    val readDocIds = remember(readingHistory) { readingHistory.mapTo(HashSet()) { it.docId } }
     val userReadDocs = remember(allDocs, readDocIds) { allDocs.filter { it.id in readDocIds } }
     val hasNovelReadingInterest = remember(userReadDocs, userPreferredSubjects) {
         userReadDocs.any {
@@ -115,10 +169,13 @@ fun LibraryScreen(
         isSelectionMode = false
     }
 
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
     val tabTitles = tabKeys.map { key ->
         when (key) {
             "all" -> AppStrings.t("library_tab_all")
-            "downloads" -> if (!isOnline) "${AppStrings.t("library_tab_downloads")} (${downloadedDocs.size})" else AppStrings.t("library_tab_downloads")
+            "downloads" -> AppStrings.t("library_tab_downloads")
             "favorites" -> AppStrings.t("library_tab_favorites")
             "my_uploads" -> AppStrings.t("library_tab_my_uploads")
             else -> ""
@@ -132,83 +189,184 @@ fun LibraryScreen(
     // Auto-sync on screen start when online
     LaunchedEffect(isOnline) {
         if (isOnline) {
-            repository.syncFromCloud()
+            isSyncing = true
+            try {
+                repository.syncFromCloud()
+            } finally {
+                isSyncing = false
+            }
         }
     }
 
-    // Filter and score documents based on behavioral affinity and title relevance
-    val filteredAllDocs = remember(
-        allDocs,
-        downloadedDocs,
+    // Calcul de pertinence, filtrage et recherche entièrement sur Dispatchers.Default (zéro ANR)
+    val userSeries = currentUser?.seriesOrOption
+    val query = remember(searchQuery) { normalizeLibText(searchQuery) }
+
+    val tab0State by produceState(
+        initialValue = emptyList<com.example.data.model.DocumentEntity>() to true,
+        allDocsRaw,
+        downloadedDocsState,
         isOnline,
         selectedGradeFilter,
         selectedSubjectFilter,
         userGrade,
+        userSeries,
         hasNovelReadingInterest,
         userPreferredSubjects,
-        userReadDocs
+        userReadDocs,
+        query
     ) {
-        val baseDocs = if (!isOnline) downloadedDocs else allDocs
-        val filtered = baseDocs.filter { doc ->
-            val isNovel = doc.docType.equals("Roman", ignoreCase = true) ||
-                          doc.category.equals("Roman", ignoreCase = true) ||
-                          doc.category in com.example.data.model.EducationTaxonomy.NOVEL_GENRES
-
-            // Ne pas suggérer directement tous les romans si l'élève n'a pas manifesté d'intérêt pour la lecture de romans
-            if (isNovel && !hasNovelReadingInterest && selectedSubjectFilter == "Toutes" && selectedGradeFilter == "Ma classe") {
-                return@filter false
-            }
-
-            val matchGrade = when (selectedGradeFilter) {
-                "Ma classe" -> GradeMatcher.matchesGrade(doc, userGrade)
-                "Tous" -> true
-                else -> GradeMatcher.matchesGrade(doc, selectedGradeFilter) || doc.category.contains(selectedGradeFilter, ignoreCase = true)
-            }
-            val matchSubject = selectedSubjectFilter == "Toutes" || doc.subject.contains(selectedSubjectFilter, ignoreCase = true)
-            matchGrade && matchSubject
+        val rawAll = allDocsRaw
+        if ((isOnline && rawAll == null) || (!isOnline && isDownloadedLoading)) {
+            value = value.first to true
+            return@produceState
         }
+        value = value.first to true
+        val computed = withContext(Dispatchers.Default) {
+            val baseDocs = if (!isOnline) downloadedDocs else (rawAll ?: emptyList())
+            val filtered = baseDocs.filter { doc ->
+                val matchGrade = when (selectedGradeFilter) {
+                    "Ma classe", "Tous" -> true
+                    else -> GradeMatcher.isSameCycleOrGrade(doc, selectedGradeFilter, userSeries) ||
+                            doc.gradeLevel.contains(selectedGradeFilter, ignoreCase = true) ||
+                            doc.category.contains(selectedGradeFilter, ignoreCase = true)
+                }
+                val matchSubject = selectedSubjectFilter == "Toutes" || doc.subject.contains(selectedSubjectFilter, ignoreCase = true)
+                matchGrade && matchSubject
+            }
 
-        // Tri intelligent selon la pertinence du titre et le profil réel de l'élève
-        val readSubjects = userReadDocs.map { it.subject.lowercase() }.toSet()
-        filtered.sortedWith { docA, docB ->
-            fun calculateRelevance(doc: com.example.data.model.DocumentEntity): Float {
+            val activeGradeRef = if (selectedGradeFilter == "Ma classe") userGrade else if (selectedGradeFilter == "Tous") "" else selectedGradeFilter
+            val normActiveGrade = GradeMatcher.normalizeGrade(activeGradeRef)
+            val readSubjects = userReadDocs.mapTo(HashSet()) { it.subject.lowercase() }
+
+            // Pré-calcul du score 1 fois par document au lieu de 2*N*log(N) appels
+            val scoredList = filtered.map { doc ->
                 var score = 0f
                 val titleLower = doc.title.lowercase()
                 val subjectLower = doc.subject.lowercase()
+                val normDocGrade = GradeMatcher.normalizeGrade(doc.gradeLevel)
 
-                // Pertinence du titre et adéquation aux examens du niveau
-                if (userGrade.contains("3e", ignoreCase = true) && (titleLower.contains("bepc") || titleLower.contains("brevet") || titleLower.contains("3e"))) score += 30f
-                if (userGrade.contains("Terminale", ignoreCase = true) && (titleLower.contains("bac") || titleLower.contains("terminale"))) score += 30f
+                if (activeGradeRef.isNotBlank()) {
+                    when {
+                        normActiveGrade.isNotBlank() && (normDocGrade == normActiveGrade || normDocGrade.contains(normActiveGrade)) -> score += 120f
+                        GradeMatcher.isSameCycleOrGrade(doc, activeGradeRef, userSeries) -> score += 80f
+                    }
+                }
+
+                if (userGrade.contains("3e", ignoreCase = true) && (titleLower.contains("bepc") || titleLower.contains("brevet") || titleLower.contains("3e"))) score += 25f
+                if (userGrade.contains("Terminale", ignoreCase = true) && (titleLower.contains("bac") || titleLower.contains("terminale"))) score += 25f
                 if (userGrade.contains("1ère", ignoreCase = true) && (titleLower.contains("1ère") || titleLower.contains("première"))) score += 20f
 
-                // Formats à haute valeur ajoutée (Corrigés, Annales, Épreuves officielles)
-                if (doc.docType.contains("Corrigé", ignoreCase = true) || titleLower.contains("corrigé")) score += 25f
+                if (doc.docType.contains("Corrigé", ignoreCase = true) || titleLower.contains("corrigé")) score += 20f
                 if (doc.docType in listOf("Examen", "Sujet", "Annales", "Devoir", "Composition")) score += 15f
                 if (doc.docType in listOf("Cours", "Fiche")) score += 10f
 
-                // Matières préférées de l'élève
-                if (userPreferredSubjects.any { subjectLower.contains(it) || it.contains(subjectLower) }) score += 25f
+                if (userPreferredSubjects.any { subjectLower.contains(it) || it.contains(subjectLower) }) score += 20f
+                if (readSubjects.contains(subjectLower)) score += 15f
 
-                // Comportement de lecture : matières déjà lues
-                if (readSubjects.contains(subjectLower)) score += 20f
+                val isNovel = doc.docType.equals("Roman", ignoreCase = true) ||
+                    doc.category.equals("Roman", ignoreCase = true) ||
+                    doc.category in com.example.data.model.EducationTaxonomy.NOVEL_GENRES
+                if (isNovel && !hasNovelReadingInterest && selectedSubjectFilter == "Toutes") {
+                    score -= 25f
+                }
 
-                // Qualité et popularité
                 score += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
-                return score
+                doc to score
+            }.sortedByDescending { it.second }.map { it.first }
+
+            val finalDocs = if (query.isNotBlank()) {
+                val scopedMatches = scoredList.filter { matchesLibQuery(it, query) }
+                val normUserG = GradeMatcher.normalizeGrade(userGrade)
+                val allMatches = baseDocs.filter { matchesLibQuery(it, query) }.map { doc ->
+                    val tier = when {
+                        userGrade.isNotBlank() && normUserG.isNotBlank() && GradeMatcher.normalizeGrade(doc.gradeLevel).contains(normUserG) -> 2
+                        userGrade.isNotBlank() && GradeMatcher.isSameCycleOrGrade(doc, userGrade, userSeries) -> 1
+                        else -> 0
+                    }
+                    doc to tier
+                }.sortedWith(
+                    compareByDescending<Pair<com.example.data.model.DocumentEntity, Int>> { it.second }
+                        .thenByDescending { it.first.publicationDateMillis }
+                ).map { it.first }
+
+                if (scopedMatches.isNotEmpty()) {
+                    val seenIds = scopedMatches.mapTo(HashSet()) { it.id }
+                    scopedMatches + allMatches.filter { it.id !in seenIds }
+                } else {
+                    allMatches
+                }
+            } else {
+                if (!isOnline && scoredList.isEmpty()) downloadedDocs else scoredList
             }
-            calculateRelevance(docB).compareTo(calculateRelevance(docA))
+            finalDocs to false
         }
+        value = computed
     }
+    val displayDocsForTab0 = tab0State.first
+    val isComputingTab0 = tab0State.second
 
-    val displayDocsForTab0 = remember(filteredAllDocs, downloadedDocs, isOnline) {
-        if (!isOnline) {
-            if (filteredAllDocs.isNotEmpty()) filteredAllDocs else downloadedDocs
-        } else {
-            filteredAllDocs
+    val favoriteDocsState by produceState(
+        initialValue = emptyList<com.example.data.model.DocumentEntity>() to true,
+        allDocsRaw,
+        favoriteIdsRaw,
+        downloadedDocsState,
+        isOnline,
+        query
+    ) {
+        val rawAll = allDocsRaw
+        val rawFavs = favoriteIdsRaw
+        if (rawFavs == null || (isOnline && rawAll == null) || (!isOnline && isDownloadedLoading)) {
+            value = value.first to true
+            return@produceState
         }
+        value = value.first to true
+        val resolved = withContext(Dispatchers.Default) {
+            val favSet = rawFavs.toHashSet()
+            val base = (if (!isOnline) downloadedDocs else (rawAll ?: emptyList())).filter { it.id in favSet }
+            if (query.isBlank()) base else base.filter { matchesLibQuery(it, query) }
+        }
+        value = resolved to false
     }
+    val favoriteDocs = favoriteDocsState.first
+    val isFavoritesLoading = favoriteDocsState.second
 
-    val favoriteDocs = (if (!isOnline) downloadedDocs else allDocs).filter { doc -> favoriteIds.contains(doc.id) }
+    val downloadedDocsFilteredState by produceState(
+        initialValue = emptyList<com.example.data.model.DocumentEntity>() to true,
+        downloadedDocsState,
+        query
+    ) {
+        if (isDownloadedLoading) {
+            value = value.first to true
+            return@produceState
+        }
+        value = value.first to true
+        val resolved = withContext(Dispatchers.Default) {
+            if (query.isBlank()) downloadedDocs else downloadedDocs.filter { matchesLibQuery(it, query) }
+        }
+        value = resolved to false
+    }
+    val downloadedDocsFiltered = downloadedDocsFilteredState.first
+    val isDownloadsFilteredLoading = downloadedDocsFilteredState.second
+
+    val myUploadsFilteredState by produceState(
+        initialValue = emptyList<com.example.data.model.DocumentEntity>() to true,
+        myUploadsRaw,
+        query
+    ) {
+        val rawUploads = myUploadsRaw
+        if (rawUploads == null) {
+            value = value.first to true
+            return@produceState
+        }
+        value = value.first to true
+        val resolved = withContext(Dispatchers.Default) {
+            if (query.isBlank()) rawUploads else rawUploads.filter { matchesLibQuery(it, query) }
+        }
+        value = resolved to false
+    }
+    val myUploadsFiltered = myUploadsFilteredState.first
+    val isMyUploadsLoading = myUploadsFilteredState.second
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -300,6 +458,56 @@ fun LibraryScreen(
                         }
                     }
                 }
+            } else if (isSearchActive) {
+                // Barre de recherche directe dans la bibliothèque
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding(),
+                    color = MaterialTheme.colorScheme.background,
+                    shadowElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                isSearchActive = false
+                                searchQuery = ""
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Fermer la recherche",
+                                tint = SlateBluePrimary
+                            )
+                        }
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Rechercher dans la bibliothèque...", fontSize = 13.5.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("input_library_search"),
+                            trailingIcon = {
+                                if (searchQuery.isNotBlank()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Effacer", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = SlateBluePrimary,
+                                unfocusedBorderColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                            )
+                        )
+                    }
+                }
             } else {
                 Row(
                     modifier = Modifier
@@ -317,22 +525,37 @@ fun LibraryScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = if (!isOnline) "${downloadedDocs.size} ${AppStrings.t("home_offline_section_title").lowercase()}" else if (allDocs.isNotEmpty()) "${allDocs.size} documents disponibles" else "Ressources pédagogiques du Burkina Faso",
-                            fontSize = 11.sp,
+                            text = if (!isOnline) "Consultation hors connexion" else "Ressources pédagogiques du Burkina Faso",
+                            fontSize = 11.5.sp,
                             color = if (isDark) DarkTextSecondary else LightTextSecondary
                         )
                     }
 
-                    IconButton(
-                        onClick = onNavigateToUpload,
-                        modifier = Modifier.testTag("btn_library_add")
-                    ) {
-                        Icon(
-                            Icons.Filled.AddCircle,
-                            contentDescription = "Ajouter un document",
-                            tint = SlateBluePrimary,
-                            modifier = Modifier.size(28.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Bouton Recherche directe dans la bibliothèque
+                        IconButton(
+                            onClick = { isSearchActive = true },
+                            modifier = Modifier.testTag("btn_library_search")
+                        ) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = "Rechercher",
+                                tint = SlateBluePrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onNavigateToUpload,
+                            modifier = Modifier.testTag("btn_library_add")
+                        ) {
+                            Icon(
+                                Icons.Filled.AddCircle,
+                                contentDescription = "Ajouter un document",
+                                tint = SlateBluePrimary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -342,6 +565,7 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .imePadding()
                 .testTag("screen_library")
         ) {
             // Offline banner alert when not connected
@@ -368,7 +592,7 @@ fun LibraryScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Mode hors-ligne • Affichage prioritaire de tes téléchargements (${downloadedDocs.size})",
+                            text = "Mode hors-ligne • Documents disponibles sans connexion",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626)
@@ -429,7 +653,7 @@ fun LibraryScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("Ma classe", "Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BEP 1", "BEP 2", "CAP", "Bac Pro", "BEPC", "BAC").forEach { grade ->
+                        listOf("Ma classe", "Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BAC Général", "BEP 1", "BEP 2", "BEP 3", "Bac Pro 1", "Bac Pro 2", "Bac Pro", "CAP", "BEPC", "BAC").forEach { grade ->
                             val chipLabel = if (grade == "Ma classe") "Ma classe ($userGrade)" else grade
                             FilterChip(
                                 selected = selectedGradeFilter == grade,
@@ -469,12 +693,12 @@ fun LibraryScreen(
                             icon = Icons.Filled.CloudOff,
                             title = AppStrings.t("no_internet_title"),
                             description = "Tu es actuellement en mode hors-ligne. L'ensemble des documents en ligne nécessite une connexion Internet active.",
-                            actionButtonText = "${AppStrings.t("btn_view_downloads")} (${downloadedDocs.size})",
+                            actionButtonText = AppStrings.t("btn_view_downloads"),
                             onAction = {
                                 selectedTabKey = "downloads"
                             }
                         )
-                    } else if (allDocs.isEmpty() || isSyncing) {
+                    } else if (allDocsRaw == null || (allDocs.isEmpty() && isSyncing) || (isComputingTab0 && displayDocsForTab0.isEmpty())) {
                         SkeletonLibraryGrid(isDark = isDark)
                     } else if (displayDocsForTab0.isEmpty()) {
                         EmptyStateView(
@@ -485,7 +709,7 @@ fun LibraryScreen(
                             onAction = {
                                 coroutineScope.launch {
                                     isSyncing = true
-                                    repository.syncFromCloud()
+                                    repository.syncFromCloud(force = true)
                                     isSyncing = false
                                 }
                             }
@@ -519,7 +743,9 @@ fun LibraryScreen(
                     // Downloads (Offline)
                     val activeDownloads = downloadStates.filter { it.value !is DownloadStatus.Idle && it.value !is DownloadStatus.Completed }
 
-                    if (downloadedDocs.isEmpty() && activeDownloads.isEmpty()) {
+                    if ((isDownloadedLoading || isDownloadsFilteredLoading) && downloadedDocsFiltered.isEmpty() && activeDownloads.isEmpty()) {
+                        SkeletonLibraryGrid(isDark = isDark)
+                    } else if (downloadedDocsFiltered.isEmpty() && activeDownloads.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.Filled.CloudDownload,
                             title = AppStrings.t("library_empty_downloads"),
@@ -538,7 +764,7 @@ fun LibraryScreen(
                                 item(span = { GridItemSpan(2) }) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            text = "Téléchargements en cours (${activeDownloads.size})",
+                                            text = "Téléchargements en cours",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
                                             color = SlateBluePrimary
@@ -638,7 +864,7 @@ fun LibraryScreen(
                                             Icon(Icons.Filled.OfflinePin, contentDescription = null, tint = SlateBluePrimary)
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Text(
-                                                text = "${downloadedDocs.size} documents enregistrés hors ligne",
+                                                text = "Documents enregistrés hors ligne",
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = SlateBluePrimary
@@ -659,7 +885,7 @@ fun LibraryScreen(
                                 }
                             }
 
-                            items(downloadedDocs, key = { "dl_${it.id}" }) { doc ->
+                            items(downloadedDocsFiltered, key = { "dl_${it.id}" }) { doc ->
                                 val isFav = favoriteIds.contains(doc.id)
                                 val isSelected = selectedDocIds.contains(doc.id)
                                 BookCoverCard(
@@ -704,7 +930,9 @@ fun LibraryScreen(
 
                 "favorites" -> {
                     // Favorites (2-column Book Cover Grid)
-                    if (favoriteDocs.isEmpty()) {
+                    if (isFavoritesLoading && favoriteDocs.isEmpty()) {
+                        SkeletonLibraryGrid(isDark = isDark)
+                    } else if (favoriteDocs.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.Filled.FavoriteBorder,
                             title = "Aucun favori pour le moment",
@@ -736,7 +964,9 @@ fun LibraryScreen(
 
                 "my_uploads" -> {
                     // My Uploads / Shares (2-column Book Cover Grid)
-                    if (myUploads.isEmpty()) {
+                    if (isMyUploadsLoading && myUploadsFiltered.isEmpty()) {
+                        SkeletonLibraryGrid(isDark = isDark)
+                    } else if (myUploadsFiltered.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.Filled.CloudUpload,
                             title = "Vous n'avez publié aucun document",
@@ -752,7 +982,7 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(myUploads, key = { "my_${it.id}" }) { doc ->
+                            items(myUploadsFiltered, key = { "my_${it.id}" }) { doc ->
                                 val isFav = favoriteIds.contains(doc.id)
                                 BookCoverCard(
                                     document = doc,

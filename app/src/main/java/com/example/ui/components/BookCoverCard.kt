@@ -49,23 +49,23 @@ fun PdfCoverView(
     
     val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
     var currentBitmap by remember(document.id) { mutableStateOf<Bitmap?>(memoryBitmap) }
-    var thumbFile by remember(document.id) {
-        mutableStateOf<File?>(PdfThumbnailHelper.getLocalCoverFile(context, document.id))
-    }
+    var thumbFile by remember(document.id) { mutableStateOf<File?>(null) }
 
-    // Déclencher le rendu ou le téléchargement local si pas encore en cache
+    // Vérifier et déclencher le rendu/téléchargement local en arrière-plan (zéro I/O sur le thread UI)
     LaunchedEffect(document.id, document.coverUrl) {
-        val fileExist = thumbFile?.exists() == true
-        if (currentBitmap == null && !fileExist) {
-            withContext(Dispatchers.IO) {
-                val file = PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
-                if (file != null && file.exists()) {
-                    withContext(Dispatchers.Main) {
-                        thumbFile = file
-                        val mem = PdfThumbnailHelper.getFromMemory(document.id)
-                        if (mem != null) currentBitmap = mem
-                    }
+        if (currentBitmap == null && thumbFile == null) {
+            val resolvedFile = withContext(Dispatchers.IO) {
+                val localExisting = PdfThumbnailHelper.getLocalCoverFile(context, document.id)
+                if (localExisting != null && localExisting.exists() && localExisting.length() > 50) {
+                    localExisting
+                } else {
+                    PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
                 }
+            }
+            if (resolvedFile != null && resolvedFile.exists()) {
+                thumbFile = resolvedFile
+                val mem = PdfThumbnailHelper.getFromMemory(document.id)
+                if (mem != null) currentBitmap = mem
             }
         }
     }
@@ -80,7 +80,7 @@ fun PdfCoverView(
         val activeThumb = thumbFile
         val activeBmp = currentBitmap
         when {
-            activeThumb != null && activeThumb.exists() && activeThumb.length() > 50 -> {
+            activeThumb != null -> {
                 AsyncImage(
                     model = activeThumb,
                     contentDescription = "Page 1 du document ${document.title}",
@@ -101,14 +101,7 @@ fun PdfCoverView(
                     model = document.coverUrl,
                     contentDescription = "Page 1 du document ${document.title}",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    onError = {
-                        // En cas d'échec (hors ligne), tenter de régénérer la vignette locale
-                        val fallbackFile = PdfThumbnailHelper.getLocalCoverFile(context, document.id)
-                        if (fallbackFile != null && fallbackFile.exists()) {
-                            thumbFile = fallbackFile
-                        }
-                    }
+                    modifier = Modifier.fillMaxSize()
                 )
             }
             else -> {

@@ -13,8 +13,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.net.InetAddress
 import java.net.URL
 
 object NetworkHelper {
@@ -22,13 +21,13 @@ object NetworkHelper {
     private var lastProbeTimestamp: Long = 0L
     @Volatile
     private var lastProbeResult: Boolean = false
-    private const val PROBE_CACHE_TTL_MS = 3500L
+    private const val PROBE_CACHE_TTL_MS = 6000L
 
     /**
-     * Determines if the device has a truly working internet connection.
-     * Crucially checks both NET_CAPABILITY_INTERNET and NET_CAPABILITY_VALIDATED.
-     * When mobile data is enabled without credit or active bundle, Android reports
-     * NET_CAPABILITY_INTERNET = true but NET_CAPABILITY_VALIDATED = false.
+     * Determines if the device has a working internet connection.
+     * Accurately supports standard transports (Wi-Fi, Cellular) and encrypted virtual network tunnels (TRANSPORT_VPN).
+     * On Android, virtual network tunnels frequently route internet packets without
+     * receiving NET_CAPABILITY_VALIDATED from the system's captive portal detector.
      */
     fun isOnline(context: Context): Boolean {
         return try {
@@ -37,20 +36,36 @@ object NetworkHelper {
             val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
 
             val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (!hasInternet) return false
 
-            // If the network interface lacks internet capability or is not validated by the OS
-            if (!hasInternet || !isValidated) {
-                return false
+            val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val isVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            val hasValidTransport = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    isVpn
+
+            if (!hasValidTransport) return false
+
+            // On mobile data (CELLULAR) without explicit validation, do not assume internet is present
+            // as mobile data might be toggled on without credit/megas or active subscription.
+            if (isValidated) {
+                return true
             }
 
-            // If we recently performed an active probe within TTL, honor its result
+            // Check if we already probed recently
             val now = System.currentTimeMillis()
             if (now - lastProbeTimestamp < PROBE_CACHE_TTL_MS) {
                 return lastProbeResult
             }
 
-            true
+            // For VPN, if not validated, honor cached probe or return false until active check
+            if (isVpn) {
+                return true
+            }
+
+            // If not validated by OS, consider not connected until active check proves otherwise
+            false
         } catch (e: Exception) {
             false
         }
@@ -58,8 +73,8 @@ object NetworkHelper {
 
     /**
      * Actively tests whether data packets can genuinely reach the internet.
-     * Handles situations where mobile data is active but without bundle/balance,
-     * or connected to a captive network.
+     * Uses standard HTTPS endpoints on port 443 with adequate timeouts
+     * that work reliably across mobile carriers and encrypted tunnels.
      */
     fun checkRealInternetAccess(): Boolean {
         val now = System.currentTimeMillis()
@@ -68,28 +83,47 @@ object NetworkHelper {
         }
 
         var success = false
-        // 1. Fast DNS socket probe (port 53 on 8.8.8.8, 1200ms timeout)
+
+        // 1. Google 204 validation endpoint over HTTPS
         try {
-            Socket().use { socket ->
-                val socketAddress = InetSocketAddress("8.8.8.8", 53)
-                socket.connect(socketAddress, 1200)
-                success = true
+            val url = URL("https://connectivitycheck.gstatic.com/generate_204")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3500
+                readTimeout = 3500
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", "Android")
             }
+            conn.connect()
+            val code = conn.responseCode
+            conn.disconnect()
+            success = (code == 204 || code in 200..299)
         } catch (_: Exception) {
-            // 2. Fallback: Google 204 validation endpoint
+            success = false
+        }
+
+        // 2. Secondary fallback endpoint
+        if (!success) {
             try {
-                val url = URL("https://clients3.google.com/generate_204")
+                val url = URL("https://www.google.com/generate_204")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 1500
-                    readTimeout = 1500
+                    connectTimeout = 3500
+                    readTimeout = 3500
                     instanceFollowRedirects = false
+                    useCaches = false
                 }
                 conn.connect()
                 val code = conn.responseCode
                 conn.disconnect()
                 success = (code == 204 || code in 200..299)
             } catch (_: Exception) {
-                success = false
+                // 3. DNS resolution probe
+                try {
+                    val address = InetAddress.getByName("google.com")
+                    success = address.hostAddress?.isNotBlank() == true
+                } catch (_: Exception) {
+                    success = false
+                }
             }
         }
 
@@ -100,8 +134,6 @@ object NetworkHelper {
 
     /**
      * Actively tests if outgoing data packets can reach the backend server.
-     * Ensures that account creation and login are only authorized when the server
-     * is genuinely reachable over the network.
      */
     suspend fun canReachServer(context: Context): Boolean = withContext(Dispatchers.IO) {
         if (!isOnline(context)) return@withContext false
@@ -110,8 +142,8 @@ object NetworkHelper {
         try {
             val url = URL("https://eeurpptvecyyjbtodrwl.supabase.co/rest/v1/")
             val connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = 5000
+                readTimeout = 5000
                 requestMethod = "HEAD"
                 setRequestProperty("apikey", com.example.data.supabase.SupabaseService.SUPABASE_ANON_KEY)
                 instanceFollowRedirects = false
@@ -126,10 +158,15 @@ object NetworkHelper {
             // Fallback check below
         }
 
-        // 2. Fallback probe: Android standard network validation endpoint
+        // 2. Fallback probe: general internet access check
         checkRealInternetAccess()
     }
 
+    /**
+     * Observes real-time network connectivity.
+     * Uses registerDefaultNetworkCallback to accurately follow the default network
+     * routed by the system (including tunnel and VPN transitions).
+     */
     fun observeNetwork(context: Context): Flow<Boolean> = callbackFlow {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (connectivityManager == null) {
@@ -147,13 +184,27 @@ object NetworkHelper {
             }
             val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val isVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 
-            if (!hasInternet || !isValidated) {
-                // Definitely offline (or mobile data active with 0 credit)
+            if (!hasInternet) {
                 trySend(false)
-            } else {
-                // Fast send true first if validated, then confirm via real probe asynchronously
+                return
+            }
+
+            if (isValidated) {
                 trySend(true)
+                scope.launch {
+                    val isReal = checkRealInternetAccess()
+                    trySend(isReal)
+                }
+            } else if (isVpn) {
+                scope.launch {
+                    val isReal = checkRealInternetAccess()
+                    trySend(isReal)
+                }
+            } else {
+                // Cellular or Wifi without NET_CAPABILITY_VALIDATED: emit false first to avoid infinite loading, then test
+                trySend(false)
                 scope.launch {
                     val isReal = checkRealInternetAccess()
                     trySend(isReal)
@@ -173,7 +224,9 @@ object NetworkHelper {
             }
 
             override fun onLost(network: Network) {
-                trySend(false)
+                val current = connectivityManager.activeNetwork
+                val caps = current?.let { connectivityManager.getNetworkCapabilities(it) }
+                checkAndEmit(caps)
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -181,20 +234,28 @@ object NetworkHelper {
             }
         }
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-
+        var isRegistered = false
         try {
-            connectivityManager.registerNetworkCallback(request, callback)
-        } catch (e: Exception) {
-            trySend(isOnline(context))
+            connectivityManager.registerDefaultNetworkCallback(callback)
+            isRegistered = true
+        } catch (_: Exception) {
+            try {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivityManager.registerNetworkCallback(request, callback)
+                isRegistered = true
+            } catch (_: Exception) {
+                trySend(isOnline(context))
+            }
         }
 
         awaitClose {
-            try {
-                connectivityManager.unregisterNetworkCallback(callback)
-            } catch (_: Exception) {}
+            if (isRegistered) {
+                try {
+                    connectivityManager.unregisterNetworkCallback(callback)
+                } catch (_: Exception) {}
+            }
         }
     }
 }

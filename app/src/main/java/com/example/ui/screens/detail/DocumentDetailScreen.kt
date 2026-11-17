@@ -37,6 +37,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.download.AppDownloadManager
 import com.example.data.download.DownloadStatus
+import com.example.data.model.CorrectionJsonHelper
 import com.example.data.model.DocumentCommentEntity
 import com.example.data.model.DocumentEntity
 import com.example.data.repository.AuthRepository
@@ -46,8 +47,10 @@ import com.example.ui.components.PdfCoverView
 import com.example.ui.components.StudentAvatar
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.*
+import com.example.data.model.EducationTaxonomy
 import com.example.util.DocumentExportHelper
 import com.example.util.ExternalPdfLauncher
+import com.example.util.GradeMatcher
 import com.example.util.PdfStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,6 +68,7 @@ fun DocumentDetailScreen(
     authRepository: AuthRepository,
     onNavigateBack: () -> Unit,
     onNavigateToReader: (String, Int) -> Unit = { _, _ -> },
+    onNavigateToCorrection: (String, Int) -> Unit = { _, _ -> },
     onNavigateToAiAssistant: (String, String?) -> Unit,
     onNavigateToDetail: (String) -> Unit
 ) {
@@ -93,10 +97,63 @@ fun DocumentDetailScreen(
     var isOpeningOrDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    val parsedCorrections = remember(document?.correctionsJson) {
+        CorrectionJsonHelper.parseCorrections(document?.correctionsJson)
+    }
+    var showCorrectionChooserSheet by remember { mutableStateOf(false) }
 
-    // Recommended/Related documents (same subject & level)
-    val relatedDocs by repository.getRecommendedDocuments(document?.gradeLevel ?: "3e", limit = 6)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    // Intelligent subject-first recommendations (prioritizing same subject & grade, avoiding roman dominance for STEM)
+    val allVisibleDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
+    val intelligentRelatedDocs = remember(document, allVisibleDocs) {
+        val currentDoc = document ?: return@remember emptyList<DocumentEntity>()
+        val otherDocs = allVisibleDocs.filter { it.id != currentDoc.id && !it.isHidden }
+        val isNovel = currentDoc.docType.equals("Roman", ignoreCase = true) ||
+                currentDoc.category.contains("Roman", ignoreCase = true) ||
+                currentDoc.category in EducationTaxonomy.NOVEL_GENRES
+
+        if (isNovel) {
+            otherDocs.filter {
+                it.docType.equals("Roman", ignoreCase = true) ||
+                it.category.contains("Roman", ignoreCase = true) ||
+                it.category in EducationTaxonomy.NOVEL_GENRES
+            }.take(8)
+        } else {
+            // Pour un cours / devoir / épreuve (ex: SVT, Maths, PC, HG...) :
+            // Priorité 1 : MÊME MATIÈRE de la MÊME CLASSE (aucun roman)
+            val sameSubjectAndGrade = otherDocs.filter { doc ->
+                !doc.docType.equals("Roman", ignoreCase = true) &&
+                !doc.category.contains("Roman", ignoreCase = true) &&
+                doc.subject.equals(currentDoc.subject, ignoreCase = true) &&
+                GradeMatcher.isGradeStrictlyMatching(doc, currentDoc.gradeLevel)
+            }
+
+            // Priorité 2 : MÊME MATIÈRE dans d'autres classes
+            val sameSubjectOtherGrades = otherDocs.filter { doc ->
+                !doc.docType.equals("Roman", ignoreCase = true) &&
+                !doc.category.contains("Roman", ignoreCase = true) &&
+                doc.subject.equals(currentDoc.subject, ignoreCase = true) &&
+                doc !in sameSubjectAndGrade
+            }
+
+            // Priorité 3 : AUTRES MATIÈRES de la MÊME CLASSE (Maths, PC, HG... pas de romans)
+            val sameGradeOtherSubjects = otherDocs.filter { doc ->
+                !doc.docType.equals("Roman", ignoreCase = true) &&
+                !doc.category.contains("Roman", ignoreCase = true) &&
+                !doc.subject.equals(currentDoc.subject, ignoreCase = true) &&
+                GradeMatcher.isGradeStrictlyMatching(doc, currentDoc.gradeLevel)
+            }
+
+            val list = mutableListOf<DocumentEntity>()
+            list.addAll(sameSubjectAndGrade)
+            if (list.size < 6) {
+                list.addAll(sameSubjectOtherGrades.take(6 - list.size))
+            }
+            if (list.size < 6) {
+                list.addAll(sameGradeOtherSubjects.take(6 - list.size))
+            }
+            list.take(8)
+        }
+    }
 
     // Document Comments & Discussions (1-level nesting)
     val comments by repository.getDocumentComments(docId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -124,37 +181,39 @@ fun DocumentDetailScreen(
         ExternalPdfLauncher.isScannedDocument(document)
     }
 
-    // Helper: Action triggered by "Lire"
+    // Helper: Action to open document in an external reader app (e.g., Adobe Acrobat, Google Drive)
+    fun openDocumentExternally(doc: DocumentEntity) {
+        ExternalPdfLauncher.openPdfExternally(
+            context = context,
+            doc = doc,
+            scope = coroutineScope,
+            onStatusChange = { loading: Boolean, msg: String? ->
+                isOpeningOrDownloading = loading
+                statusMessage = msg
+            },
+            onProgress = { p ->
+                downloadProgress = p
+            },
+            onError = { err: String ->
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(err)
+                }
+            }
+        )
+    }
+
+    // Helper: Action triggered by "Lire" -> Always opens inside the internal high-performance reader first
     fun handleReadDocument(doc: DocumentEntity) {
         coroutineScope.launch {
             try {
                 repository.recordReadingSession(userId, doc.id, 1, doc.pageCount)
             } catch (_: Exception) {}
         }
-
-        if (isScannedDocument) {
-            // Lecture interne UNIQUEMENT pour les documents scannés
-            onNavigateToReader(doc.id, 1)
-        } else {
-            // Pour tous les fichiers PDF : ouverture HORS de l'application (choix du lecteur par l'utilisateur)
-            ExternalPdfLauncher.openPdfExternally(
-                context = context,
-                doc = doc,
-                scope = coroutineScope,
-                onStatusChange = { loading: Boolean, msg: String? ->
-                    isOpeningOrDownloading = loading
-                    statusMessage = msg
-                },
-                onError = { err: String ->
-                    coroutineScope.launch {
-                        snackbarHostState.showSnackbar(err)
-                    }
-                }
-            )
-        }
+        onNavigateToReader(doc.id, 1)
     }
 
     Scaffold(
+        modifier = Modifier.fillMaxSize().imePadding(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -172,6 +231,20 @@ fun DocumentDetailScreen(
                     }
                 },
                 actions = {
+                    // Open in external reader app (optional)
+                    IconButton(
+                        onClick = {
+                            document?.let { doc -> openDocumentExternally(doc) }
+                        },
+                        modifier = Modifier.testTag("btn_detail_open_external")
+                    ) {
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = "Ouvrir dans un lecteur externe",
+                            tint = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+
                     // Share / Export button
                     IconButton(
                         onClick = {
@@ -230,6 +303,7 @@ fun DocumentDetailScreen(
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
                     .padding(paddingValues)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .testTag("screen_document_detail")
             ) {
@@ -345,6 +419,113 @@ fun DocumentDetailScreen(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
+                        }
+                    }
+
+                    // AFFICHER LE CORRIGÉ (uniquement si le document possède un ou plusieurs corrigés)
+                    if (parsedCorrections.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = {
+                                if (parsedCorrections.size == 1) {
+                                    onNavigateToCorrection(doc.id, 0)
+                                } else {
+                                    showCorrectionChooserSheet = true
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_show_correction"),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (isDark) Color(0xFF064E3B) else BibliobfGreenContainer,
+                                contentColor = if (isDark) Color(0xFFA7F3D0) else BibliobfGreenPrimary
+                            ),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FactCheck,
+                                contentDescription = "Afficher le corrigé",
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (parsedCorrections.size == 1) {
+                                    "Afficher le corrigé"
+                                } else {
+                                    "Afficher le corrigé (${parsedCorrections.size})"
+                                },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (showCorrectionChooserSheet && parsedCorrections.isNotEmpty()) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showCorrectionChooserSheet = false },
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Choisir un corrigé",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                parsedCorrections.forEachIndexed { idx, corr ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                showCorrectionChooserSheet = false
+                                                onNavigateToCorrection(doc.id, idx)
+                                            }
+                                            .testTag("item_choose_correction_$idx")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (corr.isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.Collections,
+                                                contentDescription = null,
+                                                tint = if (corr.isPdf) BibliobfRed else AcademicBluePrimary
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = corr.title,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (corr.isPdf) "PDF • ${corr.effectivePageCount} page(s)" else "Photos • ${corr.effectivePageCount} page(s)",
+                                                    fontSize = 12.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.ChevronRight,
+                                                contentDescription = null,
+                                                tint = SlateBluePrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -613,7 +794,220 @@ fun DocumentDetailScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 4. INTERACTIVE RATING CARD
+
+                // 5. DESCRIPTION CARD (if present)
+                if (doc.description.isNotBlank()) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Description",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = doc.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                lineHeight = 20.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                // 6. TECHNICAL & SECONDARY INFORMATIONS CARD (Placed at bottom, vertically arranged without horizontal crowding)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Informations",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        // Auteur (Affichage propre: Mhd Sissaogo pour l'admin, nom réel pour les autres auteurs)
+                        val authorDisplay = remember(doc.authorName, doc.authorId) {
+                            val rawAuthor = doc.authorName.trim()
+                            val authorId = doc.authorId.trim().lowercase()
+                            when {
+                                authorId.contains("admin") || rawAuthor.contains("admin", ignoreCase = true) ||
+                                rawAuthor.equals("moi", ignoreCase = true) || rawAuthor.equals("Direction BiblioBF", ignoreCase = true) ||
+                                rawAuthor.isBlank() || rawAuthor.equals("Non renseigné", ignoreCase = true) ||
+                                rawAuthor.equals("Éducation Nationale BF", ignoreCase = true) -> "Mhd Sissaogo"
+                                else -> rawAuthor
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Auteur",
+                                fontSize = 11.5.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = authorDisplay,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true
+                            )
+                        }
+
+                        // Année
+                        if (doc.year > 0) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Année",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${doc.year}",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Pages
+                        if (doc.pageCount > 0) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Nombre de pages",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${doc.pageCount} pages",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Taille du fichier
+                        if (doc.fileSizeFormatted.isNotBlank()) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Taille",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = doc.fileSizeFormatted,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Téléchargements
+                        if (doc.downloadCount > 0) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Téléchargements",
+                                    fontSize = 11.5.sp,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${doc.downloadCount}",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 7. SECTION COMMENTAIRES DU DOCUMENT (Suit directement les informations du document)
+                Spacer(modifier = Modifier.height(22.dp))
+                DocumentCommentsSection(
+                    comments = comments,
+                    currentUserId = userId,
+                    currentUserName = currentUser?.fullName ?: "Élève",
+                    currentUserGrade = currentUser?.gradeLevel ?: document?.gradeLevel,
+                    commentInputText = commentInputText,
+                    onCommentInputTextChange = { commentInputText = it },
+                    replyingToComment = replyingToComment,
+                    onStartReply = { replyingToComment = it },
+                    onCancelReply = { replyingToComment = null },
+                    isPosting = isPostingComment,
+                    onSendComment = { text, parentComment ->
+                        if (text.isNotBlank()) {
+                            isPostingComment = true
+                            coroutineScope.launch {
+                                try {
+                                    repository.addDocumentComment(
+                                        docId = docId,
+                                        userId = userId,
+                                        userName = currentUser?.fullName ?: "Élève",
+                                        userGrade = currentUser?.gradeLevel ?: document?.gradeLevel ?: "3e",
+                                        text = text.trim(),
+                                        parentId = parentComment?.id,
+                                        replyToUserName = parentComment?.userName,
+                                        parentCommentAuthorId = parentComment?.userId,
+                                        documentTitle = document?.title ?: "Document",
+                                        documentUploaderId = document?.authorId
+                                    )
+                                    commentInputText = ""
+                                    replyingToComment = null
+                                    snackbarHostState.showSnackbar("Commentaire publié !")
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Erreur lors de l'envoi : ${e.localizedMessage}")
+                                } finally {
+                                    isPostingComment = false
+                                }
+                            }
+                        }
+                    },
+                    onDeleteComment = { comment ->
+                        coroutineScope.launch {
+                            try {
+                                repository.deleteDocumentComment(comment.id)
+                                snackbarHostState.showSnackbar("Commentaire supprimé")
+                            } catch (_: Exception) {}
+                        }
+                    },
+                    onRefresh = {
+                        coroutineScope.launch {
+                            repository.syncCommentsFromCloud(docId)
+                        }
+                    },
+                    isDark = isDark
+                )
+
+                // 8. INTERACTIVE RATING CARD (Placed after comments)
+                Spacer(modifier = Modifier.height(20.dp))
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -706,156 +1100,21 @@ fun DocumentDetailScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 5. DESCRIPTION CARD (if present)
-                if (doc.description.isNotBlank()) {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "Description",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = doc.description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                lineHeight = 20.sp
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
-
-                // 6. TECHNICAL & SECONDARY INFORMATIONS CARD (Placed at bottom, vertically arranged without horizontal crowding)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Informations",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-                        // Auteur (with clean multi-line wrapping if long)
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "Auteur",
-                                fontSize = 11.5.sp,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = doc.authorName.ifBlank { "Non renseigné" },
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                softWrap = true
-                            )
-                        }
-
-                        // Année
-                        if (doc.year > 0) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Année",
-                                    fontSize = 11.5.sp,
-                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "${doc.year}",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Pages
-                        if (doc.pageCount > 0) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Nombre de pages",
-                                    fontSize = 11.5.sp,
-                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "${doc.pageCount} pages",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Taille du fichier
-                        if (doc.fileSizeFormatted.isNotBlank()) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Taille",
-                                    fontSize = 11.5.sp,
-                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = doc.fileSizeFormatted,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Téléchargements
-                        if (doc.downloadCount > 0) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Téléchargements",
-                                    fontSize = 11.5.sp,
-                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "${doc.downloadCount}",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 6. RELATED / ASSOCIATED DOCUMENTS (WITH COMPACT COVERS)
-                val relatedFiltered = relatedDocs.filter { it.id != doc.id }
-                if (relatedFiltered.isNotEmpty()) {
+                // 9. DOCUMENTS RECOMMANDÉS INTELLIGENTS (Priorité à la même matière et même classe)
+                if (intelligentRelatedDocs.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(24.dp))
+                    val isNovel = doc.docType.equals("Roman", ignoreCase = true) ||
+                            doc.category.contains("Roman", ignoreCase = true) ||
+                            doc.category in EducationTaxonomy.NOVEL_GENRES
+                    val recTitle = when {
+                        isNovel -> "Autres romans recommandés"
+                        intelligentRelatedDocs.any { it.subject.equals(doc.subject, ignoreCase = true) } ->
+                            "Autres documents de ${doc.subject} (${doc.gradeLevel})"
+                        else -> "Documents recommandés (${doc.gradeLevel})"
+                    }
+
                     Text(
-                        text = "Documents recommandés (${doc.gradeLevel})",
+                        text = recTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -868,7 +1127,7 @@ fun DocumentDetailScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(relatedFiltered) { relDoc ->
+                        items(intelligentRelatedDocs) { relDoc ->
                             CompactBookRowItem(
                                 document = relDoc,
                                 onClick = { onNavigateToDetail(relDoc.id) }
@@ -876,63 +1135,6 @@ fun DocumentDetailScreen(
                         }
                     }
                 }
-
-                // 7. SECTION COMMENTAIRES DU DOCUMENT (SIMPLIFIÉE & ÉPURÉE)
-                Spacer(modifier = Modifier.height(28.dp))
-                DocumentCommentsSection(
-                    comments = comments,
-                    currentUserId = userId,
-                    currentUserName = currentUser?.fullName ?: "Élève",
-                    currentUserGrade = currentUser?.gradeLevel ?: document?.gradeLevel,
-                    commentInputText = commentInputText,
-                    onCommentInputTextChange = { commentInputText = it },
-                    replyingToComment = replyingToComment,
-                    onStartReply = { replyingToComment = it },
-                    onCancelReply = { replyingToComment = null },
-                    isPosting = isPostingComment,
-                    onSendComment = { text, parentComment ->
-                        if (text.isNotBlank()) {
-                            isPostingComment = true
-                            coroutineScope.launch {
-                                try {
-                                    repository.addDocumentComment(
-                                        docId = docId,
-                                        userId = userId,
-                                        userName = currentUser?.fullName ?: "Élève",
-                                        userGrade = currentUser?.gradeLevel ?: document?.gradeLevel ?: "3e",
-                                        text = text.trim(),
-                                        parentId = parentComment?.id,
-                                        replyToUserName = parentComment?.userName,
-                                        parentCommentAuthorId = parentComment?.userId,
-                                        documentTitle = document?.title ?: "Document",
-                                        documentUploaderId = document?.authorId
-                                    )
-                                    commentInputText = ""
-                                    replyingToComment = null
-                                    snackbarHostState.showSnackbar("Commentaire publié !")
-                                } catch (e: Exception) {
-                                    snackbarHostState.showSnackbar("Erreur lors de l'envoi : ${e.localizedMessage}")
-                                } finally {
-                                    isPostingComment = false
-                                }
-                            }
-                        }
-                    },
-                    onDeleteComment = { comment ->
-                        coroutineScope.launch {
-                            try {
-                                repository.deleteDocumentComment(comment.id)
-                                snackbarHostState.showSnackbar("Commentaire supprimé")
-                            } catch (_: Exception) {}
-                        }
-                    },
-                    onRefresh = {
-                        coroutineScope.launch {
-                            repository.syncCommentsFromCloud(docId)
-                        }
-                    },
-                    isDark = isDark
-                )
 
                 Spacer(modifier = Modifier.height(40.dp))
             }
@@ -1092,6 +1294,19 @@ fun DocumentDetailScreen(
             }
         )
     }
+
+    // Circular PDF Download Progress Dialog with real-time percentage
+    if (isOpeningOrDownloading) {
+        com.example.ui.components.PdfDownloadProgressDialog(
+            documentTitle = document?.title ?: "Document PDF",
+            progress = downloadProgress,
+            statusMessage = statusMessage ?: "Téléchargement du document...",
+            onCancel = {
+                isOpeningOrDownloading = false
+                downloadProgress = 0f
+            }
+        )
+    }
 }
 
 @Composable
@@ -1211,56 +1426,6 @@ private fun DocumentCommentsSection(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Replying Banner
-            if (replyingToComment != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SlateBluePrimary.copy(alpha = if (isDark) 0.2f else 0.1f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                Icons.Outlined.Reply,
-                                contentDescription = null,
-                                tint = SlateBluePrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "En réponse à ${replyingToComment.userName}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SlateBluePrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        // Cancel Reply Button (Icon-only)
-                        IconButton(
-                            onClick = onCancelReply,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "Annuler la réponse",
-                                tint = SlateBluePrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
             // Input Bar (Icon-only Send Button)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1277,7 +1442,7 @@ private fun DocumentCommentsSection(
                     onValueChange = onCommentInputTextChange,
                     placeholder = {
                         Text(
-                            text = if (replyingToComment != null) "Répondre à ${replyingToComment.userName}..." else "Poser une question ou donner un avis...",
+                            text = "Poser une question ou donner un avis...",
                             fontSize = 12.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1387,7 +1552,7 @@ private fun CommentItemCard(
     comment: DocumentCommentEntity,
     currentUserId: String,
     isReply: Boolean,
-    onReplyClick: () -> Unit,
+    onReplyClick: () -> Unit = {},
     onDeleteClick: () -> Unit,
     isDark: Boolean
 ) {
@@ -1479,30 +1644,13 @@ private fun CommentItemCard(
                 lineHeight = 18.sp
             )
 
-            // Actions Row (Icon-only buttons: Reply and Delete)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Reply Button (Icon-only)
-                IconButton(
-                    onClick = onReplyClick,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("btn_reply_comment_${comment.id}")
+            // Actions Row (Delete button if owner)
+            if (isOwner) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Outlined.Reply,
-                        contentDescription = "Répondre au commentaire",
-                        tint = SlateBluePrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                // Delete Button if Owner (Icon-only)
-                if (isOwner) {
-                    Spacer(modifier = Modifier.width(2.dp))
                     IconButton(
                         onClick = onDeleteClick,
                         modifier = Modifier

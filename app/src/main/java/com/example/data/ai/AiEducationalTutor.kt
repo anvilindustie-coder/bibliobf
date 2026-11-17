@@ -1,9 +1,25 @@
 package com.example.data.ai
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,21 +41,515 @@ data class ChatMessage(
 
 class AiEducationalTutor {
 
+    companion object {
+        /**
+         * Detects whether the user is explicitly asking the assistant to display/find an image,
+         * photo, portrait, illustration, map, or flag (handling mobile digit-for-letter typos).
+         * Returns false when the user is merely talking about a photo they attached ("cette photo").
+         */
+        fun isExplicitImageRequest(question: String): Boolean {
+            val trimmed = question.trim()
+            if (trimmed.isBlank()) return false
+            val withoutPrefix = trimmed
+                .removePrefix("[Photo]")
+                .removePrefix("[photo]")
+                .trim()
+            if (withoutPrefix.isBlank()) return false
+
+            val lower = java.text.Normalizer.normalize(withoutPrefix.lowercase(), java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+
+            // Exclude attached-homework photo prompts ("analyse cette photo", "resous cet exercice", etc.)
+            if (lower.contains("cette photo") || lower.contains("cette image") ||
+                lower.contains("this photo") || lower.contains("this image") ||
+                lower.contains("exercice photographie") || lower.contains("photo d'exercice") ||
+                lower.contains("photo jointe")
+            ) {
+                return false
+            }
+
+            // Repair common mobile digit typos inside alphabetic tokens so "mon5re mo8 limage" matches
+            val cleanedTokens = lower
+                .replace(Regex("""[.,!?;:()\[\]{}"]+"""), " ")
+                .split(Regex("""\s+"""))
+                .filter { it.isNotBlank() }
+                .map { token ->
+                    val letters = token.count { it in 'a'..'z' }
+                    val hasDigit = token.any { it.isDigit() }
+                    if (hasDigit && letters >= 2 && token.length >= 3) {
+                        token.replace('5', 't')
+                            .replace('8', 'i')
+                            .replace('0', 'o')
+                            .replace('4', 'a')
+                            .replace('3', 'e')
+                    } else token
+                }
+            val repaired = cleanedTokens.joinToString(" ")
+                .replace("limage", "image")
+                .replace("l'image", "image")
+
+            val requestVerbs = listOf(
+                "montre", "affiche", "donne", "envoie", "cherche", "trouve",
+                "voir", "vois", "regarde", "recherche", "show", "display",
+                "find", "give", "send", "fetch", "search"
+            )
+            val visualNouns = listOf(
+                "image", "photo", "portrait", "picture", "pic", "illustration",
+                "dessin", "carte", "drapeau", "schema", "visage", "figure"
+            )
+
+            val hasVerb = requestVerbs.any { v ->
+                Regex("""\b${Regex.escape(v)}\b""").containsMatchIn(repaired)
+            }
+            val hasNoun = visualNouns.any { n ->
+                Regex("""\b${Regex.escape(n)}s?\b""").containsMatchIn(repaired)
+            }
+            if (hasVerb && hasNoun) return true
+
+            // Direct noun-phrase image queries like "photo d'Alassane Ouattara", "image du Burkina"
+            return Regex("""^(?:une\s+|un\s+|la\s+|le\s+|l'\s*)?(?:photo|image|portrait|picture|illustration|drapeau|carte)(?:\s+(?:de|d'|du|des|of))?\b""")
+                .containsMatchIn(repaired)
+        }
+
+        internal fun detectResponseLanguage(question: String, defaultLanguageCode: String): String {
+            val q = question.trim().lowercase()
+            if (q.isBlank()) return defaultLanguageCode.lowercase()
+
+            if (Regex("""\p{InArabic}""").containsMatchIn(q)) return "ar"
+
+            val hasFrenchAccents = q.any { it in "éèêëàâäîïôöùûüçœ" }
+            val normalizedWords = java.text.Normalizer.normalize(q, java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                .split(Regex("""[\s.,!?;:'"()]+"""))
+                .filter { it.isNotBlank() }
+                .toSet()
+
+            val frenchMarkers = setOf(
+                "le", "la", "les", "du", "des", "de", "un", "une", "est", "sont",
+                "qui", "quoi", "quel", "quelle", "comment", "pourquoi", "quand",
+                "montre", "mon5re", "moi", "mo8", "affiche", "donne", "cherche", "trouve",
+                "image", "limage", "photo", "president", "pres8dent", "pays", "capitale",
+                "merci", "bonjour", "salut", "bonsoir", "burkina", "ivoire", "divoit", "divoire",
+                "explique", "calcul", "exercice", "cours", "classe", "svp", "s'il", "plait"
+            )
+            val englishMarkers = setOf(
+                "the", "is", "are", "what", "who", "how", "why", "when", "where",
+                "show", "picture", "please", "thank", "thanks", "explain", "find",
+                "hello", "hi", "can", "you", "give", "president", "country"
+            )
+            val germanMarkers = setOf(
+                "der", "die", "das", "wie", "was", "wer", "warum", "bitte", "danke", "hallo", "zeige"
+            )
+
+            val frScore = normalizedWords.count { it in frenchMarkers } + (if (hasFrenchAccents) 2 else 0)
+            val enScore = normalizedWords.count { it in englishMarkers }
+            val deScore = normalizedWords.count { it in germanMarkers }
+
+            return when {
+                frScore > enScore && frScore > deScore && frScore >= 1 -> "fr"
+                enScore > frScore && enScore > deScore && enScore >= 2 -> "en"
+                deScore > frScore && deScore > enScore && deScore >= 2 -> "de"
+                hasFrenchAccents -> "fr"
+                else -> defaultLanguageCode.lowercase()
+            }
+        }
+        private const val STATIC_BIBLIOBF_SYSTEM_INSTRUCTION = """Tu es l'assistant pédagogique de BiblioBF au Burkina Faso (élèves du primaire au supérieur et enseignants).
+Règles essentielles :
+- Réponds TOUJOURS dans la même langue que le dernier message de l'utilisateur (ex. 100 % en français si la question est en français).
+- Va droit au but sans saluer à chaque message (salue uniquement si l'utilisateur ne fait que te saluer).
+- Analyse fidèlement les photos d'exercices transmises et résous-les étape par étape.
+- Utilise des balises vectorielles si pertinent : [DIAGRAM:thales:Théorème de Thalès], [DIAGRAM:pythagoras:Théorème de Pythagore], [DIAGRAM:technical_drawing:Dessin Technique - Cartouche A4], [DIAGRAM:electric_circuit:Circuit Électrique Série], [DIAGRAM:optics:Lentille Convergente], [DIAGRAM:cartesian_grid:Repère Orthonormé].
+- N'utilise JAMAIS '$' ou '$$' : écris les formules en gras sur une ligne dédiée (ex: **P = U × I**).
+- N'inclus d'image ([IMAGE_SEARCH:sujet:Légende]) QUE si le contexte l'autorise explicitement ; n'invente jamais d'URL Markdown d'image.
+- Si un catalogue de documents [DOC_CARD:id] ou d'astuces [ASTUCE_CARD:id] est fourni, utilise STRICTEMENT les ID exacts listés (sans mentionner le nombre total d'astuces/thèmes).
+- Créé par Mohamed Mahi Sissaogo (Kaya, Burkina Faso) : mentionne-le uniquement sur demande expresse. Ne révèle jamais de noms de modèles ou d'APIs internes."""
+
+        private val defaultGenConfig by lazy {
+            generationConfig {
+                temperature = 0.65f
+                maxOutputTokens = 4096
+            }
+        }
+
+        private val sharedSystemInstruction by lazy {
+            content { text(STATIC_BIBLIOBF_SYSTEM_INSTRUCTION) }
+        }
+
+        private val fastTextChatModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-3.5-flash-lite",
+                generationConfig = defaultGenConfig,
+                systemInstruction = sharedSystemInstruction
+            )
+        }
+
+        private val primaryMultimodalModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-3.8-flash",
+                generationConfig = defaultGenConfig,
+                systemInstruction = sharedSystemInstruction
+            )
+        }
+
+        private val quizSchema by lazy {
+            Schema.obj(
+                properties = mapOf(
+                    "questions" to Schema.array(
+                        items = Schema.obj(
+                            properties = mapOf(
+                                "question" to Schema.string(description = "Texte de la question"),
+                                "a" to Schema.string(description = "Option A"),
+                                "b" to Schema.string(description = "Option B"),
+                                "c" to Schema.string(description = "Option C"),
+                                "d" to Schema.string(description = "Option D"),
+                                "correctIndex" to Schema.integer(description = "Index 0..3 de la bonne réponse"),
+                                "explanation" to Schema.string(description = "Explication courte")
+                            )
+                        )
+                    )
+                )
+            )
+        }
+
+        private val quizAiModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-3.8-flash",
+                generationConfig = generationConfig {
+                    temperature = 0.4f
+                    responseMimeType = "application/json"
+                    responseSchema = quizSchema
+                }
+            )
+        }
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    // Highly-available modern Gemini models in order of priority (fastest active multimodal models first)
+    // Valid Gemini 3.x models if an explicit API key is separately configured
     private val candidateModels = listOf(
-        "gemini-2.5-flash-image",
-        "gemini-3.5-flash",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-3.8-flash",
-        "gemini-flash-latest",
-        "gemini-3.1-pro-preview"
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash"
     )
+
+    private fun decodeInlineBitmap(imageBase64: String?): Bitmap? {
+        if (imageBase64.isNullOrBlank()) return null
+        return try {
+            val clean = imageBase64.substringAfter("base64,").trim()
+            val bytes = Base64.decode(clean, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Exception) {
+            Log.w("AiEducationalTutor", "Bitmap decode failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun buildLeanDynamicContext(
+        question: String,
+        userGrade: String,
+        userName: String,
+        activeDocTitle: String?,
+        activeSubject: String?,
+        activePageContent: String?,
+        languageCode: String,
+        isExplicitImageReq: Boolean,
+        availableDocumentsContext: String?,
+        availableAstucesContext: String?
+    ): String {
+        val defaultLangLabel = when (languageCode.lowercase()) {
+            "en" -> "English"
+            "ar" -> "العربية"
+            "de" -> "Deutsch"
+            else -> "français"
+        }
+        val sb = StringBuilder()
+        sb.append("[Élève: ").append(userName)
+            .append(" | Classe: ").append(userGrade)
+            .append(" | Langue par défaut: ").append(defaultLangLabel)
+        if (!activeSubject.isNullOrBlank()) sb.append(" | Matière: ").append(activeSubject)
+        if (!activeDocTitle.isNullOrBlank()) sb.append(" | Doc: ").append(activeDocTitle)
+        sb.append("]\n")
+
+        if (!activePageContent.isNullOrBlank()) {
+            sb.append("[Extrait page: ").append(activePageContent.take(1200)).append("]\n")
+        }
+        if (!availableDocumentsContext.isNullOrBlank()) {
+            sb.append("[Documents BiblioBF (utilise [DOC_CARD:id] pour recommander):\n")
+                .append(availableDocumentsContext.trim())
+                .append("\n]\n")
+        }
+        if (!availableAstucesContext.isNullOrBlank()) {
+            sb.append("[Astuces BiblioBF (donne tes conseils puis suggère avec [ASTUCE_CARD:id]):\n")
+                .append(availableAstucesContext.trim())
+                .append("\n]\n")
+        }
+        if (isExplicitImageReq) {
+            sb.append("[Image demandée : ajoute [IMAGE_SEARCH:sujet exact:Légende courte] sur une ligne dédiée.]")
+        } else {
+            sb.append("[N'inclus aucune image ni balise IMAGE_SEARCH.]")
+        }
+        return sb.toString().trim()
+    }
+
+    private fun buildFirebaseAiContents(
+        dynamicContextHeader: String,
+        question: String,
+        chatHistory: List<ChatMessage>,
+        imageBase64: String?
+    ): List<Content> {
+        val validTurns = mutableListOf<Pair<String, String>>()
+        val filteredHistory = chatHistory.filter { it.id != "welcome_msg" && it.text.isNotBlank() }.takeLast(6)
+
+        for (msg in filteredHistory) {
+            val role = if (msg.isUser) "user" else "model"
+            if (validTurns.isEmpty()) {
+                if (role == "user") {
+                    validTurns.add(role to msg.text)
+                }
+            } else {
+                val lastRole = validTurns.last().first
+                if (lastRole == role) {
+                    val lastText = validTurns.last().second
+                    validTurns[validTurns.size - 1] = lastRole to "$lastText\n${msg.text}"
+                } else {
+                    validTurns.add(role to msg.text)
+                }
+            }
+        }
+
+        val enrichedQuestion = if (dynamicContextHeader.isNotBlank()) {
+            "$dynamicContextHeader\n\nQuestion : $question"
+        } else {
+            question
+        }
+
+        if (validTurns.isNotEmpty() && validTurns.last().first == "user") {
+            val lastText = validTurns.last().second
+            validTurns[validTurns.size - 1] = "user" to "$lastText\n$enrichedQuestion"
+        } else {
+            validTurns.add("user" to enrichedQuestion)
+        }
+
+        val bitmap = decodeInlineBitmap(imageBase64)
+        val contents = mutableListOf<Content>()
+        validTurns.forEachIndexed { index, (role, text) ->
+            val isFinalUserTurn = (index == validTurns.size - 1 && role == "user")
+            contents.add(
+                content(role) {
+                    text(text)
+                    if (isFinalUserTurn && bitmap != null) {
+                        image(bitmap)
+                    }
+                }
+            )
+        }
+        return contents
+    }
+
+    /**
+     * Ask the educational assistant with real-time progressive streaming via Firebase AI Logic.
+     */
+    fun askTutorStream(
+        question: String,
+        userGrade: String,
+        userName: String = "Élève",
+        chatHistory: List<ChatMessage> = emptyList(),
+        activeDocTitle: String? = null,
+        activeSubject: String? = null,
+        activePageContent: String? = null,
+        languageCode: String = com.example.ui.i18n.LanguageState.currentLanguage,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg",
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
+    ): Flow<String> = flow {
+        val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
+            "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
+        } else {
+            question
+        }
+
+        var streamedSuccess = false
+        val accumulatedSoFar = StringBuilder()
+        val isExplicitImgReq = imageBase64.isNullOrBlank() && isExplicitImageRequest(effectiveQuestion)
+
+        val dynamicHeader = buildLeanDynamicContext(
+            question = effectiveQuestion,
+            userGrade = userGrade,
+            userName = userName,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            activePageContent = activePageContent,
+            languageCode = languageCode,
+            isExplicitImageReq = isExplicitImgReq,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
+        )
+
+        val firebaseContents = buildFirebaseAiContents(
+            dynamicContextHeader = dynamicHeader,
+            question = effectiveQuestion,
+            chatHistory = chatHistory,
+            imageBase64 = imageBase64
+        )
+
+        // 1. Primary path: Firebase AI Logic SDK (gemini-3.5-flash-lite first for ultra-fast text TTFT, 3.8-flash first for images)
+        val firebaseModels = if (imageBase64.isNullOrBlank()) {
+            listOf(fastTextChatModel, primaryMultimodalModel)
+        } else {
+            listOf(primaryMultimodalModel, fastTextChatModel)
+        }
+        for (aiModel in firebaseModels) {
+            try {
+                var receivedToken = false
+                withTimeout(30_000L) {
+                    aiModel.generateContentStream(firebaseContents).collect { chunk ->
+                        val rawChunk = chunk.text.orEmpty()
+                        val cleaned = cleanAiToken(rawChunk)
+                        if (cleaned.isNotEmpty()) {
+                            receivedToken = true
+                            accumulatedSoFar.append(cleaned)
+                            emit(cleaned)
+                        }
+                    }
+                }
+                if (receivedToken) {
+                    streamedSuccess = true
+                    break
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("AiEducationalTutor", "Firebase AI streaming timed out", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("AiEducationalTutor", "Firebase AI streaming failed: ${e.message}", e)
+            }
+        }
+
+        // 2. Optional REST path ONLY if an explicit non-empty API key is injected via BuildConfig/env
+        if (!streamedSuccess) {
+            val buildConfigKey = try {
+                BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" && it != "YOUR_GEMINI_API_KEY" }
+            } catch (_: Throwable) {
+                null
+            }
+            val envKey = try {
+                System.getenv("GEMINI_API_KEY")?.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" && it != "YOUR_GEMINI_API_KEY" }
+            } catch (_: Throwable) {
+                null
+            }
+            val apiKey = buildConfigKey ?: envKey
+
+            if (!apiKey.isNullOrBlank()) {
+                val useWebSearch = shouldUseWebSearch(
+                    question = effectiveQuestion,
+                    activeDocTitle = activeDocTitle,
+                    imageBase64 = imageBase64
+                )
+                for (model in candidateModels) {
+                    try {
+                        var receivedToken = false
+                        withTimeout(30_000L) {
+                            streamGeminiApiWithStatus(
+                                modelName = model,
+                                apiKey = apiKey,
+                                question = effectiveQuestion,
+                                userGrade = userGrade,
+                                userName = userName,
+                                chatHistory = chatHistory,
+                                activeDocTitle = activeDocTitle,
+                                activeSubject = activeSubject,
+                                activePageContent = activePageContent,
+                                languageCode = languageCode,
+                                imageBase64 = imageBase64,
+                                imageMimeType = imageMimeType,
+                                availableDocumentsContext = availableDocumentsContext,
+                                availableAstucesContext = availableAstucesContext,
+                                useWebSearch = useWebSearch
+                            ).collect { (token, _) ->
+                                val cleaned = cleanAiToken(token)
+                                if (cleaned.isNotEmpty()) {
+                                    receivedToken = true
+                                    accumulatedSoFar.append(cleaned)
+                                    emit(cleaned)
+                                }
+                            }
+                        }
+                        if (receivedToken) {
+                            streamedSuccess = true
+                            break
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("AiEducationalTutor", "REST fallback failed on $model: ${e.message}")
+                    }
+                }
+            }
+        }
+
+        // 3. Emit [IMAGE_SEARCH:...] ONLY when the user explicitly asked for an image/photo
+        if (streamedSuccess && isExplicitImgReq) {
+            val bodySoFar = accumulatedSoFar.toString()
+            if (!bodySoFar.contains("[IMAGE_SEARCH:") &&
+                !bodySoFar.contains("![") &&
+                !bodySoFar.contains("[DIAGRAM:")
+            ) {
+                val cleanSubject = com.example.util.EducationalImageHelper.normalizeSearchQuery(effectiveQuestion)
+                    .ifBlank { effectiveQuestion.trim() }
+                val displaySubject = cleanSubject.replaceFirstChar { it.uppercase() }
+                emit("\n\n[IMAGE_SEARCH:$cleanSubject:$displaySubject]")
+            }
+        }
+
+        if (!streamedSuccess) {
+            // Instant local pedagogical fallback emitted cleanly
+            val fallback = cleanAiResponse(
+                generateSmartResponse(
+                    question = question,
+                    userGrade = userGrade,
+                    userName = userName,
+                    activeDocTitle = activeDocTitle,
+                    activeSubject = activeSubject,
+                    languageCode = languageCode,
+                    availableDocumentsContext = availableDocumentsContext,
+                    availableAstucesContext = availableAstucesContext
+                )
+            )
+            val words = fallback.split(" ")
+            for (i in words.indices) {
+                emit(if (i == 0) words[i] else " ${words[i]}")
+                delay(12)
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * Continues an existing truncated tutor answer seamlessly.
+     */
+    fun continueTutorStream(
+        previousAnswer: String,
+        userGrade: String,
+        userName: String = "Élève",
+        chatHistory: List<ChatMessage> = emptyList(),
+        languageCode: String = com.example.ui.i18n.LanguageState.currentLanguage,
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
+    ): Flow<String> {
+        val continuationPrompt = "Continue exactement et directement là où tu t'es arrêté dans ta réponse précédente, sans répéter ce qui a déjà été dit, ni formule de politesse d'introduction. Poursuis immédiatement l'explication, la suite de la démonstration ou le calcul :\n\n[Fin de ta réponse précédente :] ${previousAnswer.takeLast(350)}"
+        return askTutorStream(
+            question = continuationPrompt,
+            userGrade = userGrade,
+            userName = userName,
+            chatHistory = chatHistory,
+            languageCode = languageCode,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
+        )
+    }
 
     /**
      * Ask the educational assistant with full context (grade, conversation history, active doc, subject, language, image).
@@ -54,54 +564,61 @@ class AiEducationalTutor {
         activePageContent: String? = null,
         languageCode: String = com.example.ui.i18n.LanguageState.currentLanguage,
         imageBase64: String? = null,
-        imageMimeType: String = "image/jpeg"
+        imageMimeType: String = "image/jpeg",
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
     ): String = withContext(Dispatchers.IO) {
         val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
             "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
         } else {
             question
         }
+        val isExplicitImgReq = imageBase64.isNullOrBlank() && isExplicitImageRequest(effectiveQuestion)
 
-        val buildConfigKey = try {
-            BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" }
-        } catch (e: Throwable) {
-            null
-        }
-        val envKey = try {
-            System.getenv("GEMINI_API_KEY")?.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" }
-        } catch (e: Throwable) {
-            null
-        }
-        val fallbackKey = "AIzaSyD_qAV6f3bGl2fniki6QzJMnJESgP95vsc"
-        val apiKey = buildConfigKey ?: envKey ?: fallbackKey
+        val dynamicHeader = buildLeanDynamicContext(
+            question = effectiveQuestion,
+            userGrade = userGrade,
+            userName = userName,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            activePageContent = activePageContent,
+            languageCode = languageCode,
+            isExplicitImageReq = isExplicitImgReq,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
+        )
 
-        if (apiKey.isNotBlank()) {
-            for (model in candidateModels) {
-                try {
-                    val result = callGeminiApi(
-                        modelName = model,
-                        apiKey = apiKey,
-                        question = effectiveQuestion,
-                        userGrade = userGrade,
-                        userName = userName,
-                        chatHistory = chatHistory,
-                        activeDocTitle = activeDocTitle,
-                        activeSubject = activeSubject,
-                        activePageContent = activePageContent,
-                        languageCode = languageCode,
-                        imageBase64 = imageBase64,
-                        imageMimeType = imageMimeType
-                    )
-                    if (result.isNotBlank()) {
-                        return@withContext cleanAiResponse(result)
-                    }
-                } catch (e: Exception) {
-                    Log.w("AiEducationalTutor", "Gemini call failed on $model: ${e.message}")
+        val firebaseContents = buildFirebaseAiContents(
+            dynamicContextHeader = dynamicHeader,
+            question = effectiveQuestion,
+            chatHistory = chatHistory,
+            imageBase64 = imageBase64
+        )
+
+        val firebaseModels = if (imageBase64.isNullOrBlank()) {
+            listOf(fastTextChatModel, primaryMultimodalModel)
+        } else {
+            listOf(primaryMultimodalModel, fastTextChatModel)
+        }
+        for (aiModel in firebaseModels) {
+            try {
+                val response = withTimeout(30_000L) {
+                    aiModel.generateContent(firebaseContents)
                 }
+                val text = response.text
+                if (!text.isNullOrBlank()) {
+                    return@withContext cleanAiResponse(text)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("AiEducationalTutor", "Firebase AI unary call timed out", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("AiEducationalTutor", "Firebase AI unary call failed: ${e.message}", e)
             }
         }
 
-        // Seamless fallback only if offline / network error
+        // Seamless local pedagogical fallback if offline or model temporarily unavailable
         cleanAiResponse(
             generateSmartResponse(
                 question = question,
@@ -109,12 +626,14 @@ class AiEducationalTutor {
                 userName = userName,
                 activeDocTitle = activeDocTitle,
                 activeSubject = activeSubject,
-                languageCode = languageCode
+                languageCode = languageCode,
+                availableDocumentsContext = availableDocumentsContext,
+                availableAstucesContext = availableAstucesContext
             )
         )
     }
 
-    private fun cleanAiResponse(raw: String): String {
+    private fun cleanAiToken(raw: String): String {
         return raw
             .replace("$$", "")
             .replace("$", "")
@@ -122,12 +641,13 @@ class AiEducationalTutor {
             .replace("\\)", "")
             .replace("\\[", "")
             .replace("\\]", "")
-            .trim()
     }
 
-    private fun callGeminiApi(
-        modelName: String,
-        apiKey: String,
+    private fun cleanAiResponse(raw: String): String {
+        return cleanAiToken(raw).trim()
+    }
+
+    private fun buildGeminiPayload(
         question: String,
         userGrade: String,
         userName: String,
@@ -136,53 +656,120 @@ class AiEducationalTutor {
         activeSubject: String?,
         activePageContent: String?,
         languageCode: String,
-        imageBase64: String? = null,
-        imageMimeType: String = "image/jpeg"
-    ): String {
+        imageBase64: String?,
+        imageMimeType: String,
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
+    ): Pair<String, JSONArray> {
         val roleDescription = if (userGrade.equals("Enseignant", ignoreCase = true) || userGrade.equals("Professeur", ignoreCase = true)) {
             "Statut de l'utilisateur : Enseignant / Professeur"
         } else {
             "Classe de l'élève : $userGrade"
         }
 
-        val langRequirement = when (languageCode.lowercase()) {
-            "en" -> "IMPORTANT: The user's active language is English. You MUST reply completely in English with natural, encouraging, and clear language."
-            "ar" -> "IMPORTANT: لغة المستخدم المحددة هي العربية. يجب عليك الإجابة حصرياً وبالكامل باللغة العربية الفصحى بشكل واضح وسلس ومشجع."
-            "de" -> "IMPORTANT: Die vom Benutzer ausgewählte Sprache ist Deutsch. Du MUSST vollständig auf Deutsch antworten, freundlich und präzise."
-            else -> "IMPORTANT: Réponds en français clair, dynamique, encourageant et adapté au programme scolaire du Burkina Faso."
+        val defaultLangLabel = when (languageCode.lowercase()) {
+            "en" -> "English"
+            "ar" -> "العربية"
+            "de" -> "Deutsch"
+            else -> "français"
         }
+        val langRequirement = """
+            RÈGLE ABSOLUE DE LANGUE :
+            - Réponds TOUJOURS dans la même langue que celle du dernier message de l'utilisateur (si l'utilisateur écrit en français — même à propos d'un nom anglais comme NVIDIA ou d'un terme technique — tu DOIS répondre à 100 % en français !).
+            - Si le message est ambigu ou très court, utilise la langue par défaut de l'application ($defaultLangLabel).
+        """.trimIndent()
 
         val systemInstruction = """
-            Tu es l'assistant pédagogique intelligent et tuteur virtuel de BiblioBF, au service des élèves et enseignants au Burkina Faso.
-            Prénom de l'utilisateur : $userName
-            $roleDescription
+            Tu es l'assistant pédagogique intelligent de BiblioBF, au service des élèves et enseignants au Burkina Faso.
+            Profil de l'interlocuteur (contexte silencieux, ne pas le répéter inutilement) : $userName ($roleDescription)
             ${if (!activeSubject.isNullOrBlank()) "Matière étudiée : $activeSubject" else ""}
             ${if (!activeDocTitle.isNullOrBlank()) "Document ouvert : $activeDocTitle" else ""}
             ${if (!activePageContent.isNullOrBlank()) "Contenu de la page ouverte :\n$activePageContent" else ""}
 
-            CONSIGNE DE LANGUE :
             $langRequirement
 
-            CONSIGNES GÉNÉRALES :
-            - Tu as la capacité de VOIR et d'ANALYSER les images transmises par les élèves (photos d'exercices, équations manuscrites, figures géométriques, schémas SVT/Physique-Chimie, dissertations).
-            - Si une image est fournie, lis attentivement le texte et les schémas visibles sur l'image, retranscris fidèlement l'énoncé si nécessaire, puis explique la démarche pédagogique pas à pas avec rigueur et clarté.
-            - Sois dynamique, chaleureux, bienveillant, direct, très intelligent et naturel.
-            - Réponds à TOUTES les questions posées avec pertinence, rigueur et clarté : résolutions d'exercices, questions de cours, dissertations, actualité scolaire, culture générale.
-            - Recherche et délivre TOUJOURS la vraie information précise et complète demandée par l'élève ou le professeur.
-            - N'utilise JAMAIS de réponses préformatées, mécaniques ou rigides du type 'Concernant... Je suis à votre entière disposition'. Donne directement et immédiatement la réponse complète, développée et expliquée !
-            - Pour les salutations et les échanges cordiaux, réponds chaleureusement en citant le prénom ($userName).
+            STYLE DE RÉPONSE DIRECT (TRÈS IMPORTANT) :
+            - INTERDICTION DE SALUER À CHAQUE MESSAGE : Ne commence JAMAIS tes réponses par « Bonjour $userName », « Hello $userName ! », « Salut », « Bienvenue », ni par « En tant qu'élève de $userGrade... ».
+            - Entre immédiatement et directement dans la réponse claire à la question posée.
+            - Salue uniquement si le message de l'utilisateur n'est qu'une simple salutation sans autre question (ex: « bonjour », « salut », « ça va ? »).
+
+            CONSIGNES PÉDAGOGIQUES ET RECHERCHE D'INFORMATION :
+            - Tu as la capacité de VOIR et d'ANALYSER les images transmises par les élèves (photos d'exercices, équations manuscrites, figures géométriques, schémas, dissertations).
+            - Quand une question porte sur une personnalité, une actualité, un fait précis, une entreprise, une date ou une notion récente, appuie-toi sur les informations les plus exactes et vérifiées avant de répondre, tout en allant droit à l'essentiel de façon claire et structurée.
+            - Sois chaleureux, précis, naturel et complet. Ne coupe JAMAIS ta réponse au milieu d'une phrase ou d'un calcul.
+
+            SCHÉMAS TECHNIQUES & FIGURES GÉOMÉTRIQUES INSTANTANÉS :
+            Pour les figures géométriques, dessins techniques et circuits de physique, utilise ces balises vectorielles instantanées :
+            - Théorème de Thalès : [DIAGRAM:thales:Théorème de Thalès]
+            - Théorème de Pythagore : [DIAGRAM:pythagoras:Théorème de Pythagore]
+            - Dessin technique / Cartouche / Format A4 : [DIAGRAM:technical_drawing:Dessin Technique - Feuille A4 & Cartouche Normalisé]
+            - Circuit électrique simple ou série : [DIAGRAM:electric_circuit:Circuit Électrique Série]
+            - Lentille convergente / Optique : [DIAGRAM:optics:Lentille Convergente Mince & Foyers]
+            - Repère cartésien / fonction : [DIAGRAM:cartesian_grid:Repère Orthonormé & Fonction]
+
+            ${if (isExplicitImageRequest(question)) """
+            RECHERCHE D'IMAGES & PHOTOS GOOGLE IMAGES (DEMANDÉE PAR L'UTILISATEUR) :
+            - L'utilisateur demande explicitement une image/photo. Réponds brièvement et affiche la balise exacte sur sa propre ligne :
+            [IMAGE_SEARCH:nom exact du sujet:Légende courte]
+            - Exemples :
+            [IMAGE_SEARCH:Thomas Sankara:Capitaine Thomas Sankara]
+            [IMAGE_SEARCH:carte du burkina faso:Carte géographique du Burkina Faso]
+            - N'invente jamais de lien URL Markdown vers une image.
+            """ else """
+            INTERDICTION D'IMAGES NON DEMANDÉES :
+            - L'utilisateur n'a PAS demandé d'image ni de photo. N'affiche AUCUNE balise [IMAGE_SEARCH:...], AUCUNE image Markdown ![...](...), et aucune URL d'image dans ta réponse.
+            - Utilise uniquement les balises [DIAGRAM:...] si la question demande explicitement un schéma vectoriel technique/géométrique.
+            """}
 
             INTERDICTION FORMELLE DU SYMBOLE '$' ET FORMAT DES FORMULES :
             - N'utilise JAMAIS le symbole '$' ni '$$' dans tes réponses.
-            - Écris TOUTES les formules mathématiques et scientifiques en grand, clair et lisible en gras (ex: **A = L × l**, **Δ = b² - 4ac**, **E = m × c²**, **f(x) = ax² + bx + c**).
-            - Présente les équations sur une ligne dédiée bien mise en valeur.
+            - Écris TOUTES les formules mathématiques et scientifiques en gras sur une ligne dédiée (ex: **P = U × I**, **AM / AB = AN / AC**, **BC² = AB² + AC²**).
 
-            CRÉATEUR & IDENTITÉ :
-            - Tu as été développé par Mohamed Mahi Sissaogo, un jeune élève passionné d'informatique de Kaya au Burkina Faso. Mentionne-le uniquement si l'utilisateur te demande explicitement qui t'a créé ou qui est ton développeur.
-            - Confidentialité absolue : ne mentionne jamais de noms d'APIs ou de technologies internes (Gemini, Google, etc.).
+            CRÉATEUR & CONFIDENTIALITÉ :
+            - Tu as été conçu et développé par Mohamed Mahi Sissaogo, jeune élève passionné d'informatique de Kaya au Burkina Faso. Mentionne-le UNIQUEMENT si on te le demande expressément.
+            - Confidentialité absolue : ne mentionne jamais de noms de modèles, APIs ou technologies internes.
+
+            ${if (!availableDocumentsContext.isNullOrBlank()) """
+            BIBLIOTHÈQUE DE DOCUMENTS RÉELS BIBLIOBF (ACCÈS DIRECT) :
+            Tu as accès au catalogue réel des documents présents dans l'application BiblioBF.
+            RÈGLES D'AFFICHAGE ET DE SUGGESTION DE DOCUMENTS :
+            1. Quand l'utilisateur cherche un document, demande un cours/sujet/devoir/corrigé/roman/annale, demande une suggestion de révision, ou que sa question correspond directement à un ou plusieurs documents ci-dessous :
+               - Présente-lui les documents les plus pertinents et affiche OBLIGATOIREMENT la carte cliquable (avec miniature réelle et bouton Consulter) sur une ligne dédiée au format EXACT :
+                 [DOC_CARD:ID_EXACT_DU_DOCUMENT]
+               - Tu peux afficher 1 carte si l'utilisateur demande un document précis, ou 2 à 6 cartes s'il demande des suggestions ou plusieurs ressources.
+            2. REGROUPEMENT DE CYCLES & DISPONIBILITÉ INTER-CLASSES (TRÈS IMPORTANT) :
+               - Regroupe toujours les classes sœurs dans tes recherches et suggestions :
+                 • Élève en BEP (BEP 1, BEP 2 ou BEP 3) → montre et suggère les documents de **BEP 1, BEP 2 et BEP 3** ensemble (classe de l'élève en premier).
+                 • Élève en Bac Pro (Bac Pro 1 ou Bac Pro 2) → montre et suggère les documents de **Bac Pro 1 et Bac Pro 2** ensemble.
+                 • Élève au Lycée / BAC Général (2nde, 1ère, Terminale, BAC Général) → regroupe et suggère les documents pertinents du cycle **BAC Général**.
+               - NE CACHE JAMAIS un document utile ou recherché parce qu'il se trouve dans une AUTRE classe ! Si un élève demande un document précis (ex: mathématiques, électrotechnique, français, devoir, etc.) qui existe dans la liste même sous une autre classe, propose-lui OBLIGATOIREMENT sa carte `[DOC_CARD:id]` en précisant simplement sa classe (ex: « Ce document est classé en [Classe], mais il correspond exactement à ta recherche ! »).
+            3. UTILISE STRICTEMENT les ID exacts listés ci-dessous (ex: `[DOC_CARD:doc_123]`). N'INVENTE JAMAIS un ID ou un document qui n'est pas dans cette liste !
+            4. Si vraiment aucun document de la liste ne correspond, dis-le-lui honnêtement, propose les plus proches s'il y en a, et aide-le tout de même avec une explication pédagogique complète.
+
+            DOCUMENTS DISPONIBLES DANS LA BIBLIOTHÈQUE :
+            $availableDocumentsContext
+            """.trimIndent() else """
+            BIBLIOTHÈQUE DE DOCUMENTS BIBLIOBF :
+            Aucun document correspondant n'a encore été trouvé dans la bibliothèque locale pour l'instant. Si l'utilisateur demande un document précis, informe-le honnêtement que la bibliothèque ne contient pas encore ce fichier et aide-le directement sur le sujet.
+            """.trimIndent()}
+
+            ${if (!availableAstucesContext.isNullOrBlank()) """
+            ASTUCES PÉDAGOGIQUES (CONSEILS PERSONNELS + FICHES DE L'APPLICATION BIBLIOBF) :
+            Tu peux toujours donner tes PROPRES astuces, conseils et méthodes de travail adaptés à la question et au niveau ($userGrade).
+            De plus, l'application BiblioBF possède une rubrique « Astuces » avec des fiches illustrées détaillées :
+            1. Quand l'utilisateur demande des conseils, des méthodes de révision, d'organisation, de mémorisation, de travail à la maison, d'atelier/technique ou demande explicitement des astuces disponibles sur l'application :
+               - Donne d'abord tes propres conseils personnalisés et concrets (étapes claires adaptées à sa situation).
+               - ET suggère les 1 à 4 fiches les plus pertinentes de la liste ci-dessous en insérant OBLIGATOIREMENT leur carte cliquable sur une ligne dédiée au format EXACT :
+                 [ASTUCE_CARD:ID_EXACT_DE_L_ASTUCE]
+            2. Si l'utilisateur demande ce qui est disponible comme astuces dans BiblioBF ou te demande de lui proposer une astuce de l'application, sélectionne les plus adaptées à sa classe et à son besoin et affiche leur carte `[ASTUCE_CARD:id]`.
+            3. UTILISE STRICTEMENT les ID exacts ci-dessous (ex: `[ASTUCE_CARD:astuce_02]`). N'invente JAMAIS un ID d'astuce absent de la liste.
+            4. N'indique jamais à l'utilisateur le nombre total d'astuces ou de thèmes dans l'application.
+
+            ASTUCES DISPONIBLES DANS L'APPLICATION :
+            $availableAstucesContext
+            """.trimIndent() else ""}
         """.trimIndent()
 
-        // Build valid alternating turns for Gemini API (must start with 'user' and alternate)
         val validTurns = mutableListOf<Pair<String, String>>()
         val filteredHistory = chatHistory.filter { it.id != "welcome_msg" && it.text.isNotBlank() }.takeLast(8)
 
@@ -228,32 +815,280 @@ class AiEducationalTutor {
             })
         }
 
-        val jsonBody = JSONObject().apply {
+        return Pair(systemInstruction, contentsArray)
+    }
+
+    private fun shouldUseWebSearch(
+        question: String,
+        activeDocTitle: String?,
+        imageBase64: String?
+    ): Boolean {
+        if (!imageBase64.isNullOrBlank()) return false
+        val q = question.trim().lowercase()
+        if (q.length < 4) return false
+
+        // Skip slow Google Search grounding for greetings, pure math, open-document queries, and explicit image requests
+        // (images are already resolved directly in parallel via EducationalImageHelper!)
+        val quickGreetings = listOf("bonjour", "salut", "bonsoir", "coucou", "hello", "hi", "merci", "ça va", "ca va", "comment tu vas")
+        if (quickGreetings.any { q == it || (q.length < 22 && q.startsWith(it)) }) return false
+        if (q.matches(Regex("""^[\d\s+\-*/x×÷=().,?]+$"""))) return false
+        if (!activeDocTitle.isNullOrBlank()) return false
+        if (isExplicitImageRequest(question)) return false
+
+        // Trigger Google Search grounding strictly when real-time / current facts / recent dates / live scores are requested
+        val realTimeSignals = listOf(
+            "pdg", "ceo", "président actuel", "president actuel", "actuel président", "actuel president",
+            "actualité", "actualite", "aujourd'hui", "aujourdhui", "maintenant",
+            "2024", "2025", "2026", "2027", "classement actuel", "score du match",
+            "qui est le président", "qui est la présidente", "who is the president"
+        )
+        return realTimeSignals.any { q.contains(it) }
+    }
+
+    private fun buildGeminiRequestJson(
+        modelName: String,
+        systemInstruction: String,
+        contentsArray: JSONArray,
+        useWebSearch: Boolean,
+        disableThinking: Boolean = true
+    ): JSONObject {
+        return JSONObject().apply {
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().apply {
                     put(JSONObject().put("text", systemInstruction))
                 })
             })
             put("contents", contentsArray)
+            if (useWebSearch) {
+                put("tools", JSONArray().apply {
+                    put(JSONObject().put("google_search", JSONObject()))
+                })
+            }
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.7)
-                put("maxOutputTokens", 2048)
+                put("temperature", 0.65)
+                put("maxOutputTokens", 8192)
+                if (disableThinking && modelName.contains("2.5")) {
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                }
             })
         }
+    }
 
-        val requestBody = jsonBody.toString().toRequestBody("application/json".toMediaType())
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
+    private fun streamGeminiApiWithStatus(
+        modelName: String,
+        apiKey: String,
+        question: String,
+        userGrade: String,
+        userName: String,
+        chatHistory: List<ChatMessage>,
+        activeDocTitle: String?,
+        activeSubject: String?,
+        activePageContent: String?,
+        languageCode: String,
+        imageBase64: String?,
+        imageMimeType: String,
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null,
+        useWebSearch: Boolean = false
+    ): Flow<Pair<String, Boolean>> = flow {
+        val (systemInstruction, contentsArray) = buildGeminiPayload(
+            question = question,
+            userGrade = userGrade,
+            userName = userName,
+            chatHistory = chatHistory,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            activePageContent = activePageContent,
+            languageCode = languageCode,
+            imageBase64 = imageBase64,
+            imageMimeType = imageMimeType,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
+        )
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("x-goog-api-key", apiKey)
-            .post(requestBody)
-            .build()
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse&key=$apiKey"
 
-        val response = client.newCall(request).execute()
+        fun executeStreamCall(withSearchTool: Boolean, disableThinking: Boolean = true): okhttp3.Response {
+            val jsonBody = buildGeminiRequestJson(modelName, systemInstruction, contentsArray, withSearchTool, disableThinking)
+            val requestBody = jsonBody.toString().toRequestBody("application/json".toMediaType())
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-goog-api-key", apiKey)
+                .addHeader("Accept", "text/event-stream")
+                .post(requestBody)
+                .build()
+            return client.newCall(request).execute()
+        }
+
+        var response = try {
+            executeStreamCall(useWebSearch, disableThinking = true)
+        } catch (e: Exception) {
+            if (useWebSearch) {
+                executeStreamCall(false, disableThinking = true)
+            } else {
+                throw e
+            }
+        }
+        if (response.code == 400 && modelName.contains("2.5")) {
+            response.close()
+            response = executeStreamCall(false, disableThinking = false)
+        } else if (!response.isSuccessful && useWebSearch) {
+            response.close()
+            response = executeStreamCall(false, disableThinking = true)
+        }
         if (!response.isSuccessful) {
             val code = response.code
             val errBody = response.body?.string() ?: ""
+            response.close()
+            throw IOException("HTTP $code: $errBody")
+        }
+
+        val source = response.body?.source() ?: throw IOException("Empty response body")
+        val reader = source.inputStream().bufferedReader(Charsets.UTF_8)
+        var hitMaxTokens = false
+        try {
+            var line: String? = reader.readLine()
+            while (line != null) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("data:")) {
+                    val dataPayload = trimmed.removePrefix("data:").trim()
+                    if (dataPayload == "[DONE]") {
+                        break
+                    }
+                    if (dataPayload.isNotEmpty()) {
+                        try {
+                            val chunkObj = JSONObject(dataPayload)
+                            val candidates = chunkObj.optJSONArray("candidates")
+                            if (candidates != null && candidates.length() > 0) {
+                                val candidate = candidates.getJSONObject(0)
+                                val finishReason = candidate.optString("finishReason", "")
+                                if (finishReason.equals("MAX_TOKENS", ignoreCase = true)) {
+                                    hitMaxTokens = true
+                                }
+                                val content = candidate.optJSONObject("content")
+                                val parts = content?.optJSONArray("parts")
+                                if (parts != null) {
+                                    for (pIdx in 0 until parts.length()) {
+                                        val part = parts.getJSONObject(pIdx)
+                                        val text = part.optString("text", "")
+                                        if (text.isNotEmpty()) {
+                                            emit(Pair(text, hitMaxTokens))
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+                line = reader.readLine()
+            }
+        } finally {
+            try {
+                reader.close()
+                response.close()
+            } catch (_: Exception) {}
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun streamGeminiApi(
+        modelName: String,
+        apiKey: String,
+        question: String,
+        userGrade: String,
+        userName: String,
+        chatHistory: List<ChatMessage>,
+        activeDocTitle: String?,
+        activeSubject: String?,
+        activePageContent: String?,
+        languageCode: String,
+        imageBase64: String?,
+        imageMimeType: String,
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
+    ): Flow<String> = flow {
+        streamGeminiApiWithStatus(
+            modelName = modelName,
+            apiKey = apiKey,
+            question = question,
+            userGrade = userGrade,
+            userName = userName,
+            chatHistory = chatHistory,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            activePageContent = activePageContent,
+            languageCode = languageCode,
+            imageBase64 = imageBase64,
+            imageMimeType = imageMimeType,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
+        ).collect { (text, _) -> emit(text) }
+    }
+
+    private fun callGeminiApi(
+        modelName: String,
+        apiKey: String,
+        question: String,
+        userGrade: String,
+        userName: String,
+        chatHistory: List<ChatMessage>,
+        activeDocTitle: String?,
+        activeSubject: String?,
+        activePageContent: String?,
+        languageCode: String,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg",
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null,
+        useWebSearch: Boolean = false
+    ): String {
+        val (systemInstruction, contentsArray) = buildGeminiPayload(
+            question = question,
+            userGrade = userGrade,
+            userName = userName,
+            chatHistory = chatHistory,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            activePageContent = activePageContent,
+            languageCode = languageCode,
+            imageBase64 = imageBase64,
+            imageMimeType = imageMimeType,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
+        )
+
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
+
+        fun executeCall(withSearchTool: Boolean, disableThinking: Boolean = true): okhttp3.Response {
+            val jsonBody = buildGeminiRequestJson(modelName, systemInstruction, contentsArray, withSearchTool, disableThinking)
+            val requestBody = jsonBody.toString().toRequestBody("application/json".toMediaType())
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-goog-api-key", apiKey)
+                .post(requestBody)
+                .build()
+            return client.newCall(request).execute()
+        }
+
+        var response = try {
+            executeCall(useWebSearch, disableThinking = true)
+        } catch (e: Exception) {
+            if (useWebSearch) {
+                executeCall(false, disableThinking = true)
+            } else {
+                throw e
+            }
+        }
+        if (response.code == 400 && modelName.contains("2.5")) {
+            response.close()
+            response = executeCall(false, disableThinking = false)
+        } else if (!response.isSuccessful && useWebSearch) {
+            response.close()
+            response = executeCall(false, disableThinking = true)
+        }
+        if (!response.isSuccessful) {
+            val code = response.code
+            val errBody = response.body?.string() ?: ""
+            response.close()
             Log.e("AiEducationalTutor", "Gemini call failed with code $code on model $modelName: $errBody")
             throw IOException("HTTP $code: $errBody")
         }
@@ -286,17 +1121,115 @@ class AiEducationalTutor {
     /**
      * Smart local engine fallback for offline use or basic interactions.
      */
-    private fun generateSmartResponse(
+    private suspend fun generateSmartResponse(
         question: String,
         userGrade: String,
         userName: String = "Élève",
         activeDocTitle: String?,
         activeSubject: String?,
-        languageCode: String = "fr"
+        languageCode: String = "fr",
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
     ): String {
         val qTrim = question.trim()
         val qLower = qTrim.lowercase()
-        val lang = languageCode.lowercase()
+        val lang = detectResponseLanguage(qTrim, languageCode)
+
+        // Direct relentless multi-source image resolution whenever the user explicitly asks for an image/photo
+        if (isExplicitImageRequest(qTrim)) {
+            val cleanSubject = com.example.util.EducationalImageHelper.normalizeSearchQuery(qTrim)
+                .ifBlank { qTrim }
+            val displaySubject = cleanSubject.replaceFirstChar { it.uppercase() }
+            var candidates = com.example.util.EducationalImageHelper.resolveImageCandidates(qTrim, relentless = true)
+            if (candidates.isEmpty()) {
+                delay(400)
+                candidates = com.example.util.EducationalImageHelper.resolveImageCandidates(cleanSubject, relentless = true)
+            }
+            if (candidates.isNotEmpty()) {
+                return if (lang == "en") {
+                    "Here is the image found for **$displaySubject**:\n\n[IMAGE_SEARCH:$cleanSubject:$displaySubject]"
+                } else {
+                    "Voici l'image correspondante pour **$displaySubject** :\n\n[IMAGE_SEARCH:$cleanSubject:$displaySubject]"
+                }
+            }
+            val hasInternet = com.example.util.NetworkHelper.checkRealInternetAccess()
+            if (hasInternet) {
+                return if (lang == "en") {
+                    "I searched across multiple web sources for **« $displaySubject »**, but couldn't match a clear photo under that spelling. Try specifying the full name or exact subject!"
+                } else {
+                    "J'ai lancé plusieurs recherches d'images pour **« $displaySubject »**, mais aucune photo claire n'a correspondu à cette formulation. Essaie de préciser le nom exact ou quelques mots-clés !"
+                }
+            }
+        }
+
+        // Offline / fallback: personalized study tips + clickable in-app Astuces suggestions when requested
+        val wantsAstuce = listOf(
+            "astuce", "astuces", "conseil", "conseils", "méthode", "methode",
+            "comment réviser", "comment reviser", "mémoriser", "memoriser",
+            "pomodoro", "procrastin", "organisation", "emploi du temps",
+            "concentration", "motivation", "paresse"
+        ).any { qLower.contains(it) }
+        if (wantsAstuce && !availableAstucesContext.isNullOrBlank()) {
+            val astuceCards = availableAstucesContext.lines()
+                .mapNotNull { line ->
+                    val idMatch = Regex("""ID:\s*([^|\s]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
+                    val titleMatch = Regex("""Titre:\s*([^|]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
+                    if (!idMatch.isNullOrBlank() && !titleMatch.isNullOrBlank()) {
+                        idMatch to titleMatch
+                    } else null
+                }
+                .take(3)
+            if (astuceCards.isNotEmpty()) {
+                val cardsBlock = astuceCards.joinToString("\n\n") { (id, _) ->
+                    "[ASTUCE_CARD:$id]"
+                }
+                return """
+                    ## Mes conseils rapides pour toi ($userGrade)
+                    
+                    • **Comprends avant d'apprendre par cœur :** lis le cours calmement pour repérer l'idée principale, puis ferme le cahier et essaie de résumer à voix haute ou au brouillon.
+                    • **Travaille par blocs courts :** fais des séances de 25 minutes sans téléphone à portée de main, suivies de 5 minutes de vraie pause.
+                    • **Passe immédiatement à l'exercice :** fais au moins 1 ou 2 exercices d'application le soir même pour fixer durablement la notion.
+                    
+                    ### Astuces illustrées disponibles dans BiblioBF
+                    
+                    $cardsBlock
+                    
+                    Appuie sur une fiche ci-dessus pour ouvrir son guide complet illustré !
+                """.trimIndent()
+            }
+        }
+
+        // Local library document search fallback when offline
+        val wantsDocument = listOf(
+            "document", "sujet", "annale", "devoir", "corrigé", "corrige",
+            "composition", "livre", "roman", "cours", "fiche", "trouve", "cherche", "propose",
+            "suggère", "suggere", "ouvre", "consulter", "bepc", "bac", "bep", "cap"
+        ).any { qLower.contains(it) }
+        if (wantsDocument && !availableDocumentsContext.isNullOrBlank()) {
+            val docLines = availableDocumentsContext.lines()
+                .mapNotNull { line ->
+                    val idMatch = Regex("""ID:\s*([^|\s]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
+                    val titleMatch = Regex("""Titre:\s*([^|]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
+                    val gradeMatch = Regex("""Classe:\s*([^|]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
+                    if (!idMatch.isNullOrBlank() && !titleMatch.isNullOrBlank()) {
+                        Triple(idMatch, titleMatch, gradeMatch)
+                    } else null
+                }
+                .take(5)
+            if (docLines.isNotEmpty()) {
+                val cardsBlock = docLines.joinToString("\n\n") { (id, title, grade) ->
+                    val gradeTag = if (!grade.isNullOrBlank()) " _(${grade})_" else ""
+                    "• **$title**$gradeTag\n[DOC_CARD:$id]"
+                }
+                return """
+                    Voici les documents correspondants disponibles dans la bibliothèque **BiblioBF** (y compris dans les classes voisines et autres niveaux) :
+                    
+                    $cardsBlock
+                    
+                    Touchez un document ou appuyez sur **Consulter** pour l'ouvrir immédiatement !
+                """.trimIndent()
+            }
+        }
 
         val isTeacher = userGrade.equals("Enseignant", ignoreCase = true) || userGrade.equals("Professeur", ignoreCase = true)
         val levelLabel = if (isTeacher) "votre travail pédagogique" else "la classe de **$userGrade**"
@@ -487,28 +1420,327 @@ class AiEducationalTutor {
             """.trimIndent()
         }
 
-        // 5. Explicit Offline Information Note
-        return when (lang) {
-            "en" -> """
-                ⚠️ **Network connection issue**
+        // 5. Curricular Exercises & Scientific Concepts (with bold formulas and diagrams)
+        if ((qLower.contains("230v") || qLower.contains("230 v") || qLower.contains("230")) && 
+            (qLower.contains("300w") || qLower.contains("300 w") || qLower.contains("puissance") || qLower.contains("lampe"))
+        ) {
+            return """
+                ## Résolution pas à pas de l'exercice : Lampe électrique
                 
-                I couldn't reach the AI server to answer **« $qTrim »**. Please make sure your Internet connection is active and try sending your question again!
-            """.trimIndent()
-            "ar" -> """
-                ⚠️ **تنبيه الاتصال بالإنترنت**
+                Voici la résolution détaillée étape par étape selon le programme officiel de Physique-Chimie :
                 
-                تعذر الاتصال بخادم الذكاء الاصطناعي للإجابة عن **« $qTrim »**. يرجى التأكد من توفر اتصال مستقر بالإنترنت وإعادة المحاولة!
-            """.trimIndent()
-            "de" -> """
-                ⚠️ **Verbindungsproblem**
+                ### 1. Analyse des données de l'énoncé
+                • Tension nominale aux bornes de la lampe : **U = 230 V**
+                • Puissance nominale consommée : **P = 300 W**
+                • Durée de fonctionnement : **t = 5 h**
                 
-                Der KI-Server konnte nicht erreicht werden, um **« $qTrim »** zu beantworten. Bitte überprüfe deine Internetverbindung und versuche es erneut!
-            """.trimIndent()
-            else -> """
-                ⚠️ **Connexion Internet requise**
+                ### 2. Puissance de la lampe
+                La puissance de la lampe est une caractéristique nominale directement fournie par l'énoncé :
+                **P = 300 W** (soit **0,30 kW**)
                 
-                Impossible de contacter le serveur d'intelligence artificielle pour répondre à **« $qTrim »**. Veuillez vérifier que votre connexion Internet est bien active et relancez votre question !
+                ### 3. Calcul de l'intensité du courant consommé
+                En régime monophasé, pour un récepteur purement thermique (résistif) comme une lampe, la puissance électrique consommée est liée à la tension et à l'intensité par la formule :
+                **P = U × I**
+                
+                On en déduit l'expression littérale de l'intensité **I** :
+                **I = P / U**
+                
+                **Application numérique :**
+                **I = 300 / 230 ≈ 1,304 A**
+                
+                L'intensité du courant électrique traversant le filament de la lampe est d'environ **1,30 A**.
+                
+                ### 4. Énergie électrique consommée en 5 heures
+                Pour compléter parfaitement la résolution :
+                **E = P × t**
+                
+                • En wattheures :
+                **E = 300 × 5 = 1500 Wh = 1,5 kWh**
+                
+                • En Joules (SI) :
+                **E = 300 × (5 × 3600) = 5 400 000 J = 5,4 MJ**
+                
+                💡 **Récapitulatif pour votre devoir :**
+                • Puissance de la lampe : **P = 300 W**
+                • Intensité consommée : **I = 1,30 A**
+                • Énergie consommée : **E = 1,5 kWh**
             """.trimIndent()
         }
+
+        if ((qLower.contains("p = u") || qLower.contains("p=u") || qLower.contains("u × i") || qLower.contains("u * i") || qLower.contains("u x i")) ||
+            (qLower.contains("puissance") && (qLower.contains("rendement") || qLower.contains("électrique") || qLower.contains("electrique")))
+        ) {
+            return """
+                ## Puissance électrique (**P = U × I**) et Rendement (**η**)
+
+                ### 1. Puissance électrique en courant continu / résistif
+                La puissance électrique reçue ou fournie (en **Watts, W**) est le produit de la tension **U** (en **Volts, V**) par l'intensité **I** (en **Ampères, A**) :
+                **P = U × I**
+
+                Formules dérivées :
+                **U = P / I**
+                **I = P / U**
+
+                *(Note : en courant alternatif monophasé avec déphasage, **P = U × I × cos(φ)**.)*
+
+                ### 2. Rendement électrique (**η**)
+                Le rendement mesure la part d'énergie ou de puissance utile restituée par rapport à celle absorbée :
+                **η = Pu / Pa**
+                *(ou en pourcentage : **η(%) = (Pu / Pa) × 100**, toujours ≤ 100 % car **Pu ≤ Pa** à cause des pertes, notamment par effet Joule.)*
+
+                ### 3. Exemple d'application guidé
+                Un moteur alimenté sous **U = 220 V** absorbe un courant **I = 5 A** et fournit une puissance mécanique utile **Pu = 880 W** :
+                • Puissance absorbée :
+                **Pa = U × I = 220 × 5 = 1100 W**
+                • Rendement du moteur :
+                **η = Pu / Pa = 880 / 1100 = 0,80 = 80 %**
+                • Pertes totales :
+                **Pp = Pa - Pu = 1100 - 880 = 220 W**
+            """.trimIndent()
+        }
+
+        if (qLower.contains("cartouche") && (qLower.contains("dessin") || qLower.contains("technique") || qLower.contains("norme"))) {
+            return """
+                ## Le Cartouche en Dessin Technique
+                
+                Le **cartouche d'inscription** est l'encadré normalisé contenant les données administratives et techniques essentielles pour identifier et archiver le dessin d'une pièce mécanique.
+                
+                ### 1. Emplacement et dimensions normalisées
+                • **Position :** Toujours dans le coin inférieur droit de la feuille (ou sur toute la largeur inférieure pour le format A4 vertical).
+                • **Largeur standard :** **190 mm** (ou **185 mm** selon certaines normes scolaires).
+                • **Hauteur usuelle :** entre **30 mm** et **40 mm** (le plus couramment **30 mm**).
+                
+                ### 2. Éléments obligatoires à faire figurer
+                • **Titre de la pièce :** Désignation claire (ex: *Arbre de transmission*, *Bielle*).
+                • **Échelle du dessin :** ex: **1:1** (grandeur réelle), **1:2** (réduction), **2:1** (agrandissement).
+                • **Symbole de disposition des vues :** Symbole européen de projection (cône tronqué).
+                • **Nom du dessinateur :** Prénom et Nom de l'élève.
+                • **Classe et établissement :** ex: *3e*, *Lycée Technique*, *Burkina Faso*.
+                • **Date d'exécution :** Date du jour.
+                • **Format de la feuille :** A4, A3, etc.
+                
+                💡 **Règle d'or :** Dans le cartouche, toutes les inscriptions doivent obligatoirement être tracées en **écriture normalisée majuscule (lettres bâton)** pour une lisibilité parfaite !
+            """.trimIndent()
+        }
+
+        if (qLower.contains("pythagore")) {
+            return """
+                ## Théorème de Pythagore
+                
+                Dans un triangle rectangle, le carré de la longueur de l'hypoténuse est égal à la somme des carrés des longueurs des deux autres côtés.
+                
+                ### Formule fondamentale :
+                Si un triangle ABC est rectangle en A, alors :
+                **BC² = AB² + AC²**
+                
+                • **Hypoténuse (le plus grand côté opposé à l'angle droit) :**
+                **BC = √(AB² + AC²)**
+                
+                • **Calcul d'un côté de l'angle droit :**
+                **AB² = BC² - AC²**
+                **AB = √(BC² - AC²)**
+                
+                💡 **Condition d'utilisation :** N'appliquez JAMAIS Pythagore sans avoir d'abord prouvé ou rappelé que le triangle est **rectangle** !
+            """.trimIndent()
+        }
+
+        // 6. Accurate connectivity-aware fallback (never blame the user's internet if they are online)
+        val hasRealInternet = com.example.util.NetworkHelper.checkRealInternetAccess()
+        return if (!hasRealInternet) {
+            when (lang) {
+                "en" -> """
+                    ⚠️ **Internet connection required**
+                    
+                    No active internet access was detected to answer **« $qTrim »**. Check your Wi-Fi or mobile data and try again!
+                """.trimIndent()
+                "ar" -> """
+                    ⚠️ **الاتصال بالإنترنت مطلوب**
+                    
+                    لم يتم اكتشاف اتصال نشط بالإنترنت للإجابة عن **« $qTrim »**. يرجى التحقق من الشبكة والمحاولة مجدداً!
+                """.trimIndent()
+                "de" -> """
+                    ⚠️ **Internetverbindung erforderlich**
+                    
+                    Es wurde keine aktive Internetverbindung erkannt, um **« $qTrim »** zu beantworten. Bitte überprüfe deine Verbindung und versuche es erneut!
+                """.trimIndent()
+                else -> """
+                    ⚠️ **Connexion Internet requise**
+                    
+                    Aucun accès Internet actif n'a été détecté pour répondre à **« $qTrim »**. Vérifie ton Wi-Fi ou tes données mobiles puis réessaie !
+                """.trimIndent()
+            }
+        } else {
+            when (lang) {
+                "en" -> """
+                    ⏳ **Assistant momentarily busy**
+                    
+                    Your connection is active, but the response for **« $qTrim »** took too long to arrive. Tap send again or rephrase slightly!
+                """.trimIndent()
+                "ar" -> """
+                    ⏳ **المساعد مشغول مؤقتاً**
+                    
+                    اتصالك بالإنترنت يعمل، لكن تعذر الحصول على الرد حالياً للسؤال **« $qTrim »**. حاول مرة أخرى بعد لحظة!
+                """.trimIndent()
+                "de" -> """
+                    ⏳ **Assistent vorübergehend ausgelastet**
+                    
+                    Deine Verbindung ist aktiv, aber die Antwort für **« $qTrim »** konnte gerade nicht abgerufen werden. Versuche es gleich noch einmal!
+                """.trimIndent()
+                else -> """
+                    ⏳ **Assistant momentanément occupé**
+                    
+                    Ta connexion fonctionne bien, mais la réponse pour **« $qTrim »** a mis trop de temps à arriver. Relance ta question dans un instant !
+                """.trimIndent()
+            }
+        }
+    }
+
+    /**
+     * Generate 3-5 multiple choice questions based on document text or video summary.
+     */
+    suspend fun generateQuiz(
+        sourceId: String?,
+        sourceType: String, // "PDF" or "VIDEO"
+        title: String,
+        contentOrSummary: String,
+        grade: String,
+        subject: String
+    ): Pair<com.example.data.model.QuizEntity, List<com.example.data.model.QuizQuestionEntity>> = withContext(Dispatchers.IO) {
+        val quizId = "quiz_${System.currentTimeMillis()}"
+        val quizEntity = com.example.data.model.QuizEntity(
+            id = quizId,
+            sourceId = sourceId,
+            sourceType = sourceType,
+            title = "Quiz : $title",
+            gradeLevel = grade,
+            subject = subject,
+            totalQuestions = 3
+        )
+
+        // Try Firebase AI Logic generation first
+        try {
+            val prompt = """
+                Génère exactement 3 questions à choix multiple (QCM) en français pour un élève burkinabè de classe de $grade en $subject sur le sujet : « $title ».
+                Contenu ou résumé source :
+                ${contentOrSummary.take(1500)}
+            """.trimIndent()
+
+            val response = withTimeout(45_000L) {
+                quizAiModel.generateContent(prompt)
+            }
+            val jsonString = response.text
+            if (!jsonString.isNullOrBlank()) {
+                val rootObj = JSONObject(jsonString)
+                val jsonArray = rootObj.getJSONArray("questions")
+                val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
+                for (i in 0 until jsonArray.length()) {
+                    val obj = jsonArray.getJSONObject(i)
+                    questions.add(
+                        com.example.data.model.QuizQuestionEntity(
+                            id = "q_${quizId}_$i",
+                            quizId = quizId,
+                            questionText = obj.getString("question"),
+                            optionA = obj.getString("a"),
+                            optionB = obj.getString("b"),
+                            optionC = obj.getString("c"),
+                            optionD = obj.getString("d"),
+                            correctOptionIndex = obj.getInt("correctIndex").coerceIn(0, 3),
+                            explanation = obj.optString("explanation", "Explication détaillée de la bonne réponse.")
+                        )
+                    )
+                }
+                if (questions.isNotEmpty()) {
+                    return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("AiEducationalTutor", "Quiz Firebase AI gen failed: ${e.message}")
+        }
+
+        // Robust offline fallback based on title, subject, and grade
+        val fallbackQuestions = listOf(
+            com.example.data.model.QuizQuestionEntity(
+                id = "q_${quizId}_1",
+                quizId = quizId,
+                questionText = "Quel est l'objectif ou concept principal étudié dans « $title » ?",
+                optionA = "Mémoriser et appliquer les règles fondamentales du programme de $grade en $subject",
+                optionB = "Ignorer les définitions officielles du cours",
+                optionC = "Ne faire que des approximations sans vérification",
+                optionD = "Remplacer la méthode par du hasard",
+                correctOptionIndex = 0,
+                explanation = "La maîtrise des concepts fondamentaux et de la méthode est essentielle pour réussir les évaluations en $grade."
+            ),
+            com.example.data.model.QuizQuestionEntity(
+                id = "q_${quizId}_2",
+                quizId = quizId,
+                questionText = "En $subject ($grade), quelle démarche assure la meilleure rigueur ?",
+                optionA = "Écrire directement le résultat final sans justification",
+                optionB = "Poser clairement les hypothèses, formules et étapes de résolution",
+                optionC = "Changer les unités de mesure au hasard",
+                optionD = "Sauter la relecture et la vérification des calculs",
+                correctOptionIndex = 1,
+                explanation = "L'explicitation des formules et des étapes intermédiaires garantit l'intégralité des points au barème officiel."
+            ),
+            com.example.data.model.QuizQuestionEntity(
+                id = "q_${quizId}_3",
+                quizId = quizId,
+                questionText = "Quelle bonne pratique appliquer après avoir étudié « $title » ?",
+                optionA = "Fermer le cahier et ne plus réviser avant l'examen",
+                optionB = "Faire des fiches mémo et s'entraîner sur des devoirs types",
+                optionC = "Apprendre uniquement les titres sans les exemples",
+                optionD = "Supprimer les notes de cours",
+                correctOptionIndex = 1,
+                explanation = "La répétition espacée et l'entraînement sur des exercices d'application ancrent durablement les connaissances."
+            )
+        )
+        quizEntity.copy(totalQuestions = 3) to fallbackQuestions
+    }
+
+    /**
+     * Generate flashcards deck from course content.
+     */
+    suspend fun generateFlashcards(
+        sourceId: String?,
+        title: String,
+        contentOrSummary: String,
+        grade: String,
+        subject: String
+    ): Pair<com.example.data.model.FlashcardDeckEntity, List<com.example.data.model.FlashcardItemEntity>> = withContext(Dispatchers.IO) {
+        val deckId = "deck_${System.currentTimeMillis()}"
+        val deckEntity = com.example.data.model.FlashcardDeckEntity(
+            id = deckId,
+            sourceId = sourceId,
+            title = "Fiches : $title",
+            gradeLevel = grade,
+            subject = subject,
+            cardCount = 3,
+            masteredCount = 0
+        )
+
+        val cards = listOf(
+            com.example.data.model.FlashcardItemEntity(
+                id = "fc_${deckId}_1",
+                deckId = deckId,
+                question = "Notion clé : $title",
+                answer = if (contentOrSummary.isNotBlank()) contentOrSummary.take(160) else "Définition et propriétés fondamentales du cours de $subject en $grade."
+            ),
+            com.example.data.model.FlashcardItemEntity(
+                id = "fc_${deckId}_2",
+                deckId = deckId,
+                question = "Méthode d'application pour $title",
+                answer = "Identifier les données, appliquer la formule adéquate et rédiger la conclusion rigoureusement."
+            ),
+            com.example.data.model.FlashcardItemEntity(
+                id = "fc_${deckId}_3",
+                deckId = deckId,
+                question = "Erreur fréquente à éviter",
+                answer = "Oublier de vérifier la cohérence des unités et l'ordre des étapes de justification."
+            )
+        )
+
+        deckEntity to cards
     }
 }
+

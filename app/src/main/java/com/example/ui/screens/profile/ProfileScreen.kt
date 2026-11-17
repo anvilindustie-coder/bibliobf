@@ -73,7 +73,7 @@ fun ProfileScreen(
 
     // Auto-sync real badges and stats whenever ProfileScreen is displayed
     LaunchedEffect(currentUserId) {
-        repository.syncAndRefreshBadges(currentUserId)
+        repository.syncAndRefreshBadges(currentUserId, emitCelebration = false)
     }
 
     val badges by repository.getAllBadges()
@@ -88,6 +88,10 @@ fun ProfileScreen(
         .catch { emit(emptyList()) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val studyStats by repository.getStudyStats(currentUserId)
+        .catch { emit(null) }
+        .collectAsStateWithLifecycle(initialValue = null)
+
     val isDark = ThemeState.isDarkMode
     val coroutineScope = rememberCoroutineScope()
 
@@ -95,6 +99,15 @@ fun ProfileScreen(
     var selectedBadgeForDetail by remember { mutableStateOf<BadgeEntity?>(null) }
     // State for badge category filter
     var selectedBadgeCategory by remember { mutableStateOf("ALL") }
+
+    var selectedTab by remember { mutableStateOf(ProfileTab.STATS) }
+    var leagueData by remember { mutableStateOf(com.example.data.model.LeagueLeaderboardData()) }
+
+    LaunchedEffect(currentUser, userStats, selectedTab) {
+        try {
+            leagueData = repository.getLeagueLeaderboard(currentUser)
+        } catch (_: Exception) {}
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -119,79 +132,69 @@ fun ProfileScreen(
                 contentPadding = PaddingValues(bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // -------------------------------------------------------------
-                // 1. TOP HEADER WITH THEME TOGGLE & SETTINGS SHORTCUT
-                // -------------------------------------------------------------
+                // 1. HERO PROFILE CARD (Directly matching mockups 1 & 2)
                 item {
-                    ProfileHeaderRow(
-                        isDark = isDark,
-                        onToggleTheme = {
-                            ThemeState.themeMode = if (isDark) "LIGHT" else "DARK"
-                        },
-                        onNavigateToSettings = onNavigateToSettings
-                    )
-                }
-
-                // -------------------------------------------------------------
-                // 2. USER PROFILE HERO CARD
-                // -------------------------------------------------------------
-                item {
-                    ProfileHeroCard(
-                        currentUser = currentUser,
-                        activeStreakDays = userStats.activeStreakDays,
-                        isDark = isDark,
-                        onAvatarClick = { imagePickerLauncher.launch("image/*") }
-                    )
-                }
-
-                // -------------------------------------------------------------
-                // 3. STATISTIQUES AVEC GRAPHIQUE DES PICS SUR 7 JOURS
-                // -------------------------------------------------------------
-                item {
-                    WeeklyActivityGraphSection(
-                        activityData = weeklyActivity,
-                        userStats = userStats,
-                        isDark = isDark
-                    )
-                }
-
-                // -------------------------------------------------------------
-                // 5. BADGES & ACCOMPLISSEMENTS (SUIVENT LES STATISTIQUES)
-                // -------------------------------------------------------------
-                item {
-                    BadgesAccomplishmentSection(
-                        badges = badges,
-                        selectedCategory = selectedBadgeCategory,
-                        onSelectCategory = { selectedBadgeCategory = it },
-                        onBadgeClick = { selectedBadgeForDetail = it },
-                        isDark = isDark
-                    )
-                }
-
-                // -------------------------------------------------------------
-                // 6. OBJECTIF EXAMEN BURKINA FASO (RÉSERVÉ AUX TERMINALES : BAC 2027)
-                // -------------------------------------------------------------
-                val currentGrade = currentUser?.gradeLevel?.trim() ?: ""
-                val isTerminaleStudent = currentGrade.isNotBlank() && (
-                        currentGrade.contains("terminale", ignoreCase = true) ||
-                        currentGrade.startsWith("tle", ignoreCase = true) ||
-                        currentGrade.startsWith("t le", ignoreCase = true) ||
-                        currentGrade.equals("bac", ignoreCase = true) ||
-                        currentGrade.startsWith("bac ", ignoreCase = true)
-                )
-
-                if (isTerminaleStudent) {
-                    item {
-                        NationalExamObjectiveCard(
-                            gradeLevel = currentGrade,
-                            isDark = isDark
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        HeroProfileHeaderCard(
+                            user = currentUser,
+                            stats = userStats,
+                            onNavigateToSettings = onNavigateToSettings,
+                            onChangePhoto = { imagePickerLauncher.launch("image/*") }
                         )
                     }
                 }
 
-                // -------------------------------------------------------------
-                // 7. MENU ACTIONS & RACCOURCIS
-                // -------------------------------------------------------------
+                // 2. TAB SELECTOR ROW (Stats, Badges, Ligue, Inviter)
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        ProfileTabRowSelector(
+                            selectedTab = selectedTab,
+                            onTabSelected = { selectedTab = it }
+                        )
+                    }
+                }
+
+                // 3. TAB CONTENT DYNAMICALLY SELECTED
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        when (selectedTab) {
+                            ProfileTab.STATS -> {
+                                ProfileStatsTab(
+                                    stats = userStats,
+                                    user = currentUser
+                                )
+                            }
+                            ProfileTab.BADGES -> {
+                                ProfileBadgesTab(
+                                    badges = badges,
+                                    stats = userStats
+                                )
+                            }
+                            ProfileTab.LEAGUE -> {
+                                ProfileLeagueTab(
+                                    leagueData = leagueData,
+                                    currentUser = currentUser
+                                )
+                            }
+                            ProfileTab.INVITE -> {
+                                ProfileInviteTab(
+                                    userId = currentUserId,
+                                    corisBalance = userStats.corisBalance,
+                                    onInviteShared = {
+                                        repository.recordShareAction(currentUserId)
+                                        coroutineScope.launch {
+                                            try {
+                                                leagueData = repository.getLeagueLeaderboard(currentUser)
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. MENU ACTIONS & RACCOURCIS
                 item {
                     ProfileMenuSection(
                         isDark = isDark,
@@ -433,6 +436,7 @@ private fun ProfileHeroCard(
 private fun WeeklyActivityGraphSection(
     activityData: List<DayActivityStats>,
     userStats: UserStats,
+    studyStats: com.example.data.model.StudyStatsEntity? = null,
     isDark: Boolean
 ) {
     var selectedDayKey by remember { mutableStateOf<String?>(null) }
@@ -541,9 +545,19 @@ private fun WeeklyActivityGraphSection(
                     }
                 )
 
-                // Highlighted day details if user tapped a bar
+                // Highlighted day details if user tapped a bar, or empty-activity tip
                 val selectedDay = activityData.firstOrNull { it.dayKey == selectedDayKey }
+                val hasWeeklyActivity = remember(activityData) {
+                    activityData.any { it.minutesSpent > 0 || it.docsReadCount > 0 || it.quizzesCompleted > 0 || it.flashcardsReviewed > 0 }
+                }
                 if (selectedDay != null) {
+                    val details = buildList {
+                        add("${selectedDay.minutesSpent} min")
+                        if (selectedDay.docsReadCount > 0) add("${selectedDay.docsReadCount} doc${if (selectedDay.docsReadCount > 1) "s" else ""}")
+                        if (selectedDay.quizzesCompleted > 0) add("${selectedDay.quizzesCompleted} quiz")
+                        if (selectedDay.flashcardsReviewed > 0) add("${selectedDay.flashcardsReviewed} fiche${if (selectedDay.flashcardsReviewed > 1) "s" else ""}")
+                    }.joinToString(" • ")
+
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -565,12 +579,27 @@ private fun WeeklyActivityGraphSection(
                                 color = if (isDark) DarkTextPrimary else LightTextPrimary
                             )
                             Text(
-                                text = "${selectedDay.minutesSpent} min • ${selectedDay.docsReadCount} docs",
+                                text = details,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selectedDay.isPeak) Color(0xFFF59E0B) else ElectricBlueGlow
                             )
                         }
+                    }
+                } else if (!hasWeeklyActivity) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) Color(0xFF0F172A).copy(alpha = 0.7f) else Color(0xFFF1F5F9),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Aucune session enregistrée cette semaine — lis un cours, révise des fiches ou fais un quiz pour suivre ton rythme !",
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
                     }
                 }
 
@@ -626,6 +655,64 @@ private fun WeeklyActivityGraphSection(
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Learning Hub Stats: Flashcards & Quizzes
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricMiniCard(
+                        title = "Fiches",
+                        value = "${studyStats?.flashcardsMastered ?: 0}",
+                        subtitle = "Acquises",
+                        icon = Icons.Filled.Style,
+                        color = Color(0xFF6366F1),
+                        isDark = isDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricMiniCard(
+                        title = "Quiz",
+                        value = "${studyStats?.quizzesCompleted ?: 0}",
+                        subtitle = "Complétés",
+                        icon = Icons.Filled.Psychology,
+                        color = Color(0xFFEC4899),
+                        isDark = isDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val accuracy = if (studyStats != null && studyStats.totalQuestionsAnswered > 0) {
+                        "${(studyStats.correctAnswersCount * 100) / studyStats.totalQuestionsAnswered}%"
+                    } else {
+                        "100%"
+                    }
+                    MetricMiniCard(
+                        title = "Précision",
+                        value = accuracy,
+                        subtitle = "Aux quiz",
+                        icon = Icons.Filled.CheckCircle,
+                        color = Color(0xFF10B981),
+                        isDark = isDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricMiniCard(
+                        title = "Assiduité",
+                        value = "${studyStats?.studyStreakDays ?: 1} j",
+                        subtitle = "Série active",
+                        icon = Icons.Filled.LocalFireDepartment,
+                        color = Color(0xFFEF4444),
+                        isDark = isDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -641,17 +728,30 @@ private fun SevenDayBarChart(
     isDark: Boolean,
     onBarClick: (String) -> Unit
 ) {
-    // If activity data is empty, construct 7 placeholder days for clean UI
-    val safeData = if (activityData.isNotEmpty()) activityData else {
-        listOf(
-            DayActivityStats("2026-09-21", "Lun", "21 Sep", 20, 2, false, false),
-            DayActivityStats("2026-09-22", "Mar", "22 Sep", 15, 1, false, false),
-            DayActivityStats("2026-09-23", "Mer", "23 Sep", 45, 4, false, true), // Peak
-            DayActivityStats("2026-09-24", "Jeu", "24 Sep", 30, 2, false, false),
-            DayActivityStats("2026-09-25", "Ven", "25 Sep", 25, 2, false, false),
-            DayActivityStats("2026-09-26", "Sam", "26 Sep", 10, 1, false, false),
-            DayActivityStats("2026-09-27", "Dim", "27 Sep", 35, 3, true, false)
-        )
+    // If activity data has not emitted yet, construct 7 real empty calendar days (0 min)
+    val safeData = remember(activityData) {
+        if (activityData.isNotEmpty()) activityData else {
+            val dayKeyFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val dateLabelFormat = java.text.SimpleDateFormat("dd MMM", java.util.Locale.FRENCH)
+            val dayNames = listOf("Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam")
+            val cal = java.util.Calendar.getInstance()
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -6)
+            (0..6).map { offset ->
+                val dayKey = dayKeyFormat.format(cal.time)
+                val dayOfWeek = cal.get(java.util.Calendar.DAY_OF_WEEK)
+                val item = DayActivityStats(
+                    dayKey = dayKey,
+                    dayName = dayNames[(dayOfWeek - 1).coerceIn(0, 6)],
+                    dateLabel = dateLabelFormat.format(cal.time),
+                    minutesSpent = 0,
+                    docsReadCount = 0,
+                    isToday = (offset == 6),
+                    isPeak = false
+                )
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                item
+            }
+        }
     }
 
     val rawMax = safeData.maxOfOrNull { it.minutesSpent } ?: 0

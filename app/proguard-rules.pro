@@ -1,5 +1,14 @@
 # ProGuard & R8 Configuration for Release Builds (AAB / APK)
 
+# --- Kotlin Metadata & BuildConfig ---
+-keep class com.example.BuildConfig { *; }
+-keepclassmembers class ** {
+    @kotlin.Metadata <fields>;
+    @kotlin.Metadata <methods>;
+}
+-keepattributes Signature,InnerClasses,EnclosingMethod,Exceptions,*Annotation*
+-keepclassmembers enum * { *; }
+
 # --- Room Database ---
 -keepclassmembers class * extends androidx.room.RoomDatabase {
     public <init>();
@@ -11,9 +20,10 @@
 -keep @androidx.room.Dao interface * { *; }
 -keep class * implements androidx.room.RoomDatabase { *; }
 
-# --- Data Models and Entities ---
+# --- Data Models, Entities, and Util DTOs ---
 -keep class com.example.data.model.** { *; }
 -keep class com.example.data.local.** { *; }
+-keep class com.example.data.supabase.** { *; }
 -keepclassmembers class com.example.data.model.** { *; }
 
 # --- Kotlin Coroutines & Flow ---
@@ -22,20 +32,29 @@
 -keepclassmembernames class kotlinx.coroutines.Dispatchers {
     public static <fields>;
 }
+-dontwarn kotlinx.coroutines.**
 
-# --- Moshi & Retrofit ---
--keep class com.squareup.moshi.** { *; }
--keepattributes Signature
--keepattributes *Annotation*
--dontwarn sun.misc.**
--keepclassmembers class * {
-    @com.squareup.moshi.Json <fields>;
-    @com.squareup.moshi.FromJson *;
-    @com.squareup.moshi.ToJson *;
-}
--keepclassmembers enum * { *; }
+# --- WorkManager ---
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.Worker
+-keep class * extends androidx.work.CoroutineWorker
+
+# --- Coil Image Loading ---
+-keep class coil.** { *; }
+-dontwarn coil.**
+
+# --- ML Kit & PDF / Media ---
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class com.google.android.gms.common.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+
+# --- Retrofit ---
+-dontwarn retrofit2.**
 -keep class retrofit2.** { *; }
--keepattributes Exceptions
+-keepclasseswithmembers class * {
+    @retrofit2.http.* <methods>;
+}
 
 # --- OkHttp & Networking ---
 -dontwarn okhttp3.**

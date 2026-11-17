@@ -1,6 +1,8 @@
 package com.example.ui.screens.auth
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Brush
@@ -48,10 +51,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.EducationTaxonomy
 import com.example.data.model.SchoolDirectory
+import com.example.data.model.UserEntity
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.UserAlreadyExistsException
 import com.example.ui.theme.*
 import com.example.util.NetworkHelper
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,17 +78,26 @@ fun AuthScreen(
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
     var gradeLevel by remember { mutableStateOf("") }
+    var seriesOrOption by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
     var schoolName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var isGradeDropdownExpanded by remember { mutableStateOf(false) }
+    var isSeriesDropdownExpanded by remember { mutableStateOf(false) }
     var isCityDropdownExpanded by remember { mutableStateOf(false) }
     var isSchoolDropdownExpanded by remember { mutableStateOf(false) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var loadingStatusText by remember { mutableStateOf("") }
     val isDark = ThemeState.isDarkMode
+    val formBlurRadius by animateDpAsState(
+        targetValue = if (isLoading) 10.dp else 0.dp,
+        animationSpec = tween(250),
+        label = "auth_form_blur"
+    )
 
     val gradeLevels = EducationTaxonomy.GRADE_LEVELS
     val cities = SchoolDirectory.CITIES
@@ -112,6 +126,7 @@ fun AuthScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 520.dp)
+                    .blur(formBlurRadius)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding()
@@ -453,11 +468,68 @@ fun AuthScreen(
                                         text = { Text(grade, fontWeight = FontWeight.Medium) },
                                         onClick = {
                                             gradeLevel = grade
+                                            seriesOrOption = EducationTaxonomy.inferDefaultSeriesForGrade(grade)
                                             isGradeDropdownExpanded = false
                                             focusManager.clearFocus()
                                             keyboardController?.hide()
                                         }
                                     )
+                                }
+                            }
+                        }
+
+                        // Série / Option (adaptée à la classe choisie : Bac Pro 1, Bac Pro 2, BEP, Technique, Général)
+                        if (gradeLevel.isNotBlank()) {
+                            val availableSeries = remember(gradeLevel) {
+                                EducationTaxonomy.getSeriesOptionsForGrade(gradeLevel)
+                            }
+                            if (availableSeries.size > 1 || seriesOrOption.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                ExposedDropdownMenuBox(
+                                    expanded = isSeriesDropdownExpanded,
+                                    onExpandedChange = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        isSeriesDropdownExpanded = !isSeriesDropdownExpanded
+                                    }
+                                ) {
+                                    OutlinedTextField(
+                                        value = seriesOrOption.ifBlank { availableSeries.firstOrNull() ?: "Enseignement Général" },
+                                        onValueChange = {},
+                                        readOnly = true,
+                                        label = { Text("Série / Option *") },
+                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSeriesDropdownExpanded) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Tune, contentDescription = null, tint = SlateBluePrimary)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .menuAnchor()
+                                            .fillMaxWidth()
+                                            .testTag("dropdown_auth_series"),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = SlateBluePrimary,
+                                            focusedLabelColor = SlateBluePrimary
+                                        )
+                                    )
+
+                                    ExposedDropdownMenu(
+                                        expanded = isSeriesDropdownExpanded,
+                                        onDismissRequest = { isSeriesDropdownExpanded = false }
+                                    ) {
+                                        availableSeries.forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = { Text(opt, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
+                                                onClick = {
+                                                    seriesOrOption = opt
+                                                    isSeriesDropdownExpanded = false
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -622,6 +694,35 @@ fun AuthScreen(
                         )
                     )
 
+                    if (!isSignUp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { showForgotPasswordDialog = true },
+                                modifier = Modifier.testTag("btn_auth_forgot_password"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.HelpOutline,
+                                    contentDescription = null,
+                                    tint = SlateBluePrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Mot de passe oublié ?",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SlateBluePrimary
+                                )
+                            }
+                        }
+                    }
+
                     // Info Message (e.g. Redirect from Sign Up)
                     AnimatedVisibility(visible = infoMessage != null) {
                         Surface(
@@ -723,23 +824,45 @@ fun AuthScreen(
                             val fullName = candidateName
 
                             isLoading = true
+                            loadingStatusText = if (isSignUp) {
+                                "Création de votre compte scolaire..."
+                            } else {
+                                "Connexion à votre espace BiblioBF..."
+                            }
                             errorMessage = null
                             infoMessage = null
 
                             coroutineScope.launch {
+                                val startedAt = System.currentTimeMillis()
                                 val result = if (isSignUp) {
                                     authRepository.signUpSimple(
                                         fullName = fullName,
                                         gradeLevel = gradeLevel,
                                         schoolName = schoolName.trim(),
                                         password = password,
-                                        city = city
+                                        city = city,
+                                        seriesOrOption = seriesOrOption,
+                                        secretQuestion = "",
+                                        secretAnswer = ""
                                     )
                                 } else {
                                     authRepository.signInSimple(
                                         fullName = fullName,
                                         password = password
                                     )
+                                }
+
+                                val elapsed = System.currentTimeMillis() - startedAt
+                                val minLoadingDurationMs = 1500L
+                                if (elapsed < minLoadingDurationMs) {
+                                    if (result.isSuccess) {
+                                        loadingStatusText = if (isSignUp) {
+                                            "Préparation de vos ressources..."
+                                        } else {
+                                            "Restauration de votre progression..."
+                                        }
+                                    }
+                                    delay(minLoadingDurationMs - elapsed)
                                 }
 
                                 isLoading = false
@@ -808,7 +931,346 @@ fun AuthScreen(
                 color = if (isDark) DarkTextSecondary else LightTextSecondary
             )
         }
+
+            // Smooth frosted loading overlay for signup & login (~1.5s)
+            AnimatedVisibility(
+                visible = isLoading,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (isDark) Color(0x99020617) else Color(0x88F8FAFC)
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .testTag("auth_loading_overlay"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (isDark) Color(0xFF0F172A) else Color.White,
+                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
+                        shadowElevation = 14.dp,
+                        modifier = Modifier
+                            .fillMaxWidth(0.82f)
+                            .widthIn(max = 320.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = SlateBluePrimary,
+                                trackColor = SlateBluePrimary.copy(alpha = 0.16f),
+                                strokeWidth = 3.5.dp,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = loadingStatusText.ifBlank {
+                                    if (isSignUp) "Création du compte..." else "Connexion en cours..."
+                                },
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                textAlign = TextAlign.Center
+                            )
+                            LinearProgressIndicator(
+                                color = SlateBluePrimary,
+                                trackColor = SlateBluePrimary.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .fillMaxWidth(0.75f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                }
+            }
+    }
+    }
+
+    if (showForgotPasswordDialog) {
+        val prefilledName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        ForgotPasswordSecretDialog(
+            initialFullName = prefilledName,
+            authRepository = authRepository,
+            isDark = isDark,
+            onSuccess = { recoveredUser ->
+                showForgotPasswordDialog = false
+                onAuthSuccess(true, recoveredUser.role == "ADMIN")
+            },
+            onDismiss = { showForgotPasswordDialog = false }
+        )
     }
 }
+
+@Composable
+private fun ForgotPasswordSecretDialog(
+    initialFullName: String,
+    authRepository: AuthRepository,
+    isDark: Boolean,
+    onSuccess: (UserEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var step by remember { mutableIntStateOf(1) }
+    var fullNameInput by remember { mutableStateOf(initialFullName) }
+    var foundUser by remember { mutableStateOf<UserEntity?>(null) }
+    var answerInput by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showNewPass by remember { mutableStateOf(false) }
+    var isWorking by remember { mutableStateOf(false) }
+    var dialogError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isDark) Color(0xFF1E293B) else Color.White,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(SlateBluePrimary.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LockReset,
+                        contentDescription = null,
+                        tint = SlateBluePrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "Réinitialiser le mot de passe",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                    )
+                    Text(
+                        text = if (step == 1) "Étape 1/2 • Retrouver votre compte" else "Étape 2/2 • Question secrète",
+                        fontSize = 11.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (step == 1) {
+                    Text(
+                        text = "Entrez votre prénom et votre nom complet tels que vous les avez utilisés à l'inscription.",
+                        fontSize = 12.5.sp,
+                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                        lineHeight = 17.sp
+                    )
+                    OutlinedTextField(
+                        value = fullNameInput,
+                        onValueChange = {
+                            fullNameInput = it
+                            dialogError = null
+                        },
+                        label = { Text("Prénom et Nom complet") },
+                        placeholder = { Text("Ex : Mohamed Sawadogo") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_reset_fullname")
+                    )
+                } else {
+                    val qText = foundUser?.secretQuestion ?: ""
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SlateBluePrimary.copy(alpha = if (isDark) 0.18f else 0.08f),
+                        border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Question secrète :",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SlateBluePrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = qText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = answerInput,
+                        onValueChange = {
+                            answerInput = it
+                            dialogError = null
+                        },
+                        label = { Text("Votre réponse secrète") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_reset_secret_answer")
+                    )
+
+                    OutlinedTextField(
+                        value = newPassword,
+                        onValueChange = {
+                            newPassword = it
+                            dialogError = null
+                        },
+                        label = { Text("Nouveau mot de passe") },
+                        placeholder = { Text("Au moins 4 caractères") },
+                        singleLine = true,
+                        visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showNewPass = !showNewPass }) {
+                                Icon(
+                                    imageVector = if (showNewPass) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                    contentDescription = "Afficher le mot de passe"
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_reset_new_password")
+                    )
+
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = {
+                            confirmPassword = it
+                            dialogError = null
+                        },
+                        label = { Text("Confirmer le mot de passe") },
+                        singleLine = true,
+                        visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_reset_confirm_password")
+                    )
+                }
+
+                if (!dialogError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BibliobfRed.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, BibliobfRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = dialogError ?: "",
+                            color = BibliobfRed,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (isWorking) return@Button
+                    if (step == 1) {
+                        isWorking = true
+                        dialogError = null
+                        coroutineScope.launch {
+                            val res = authRepository.lookupSecretQuestionForReset(fullNameInput)
+                            isWorking = false
+                            res.fold(
+                                onSuccess = { user ->
+                                    foundUser = user
+                                    step = 2
+                                },
+                                onFailure = { err ->
+                                    dialogError = err.message ?: "Impossible de trouver ce compte."
+                                }
+                            )
+                        }
+                    } else {
+                        val user = foundUser
+                        if (user == null) {
+                            step = 1
+                            return@Button
+                        }
+                        if (newPassword.trim().length < 4) {
+                            dialogError = "Le mot de passe doit contenir au moins 4 caractères."
+                            return@Button
+                        }
+                        if (newPassword.trim() != confirmPassword.trim()) {
+                            dialogError = "Les deux mots de passe ne correspondent pas."
+                            return@Button
+                        }
+                        isWorking = true
+                        dialogError = null
+                        coroutineScope.launch {
+                            val res = authRepository.resetPasswordWithSecretAnswer(
+                                userId = user.id,
+                                secretAnswer = answerInput,
+                                newPassword = newPassword
+                            )
+                            isWorking = false
+                            res.fold(
+                                onSuccess = { recovered -> onSuccess(recovered) },
+                                onFailure = { err -> dialogError = err.message ?: "Échec de la réinitialisation." }
+                            )
+                        }
+                    }
+                },
+                enabled = !isWorking,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SlateBluePrimary),
+                modifier = Modifier.testTag("btn_reset_confirm")
+            ) {
+                if (isWorking) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (step == 1) "Continuer" else "Valider et se connecter",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    if (step == 2 && !isWorking) {
+                        step = 1
+                        dialogError = null
+                    } else if (!isWorking) {
+                        onDismiss()
+                    }
+                }
+            ) {
+                Text(if (step == 2) "Retour" else "Annuler")
+            }
+        }
+    )
 }
 

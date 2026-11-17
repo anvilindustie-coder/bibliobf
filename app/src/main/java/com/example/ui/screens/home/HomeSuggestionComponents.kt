@@ -591,14 +591,13 @@ fun SuggestionCategoryPill(
     label: String,
     icon: ImageVector,
     isSelected: Boolean,
-    count: Int? = null,
     onClick: () -> Unit
 ) {
     val isDark = ThemeState.isDarkMode
 
     val bgColor by animateColorAsState(
         targetValue = if (isSelected) {
-            if (isDark) AcademicBluePrimary else AcademicBluePrimary
+            AcademicBluePrimary
         } else {
             if (isDark) DarkGlassSurface else LightGlassSurface
         },
@@ -652,21 +651,6 @@ fun SuggestionCategoryPill(
                 fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                 color = contentColor
             )
-            if (count != null && count > 0) {
-                Spacer(modifier = Modifier.width(5.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = if (isSelected) Color.White.copy(alpha = 0.25f) else (if (isDark) Color(0x33334155) else Color(0xFFE2E8F0))
-                ) {
-                    Text(
-                        text = count.toString(),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = contentColor,
-                        modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp)
-                    )
-                }
-            }
         }
     }
 }

@@ -22,6 +22,7 @@ data class OcrAnalysisResult(
     val fullExtractedText: String,
     val suggestedTitle: String,
     val suggestedGrade: String,
+    val suggestedGrades: List<String> = emptyList(),
     val suggestedSubject: String,
     val suggestedDocType: String,
     val suggestedCategory: String,
@@ -38,6 +39,169 @@ object OcrScannerHelper {
 
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    // Precompiled Regex patterns (zero per-call Regex allocation)
+    private val HYPHEN_BREAK_REGEX = Regex("""([a-zA-ZÀ-ÿ]+)-\s*[\r\n]+\s*([a-zA-ZÀ-ÿ]+)""")
+    private val CLEAN_EPREUVE_ACCENT_REGEX = Regex("""(?i)\bÉpreuv\s+e\b""")
+    private val CLEAN_EPREUVE_PLAIN_REGEX = Regex("""(?i)\bEpreuv\s+e\b""")
+    private val CLEAN_EXERCICE_REGEX = Regex("""(?i)\bExerc\s+ice\b""")
+    private val CLEAN_EXERCICES_REGEX = Regex("""(?i)\bExerc\s+ices\b""")
+    private val CLEAN_QUESTION_REGEX = Regex("""(?i)\bquest\s+ion\b""")
+    private val CLEAN_QUESTIONS_REGEX = Regex("""(?i)\bquest\s+ions\b""")
+    private val CLEAN_DEVOIR_REGEX = Regex("""(?i)\bdevo\s+ir\b""")
+    private val CLEAN_SOLUTION_REGEX = Regex("""(?i)\bsolut\s+ion\b""")
+    private val CLEAN_BURKINA_REGEX = Regex("""(?i)\bBurki\s+na\b""")
+    private val CLEAN_FASO_REGEX = Regex("""(?i)\bFas\s+o\b""")
+    private val CLEAN_MATH_PLAIN_REGEX = Regex("""(?i)\bMathemati\s+ques\b""")
+    private val CLEAN_MATH_ACCENT_REGEX = Regex("""(?i)\bMathémati\s+ques\b""")
+    private val CLEAN_PHYSIQUE_REGEX = Regex("""(?i)\bPhysi\s+que\b""")
+    private val CLEAN_CHIMIE_REGEX = Regex("""(?i)\bChimi\s+e\b""")
+    private val CLEAN_COEFF_REGEX = Regex("""(?i)\bcoeff\s+icient\b""")
+    private val CLEAN_TRIMESTRE_REGEX = Regex("""(?i)\btrimest\s+re\b""")
+    private val CLEAN_COMPO_REGEX = Regex("""(?i)\bcompos\s+ition\b""")
+    private val CLEAN_DISSERT_REGEX = Regex("""(?i)\bdissert\s+ation\b""")
+    private val CLEAN_CORRIGE_REGEX = Regex("""(?i)\bcorrig\s+é\b""")
+    private val LINE_LEAD_NOISE_REGEX = Regex("""^[|l1~•\-_–—\s]{1,3}""")
+    private val LINE_TRAIL_NOISE_REGEX = Regex("""[|~§•\-_–—\s]{1,3}$""")
+    private val DIACRITICS_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
+    private val HEADER_HINT_REGEX = Regex("""\b(classe|classes|niveau|niveaux|serie|series|option|epreuve|devoir|composition|examen|bac|bepc|bep|cap)\b""")
+    private val MULTI_SERIES_LEVEL_REGEX = Regex(
+        """\b(terminales?|t\.?le|term\.?|1eres?|1res?|1es?|premieres?|2ndes?|2des?|2nds?|secondes?|bac)\s*(?:series?|ser\.?)?\s*(a4?|c|d|f[1-4]|g[1-2]|ab3)\s*(?:,|/|&|\bet\b|\bou\b|-)+\s*(a4?|c|d|f[1-4]|g[1-2]|ab3)(?:\s*(?:,|/|&|\bet\b|\bou\b|-)+\s*(a4?|c|d|f[1-4]|g[1-2]))?\b"""
+    )
+    private val MULTI_BEP_REGEX = Regex("""\bbep\s*([1-3])\s*(?:,|/|&|\bet\b|\bou\b)+\s*([1-3])(?:\s*(?:,|/|&|\bet\b|\bou\b)+\s*([1-3]))?\b""")
+    private val MULTI_CAP_REGEX = Regex("""\bcap\s*([1-3])\s*(?:,|/|&|\bet\b|\bou\b)+\s*([1-3])\b""")
+    private val MULTI_BAC_PRO_REGEX = Regex("""\bbac\s*pro(?:fessionnel)?\s*([1-2])\s*(?:,|/|&|\bet\b|\bou\b)+\s*([1-2])\b""")
+    private val SINGLE_SERIES_LEVEL_REGEX = Regex(
+        """\b(terminales?|t\.?le|term\.?|1eres?|1res?|1es?|premieres?|2ndes?|2des?|2nds?|secondes?|bac)\s*(?:serie\s*)?(a4?|c|d|f\s*[1-4]|g\s*[1-2]|ab3|tech(?:nique)?|pro(?:fessionnel(?:le)?)?)\b(?!\s*(?:annee|trimestre|tour|partie|jour))"""
+    )
+    private val GEOMETRY_PAIR_SANITATION_REGEX = Regex("""\b(?:points?|sommets?|droites?|segments?|demi-droites?|vecteurs?|angles?|arcs?|triangles?)\s+[a-z]\s*(?:,|et|&|/)\s*[a-z]\b""")
+    private val EXPLICIT_KW_MULTI_SERIES_REGEX = Regex(
+        """\bseries?\s*:?\s*(a4?|c|d|f[1-4]|g[1-2])\s*(?:,|/|&|\bet\b|\bou\b|-)+\s*(a4?|c|d|f[1-4]|g[1-2])(?:\s*(?:,|/|&|\bet\b|\bou\b|-)+\s*(a4?|c|d|f[1-4]|g[1-2]))?\b"""
+    )
+    private val IMPLICIT_PAIR_REGEX = Regex(
+        """\b(?:(c)\s*(?:,|/|&|\bet\b)+\s*(d)|(d)\s*(?:,|/|&|\bet\b)+\s*(c)|(a4?)\s*(?:,|/|&|\bet\b)+\s*(d)|(a4?)\s*(?:,|/|&|\bet\b)+\s*(c)|(d)\s*(?:,|/|&|\bet\b)+\s*(a4?)|(f[1-4])\s*(?:,|/|&|\bet\b)+\s*(f[1-4])|(g[1-2])\s*(?:,|/|&|\bet\b)+\s*(g[1-2]))\b"""
+    )
+    private val SINGLE_KW_SERIES_REGEX = Regex("""\bserie\s*:?\s*(a4?|c|d|f[1-4]|g[1-2])\b""")
+    private val BASE_1ERE_REGEX = Regex("""\b(?:1eres?|1res?|1es?|premiere)\b(?!\s*(?:annee|trimestre|tour|devoir|partie|exercice|question|guerre|etape))""")
+    private val BASE_2NDE_REGEX = Regex("""\b(?:2ndes?|2des?|2nds?|seconde)\b(?!\s*(?:annee|trimestre|tour|partie|guerre|etape))""")
+    private val BASE_TLE_REGEX = Regex("""\b(?:terminales?|t\.?le|term\.?)\b""")
+    private val GRADE_BEPC_REGEX = Regex("""\bbepc\b""")
+    private val GRADE_3E_REGEX = Regex("""\b(?:troisieme|3eme|3em|3e)\b(?!\s*(?:trimestre|republique|siecle|guerre|tour|partie|annee|etape|question|cas))""")
+    private val GRADE_4E_REGEX = Regex("""\b(?:quatrieme|4eme|4em|4e)\b(?!\s*(?:trimestre|republique|siecle|tour|partie|annee|etape|question|cas))""")
+    private val GRADE_5E_REGEX = Regex("""\b(?:cinquieme|5eme|5em|5e)\b(?!\s*(?:trimestre|republique|siecle|tour|partie|annee|etape|question|cas))""")
+    private val GRADE_6E_REGEX = Regex("""\b(?:sixieme|6eme|6em|6e)\b(?!\s*(?:trimestre|republique|siecle|tour|partie|annee|etape|question|cas))""")
+    private val GRADE_BEP_NUM_REGEX = Regex("""\bbep\s*([1-3])\b""")
+    private val GRADE_BEP_PLAIN_REGEX = Regex("""\bbep\b""")
+    private val GRADE_CAP_NUM_REGEX = Regex("""\bcap\s*([1-3])\b""")
+    private val GRADE_CAP_PLAIN_REGEX = Regex("""\bcap\b(?!\s*(?:de|sur|vers)\b)""")
+    private val GRADE_BACPRO_NUM_REGEX = Regex("""\bbac\s*pro(?:fessionnel)?\s*([1-2])\b""")
+    private val GRADE_BACPRO_PLAIN_REGEX = Regex("""\bbac\s*pro(?:fessionnel)?\b""")
+    private val GRADE_BTS_NUM_REGEX = Regex("""\bbts\s*([1-2])\b""")
+    private val GRADE_BTS_PLAIN_REGEX = Regex("""\bbts\b""")
+    private val GRADE_LICENCE_REGEX = Regex("""\blicence\b""")
+    private val PLAIN_2NDE_REGEX = Regex("""\b(?:seconde|2nde|2nd|2de)\b(?!\s*(?:tour|trimestre|partie|annee|etape|guerre))""")
+    private val PLAIN_1ERE_REGEX = Regex("""\b(?:premiere|1ere|1re|1e)\b(?!\s*(?:trimestre|tour|devoir|composition|partie|exercice|annee|question|etape|semestre|guerre|cas))""")
+    private val PLAIN_BAC_REGEX = Regex("""\bbac(?:calaureat)?\b(?!\s*pro)""")
+    private val NON_EXAM_BAC_REGEX = Regex("""\b(?:avant\s+le\s+bac|vers\s+le\s+bac|preparation\s+au\s+bac|prepa\s+bac)\b""")
+
+    private val KNOWN_SCHOOL_PATTERNS: List<Pair<Regex, String>> = listOf(
+        Regex("""\b(?:lycee\s+)?provincial\s+de\s+kaya\b""") to "Lycée Provincial de Kaya",
+        Regex("""\b(?:lycee\s+)?professionnel\s+regional\s+de\s+kaya\b|\blprk\b""") to "Lycée Professionnel Régional de Kaya (LPRK)",
+        Regex("""\b(?:lycee\s+)?scientifique\s+regional\s+de\s+kaya\b|\blsrk\b""") to "Lycée Scientifique Régional de Kaya (LSRK)",
+        Regex("""\b(?:lycee\s+)?municipal\s+de\s+kaya\b""") to "Lycée Municipal de Kaya",
+        Regex("""\bconombo\b|\blpr[\s-]?jic\b""") to "Lycée Professionnel Dr Joseph Issoufou Conombo (LPR-JIC)",
+        Regex("""\bs(?:ain)?te?\s+therese(?:\s+de\s+kaya)?\b""") to "Lycée Sainte Thérèse de Kaya",
+        Regex("""\bcollege\s+prive\s+protestant\b|\bcpp\b""") to "Collège Privé Protestant de Kaya (CPP)",
+        Regex("""\bwend[\s-]?manegda\b""") to "Lycée Privé Wend-Manegda",
+        Regex("""\bbethanie\b""") to "Lycée Privé Béthanie de Kaya",
+        Regex("""\bevangeli?que\s+de\s+kaya\b""") to "Lycée Privé Évangélique de Kaya",
+        Regex("""\bal[\s-]?houda\b""") to "Lycée Privé Franco-Arabe Al-Houda",
+        Regex("""\bbangre\b""") to "Lycée Privé Bangré",
+        Regex("""\b(?:lycee|college|ceg).*boussouma\b""") to "Lycée Départemental de Boussouma",
+        Regex("""\b(?:lycee|college|ceg).*barsalogho\b""") to "Lycée Départemental de Barsalogho",
+        Regex("""\b(?:lycee|college|ceg).*pissila\b""") to "Lycée Départemental de Pissila",
+        Regex("""\b(?:lycee|college|ceg).*\bmane\b""") to "Lycée Départemental de Mané",
+        Regex("""\b(?:lycee|college|ceg).*korsimoro\b""") to "Lycée Départemental de Korsimoro",
+        Regex("""\bphilippe\s+zinda\b|\bzinda\s+kabore\b""") to "Lycée Philippe Zinda Kaboré",
+        Regex("""\bbogodogo\b|\blbo\b""") to "Lycée Bogodogo (LBO)",
+        Regex("""\bmixte\s+de\s+gounghin\b|\blycee.*gounghin\b""") to "Lycée Mixte de Gounghin",
+        Regex("""\bde\s+la\s+salle\b|\bjean[\s-]?baptiste\s+de\s+la\s+salle\b""") to "Collège Saint Jean-Baptiste de la Salle",
+        Regex("""\bnelson\s+mandela\b""") to "Lycée Nelson Mandela",
+        Regex("""\bouezzin\s+coulibaly\b""") to "Lycée Ouezzin Coulibaly (LOC)",
+        Regex("""\bltnasl\b|\bsangoule\s+lamizana\b""") to "Lycée Technique National Aboubacar Sangoulé Lamizana (LTNASL)",
+        Regex("""\bpmk\b|\bprytanee\s+militaire\b""") to "Prytanée Militaire du Kadiogo (PMK)",
+        Regex("""\bmarien\s+ngouabi\b""") to "Lycée Marien Ngouabi",
+        Regex("""\bbambata\b""") to "Lycée Municipal Bambata",
+        Regex("""\bnaba\s+piiga\b""") to "Lycée Naba Piiga",
+        Regex("""\bprovincial\s+de\s+koudougou\b""") to "Lycée Provincial de Koudougou"
+    )
+    private val GENERIC_SCHOOL_LINE_REGEX = Regex(
+        """(?i)\b(?:(?:lyc[ée]e|coll[èe]ge|c\.?e\.?g\.?|complexe\s+scolaire|groupe\s+scolaire|institut\s+(?:technique|professionnel|polytechnique|sup[ée]rieur|priv[ée]|scolaire|de)?|prytan[ée]e|[ée]cole\s+(?:nationale|sup[ée]rieure|priv[ée]e|technique|professionnelle|primaire))\b[^|\r\n]{2,80})"""
+    )
+    private val LABEL_PREFIX_REGEX = Regex("""(?i)^(?:[ée]tablissement|ecole|nom\s+de\s+l'[ée]tablissement)\s*[:\-]\s*(.+)$""")
+    private val SCHOOL_BULLET_PREFIX_REGEX = Regex("""^[•\-*|\s]+""")
+    private val SCHOOL_METADATA_SPLIT_REGEX = Regex("""(?i)\s+(?:ann[ée]e\s+scolaire|classe|niveau|mati[èe]re|dur[ée]e|coef|date|devoir|composition|[ée]preuve)\b""")
+
+    private val SUBJECT_WORD_REGEXES: List<Pair<Regex, String>> = listOf(
+        Regex("""\belectrotechnique\b""") to "Électrotechnique",
+        Regex("""\b(?:schema\s+electrique|automatisme)\b""") to "Schéma / Auto",
+        Regex("""\belectronique(?:\s+et\s+systemes)?\b""") to "Électronique & Systèmes",
+        Regex("""\b(?:construction\s+mecanique|genie\s+mecanique|mecanique\s+appliquee)\b""") to "Construction & Génie Mécanique",
+        Regex("""\bgenie\s+civil\b""") to "Génie Civil & Bâtiment",
+        Regex("""\b(?:dessin\s+technique|dessin\s+industriel|cao|dao)\b""") to "Dessin industriel",
+        Regex("""\b(?:mecanique\s+automobile|mecanique\s+auto)\b""") to "Mécanique Automobile",
+        Regex("""\b(?:comptabilite|compta)\b""") to "Comptabilité & Finance",
+        Regex("""\b(?:secretariat|bureautique)\b""") to "Secrétariat & Bureautique",
+        Regex("""\b(?:economie\s+d'entreprise|organisation\s+des\s+entreprises)\b""") to "Économie d'Entreprise",
+        Regex("""\b(?:topographie|travaux\s+publics)\b""") to "Topographie & Travaux Publics",
+        Regex("""\benergies?\s+renouvelables?\b""") to "Énergies Renouvelables",
+        Regex("""\b(?:svt|sciences?\s+de\s+la\s+vie(?:\s+et\s+de\s+la\s+terre)?)\b""") to "SVT (Sciences de la Vie et de la Terre)",
+        Regex("""\b(?:physique[\s-]+chimie|sciences?\s+physiques?|spc|pc)\b""") to "Physique-Chimie (PC)",
+        Regex("""\b(?:mathematiques?|maths?|mths)\b""") to "Mathématiques (MTHS)",
+        Regex("""\b(?:francais|dictee)\b""") to "Français (FR)",
+        Regex("""\b(?:histoire[\s-]+geographie|hist[\s-]+geo|hg)\b""") to "Histoire-Géographie (HG)",
+        Regex("""\b(?:philosophie|philo)\b""") to "Philosophie",
+        Regex("""\b(?:anglais|english|ang)\b""") to "Anglais (ANG)",
+        Regex("""\b(?:allemand|deutsch|german)\b""") to "Allemand",
+        Regex("""\b(?:education\s+civique|ecm|civisme)\b""") to "Éducation Civique (EC)",
+        Regex("""\b(?:economie|s\.e\.s)\b""") to "Économie",
+        Regex("""\b(?:gestion|management|marketing)\b""") to "Gestion",
+        Regex("""\bdroit(?:\s+commercial|\s+du\s+travail|\s+civil)?\b""") to "Droit",
+        Regex("""\btechnologie\b""") to "Technologie",
+        Regex("""\b(?:informatique|algorithme|programmation|tic)\b""") to "Informatique",
+        Regex("""\b(?:eps|education\s+physique)\b""") to "EPS",
+        // Pass 2 fallbacks
+        Regex("""\b(?:moteur\s+asynchrone|transformateur|courant\s+alternatif|triphase)\b""") to "Électrotechnique",
+        Regex("""\bgrafcet\b""") to "Schéma / Auto",
+        Regex("""\b(?:transistor|amplificateur|diode|microcontroleur|porte\s+logique)\b""") to "Électronique & Systèmes",
+        Regex("""\b(?:resistance\s+des\s+materiaux|rdm)\b""") to "Construction & Génie Mécanique",
+        Regex("""\b(?:beton\s+arme|coffrage|ferraillage|maconnerie)\b""") to "Génie Civil & Bâtiment",
+        Regex("""\b(?:projection\s+orthogonale|coupe\s+et\s+section|autocad)\b""") to "Dessin industriel",
+        Regex("""\b(?:journal\s+comptable|grand\s+livre|tresorerie)\b""") to "Comptabilité & Finance",
+        Regex("""\b(?:biologie|geologie|genetique|immunologie|photosynthese)\b""") to "SVT (Sciences de la Vie et de la Terre)",
+        Regex("""\b(?:physique|chimie|electrocinetique|mecanique\s+du\s+point|optique|acido[\s-]+basique|ox[iy]do[\s-]+reduction|moles?)\b""") to "Physique-Chimie (PC)",
+        Regex("""\b(?:algebre|geometrie|trigonometrie|arithmetique|equations?|inequations?|probabilites|logarithme|integrales?|nombre\s+complexe)\b""") to "Mathématiques (MTHS)",
+        Regex("""\b(?:orthographe|grammaire|conjugaison|commentaire\s+compose|contraction\s+de\s+texte|essai\s+litteraire|syntaxe)\b""") to "Français (FR)",
+        Regex("""\b(?:histoire|geographie|decolonisation|guerre\s+froide|climatologie|demographie)\b""") to "Histoire-Géographie (HG)",
+        Regex("""\b(?:metaphysique|epistemologie|ethique|conscience\s+et\s+inconscient)\b""") to "Philosophie",
+        Regex("""\breading\s+comprehension\b""") to "Anglais (ANG)",
+        Regex("""\bleseverstehen\b""") to "Allemand",
+        Regex("""\b(?:capteur|actionneur)\b""") to "Technologie"
+    )
+
+    private val WORD_PATTERN_CACHE = object : LinkedHashMap<String, Regex>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean = size > 128
+    }
+
+    private val GRADES_CACHE = object : LinkedHashMap<String, List<String>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > 512
+    }
+
+    private fun cachedWordRegex(pattern: String): Regex = synchronized(WORD_PATTERN_CACHE) {
+        WORD_PATTERN_CACHE.getOrPut(pattern) { Regex("""\b(?:$pattern)\b""") }
     }
 
     /**
@@ -136,34 +300,34 @@ object OcrScannerHelper {
 
         var text = raw
             // Rejoin hyphenated line breaks (e.g. géo- \n métrie -> géométrie)
-            .replace(Regex("""([a-zA-ZÀ-ÿ]+)-\s*[\r\n]+\s*([a-zA-ZÀ-ÿ]+)"""), "$1$2")
+            .replace(HYPHEN_BREAK_REGEX, "$1$2")
             // Rejoin common French school words accidentally split by OCR spacing
-            .replace(Regex("""(?i)\bÉpreuv\s+e\b"""), "Épreuve")
-            .replace(Regex("""(?i)\bEpreuv\s+e\b"""), "Épreuve")
-            .replace(Regex("""(?i)\bExerc\s+ice\b"""), "Exercice")
-            .replace(Regex("""(?i)\bExerc\s+ices\b"""), "Exercices")
-            .replace(Regex("""(?i)\bquest\s+ion\b"""), "question")
-            .replace(Regex("""(?i)\bquest\s+ions\b"""), "questions")
-            .replace(Regex("""(?i)\bdevo\s+ir\b"""), "devoir")
-            .replace(Regex("""(?i)\bsolut\s+ion\b"""), "solution")
-            .replace(Regex("""(?i)\bBurki\s+na\b"""), "Burkina")
-            .replace(Regex("""(?i)\bFas\s+o\b"""), "Faso")
-            .replace(Regex("""(?i)\bMathemati\s+ques\b"""), "Mathématiques")
-            .replace(Regex("""(?i)\bMathémati\s+ques\b"""), "Mathématiques")
-            .replace(Regex("""(?i)\bPhysi\s+que\b"""), "Physique")
-            .replace(Regex("""(?i)\bChimi\s+e\b"""), "Chimie")
-            .replace(Regex("""(?i)\bcoeff\s+icient\b"""), "coefficient")
-            .replace(Regex("""(?i)\btrimest\s+re\b"""), "trimestre")
-            .replace(Regex("""(?i)\bcompos\s+ition\b"""), "composition")
-            .replace(Regex("""(?i)\bdissert\s+ation\b"""), "dissertation")
-            .replace(Regex("""(?i)\bcorrig\s+é\b"""), "corrigé")
+            .replace(CLEAN_EPREUVE_ACCENT_REGEX, "Épreuve")
+            .replace(CLEAN_EPREUVE_PLAIN_REGEX, "Épreuve")
+            .replace(CLEAN_EXERCICE_REGEX, "Exercice")
+            .replace(CLEAN_EXERCICES_REGEX, "Exercices")
+            .replace(CLEAN_QUESTION_REGEX, "question")
+            .replace(CLEAN_QUESTIONS_REGEX, "questions")
+            .replace(CLEAN_DEVOIR_REGEX, "devoir")
+            .replace(CLEAN_SOLUTION_REGEX, "solution")
+            .replace(CLEAN_BURKINA_REGEX, "Burkina")
+            .replace(CLEAN_FASO_REGEX, "Faso")
+            .replace(CLEAN_MATH_PLAIN_REGEX, "Mathématiques")
+            .replace(CLEAN_MATH_ACCENT_REGEX, "Mathématiques")
+            .replace(CLEAN_PHYSIQUE_REGEX, "Physique")
+            .replace(CLEAN_CHIMIE_REGEX, "Chimie")
+            .replace(CLEAN_COEFF_REGEX, "coefficient")
+            .replace(CLEAN_TRIMESTRE_REGEX, "trimestre")
+            .replace(CLEAN_COMPO_REGEX, "composition")
+            .replace(CLEAN_DISSERT_REGEX, "dissertation")
+            .replace(CLEAN_CORRIGE_REGEX, "corrigé")
 
         // Clean repeated pipes or margin scan noise
         text = text.lines()
             .map { line ->
                 line.trim()
-                    .replace(Regex("""^[|l1~•\-_–—\s]{1,3}"""), "")
-                    .replace(Regex("""[|~§•\-_–—\s]{1,3}$"""), "")
+                    .replace(LINE_LEAD_NOISE_REGEX, "")
+                    .replace(LINE_TRAIL_NOISE_REGEX, "")
                     .trim()
             }
             .filter { it.isNotBlank() }
@@ -172,47 +336,10 @@ object OcrScannerHelper {
         return text
     }
 
-    /**
-     * Accurate analysis of extracted text:
-     * - Does NOT invent titles, classes, subjects, or descriptions if missing!
-     * - Synthesizes a real, concise, informative description based on the actual document topics.
-     */
-    fun analyzeExtractedText(rawText: String): OcrAnalysisResult {
-        if (rawText.isBlank()) {
-            return OcrAnalysisResult(
-                fullExtractedText = "",
-                suggestedTitle = "",
-                suggestedGrade = "",
-                suggestedSubject = "",
-                suggestedDocType = "Sujet",
-                suggestedCategory = "Général",
-                suggestedYear = Calendar.getInstance().get(Calendar.YEAR),
-                suggestedDescription = "",
-                isExamOrHomework = false,
-                confidenceNotes = "Aucun texte détecté."
-            )
-        }
-
-        val lowerText = rawText.lowercase()
-            .replace("é", "e")
-            .replace("è", "e")
-            .replace("ê", "e")
-            .replace("ë", "e")
-            .replace("à", "a")
-            .replace("â", "a")
-            .replace("ç", "c")
-            .replace("ô", "o")
-            .replace("ù", "u")
-            .replace("û", "u")
-
-        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-
-        // 1. Year Detection (e.g. 2018 - 2028)
-        val yearRegex = """\b(20[1-3][0-9])\b""".toRegex()
-        val detectedYear = yearRegex.find(rawText)?.value?.toIntOrNull() ?: currentYear
-
-        // Token clean-up for space-separated acronyms e.g. "s v t" -> "svt", "p c" -> "pc"
-        val normalizedOcrText = lowerText
+    internal fun normalizeAsciiLower(input: String): String {
+        val decomposed = java.text.Normalizer.normalize(input.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(DIACRITICS_REGEX, "")
+        return decomposed
             .replace("s v t", "svt")
             .replace("s.v.t", "svt")
             .replace("s-v-t", "svt")
@@ -226,253 +353,438 @@ object OcrScannerHelper {
             .replace("h-g", "hg")
             .replace("e c m", "ecm")
             .replace("e.c.m", "ecm")
+    }
 
-        // 2. Class / Grade Level Detection (Comprehensive & Precise)
-        var grade = ""
-        when {
-            // Technical Terminales
-            normalizedOcrText.contains("terminale f1") || normalizedOcrText.contains("tle f1") || normalizedOcrText.contains("bac f1") -> grade = "Terminale F1"
-            normalizedOcrText.contains("terminale f2") || normalizedOcrText.contains("tle f2") || normalizedOcrText.contains("bac f2") -> grade = "Terminale F2"
-            normalizedOcrText.contains("terminale f3") || normalizedOcrText.contains("tle f3") || normalizedOcrText.contains("bac f3") -> grade = "Terminale F3"
-            normalizedOcrText.contains("terminale f4") || normalizedOcrText.contains("tle f4") || normalizedOcrText.contains("bac f4") -> grade = "Terminale F4"
-            normalizedOcrText.contains("terminale g1") || normalizedOcrText.contains("tle g1") || normalizedOcrText.contains("bac g1") -> grade = "Terminale G1"
-            normalizedOcrText.contains("terminale g2") || normalizedOcrText.contains("tle g2") || normalizedOcrText.contains("bac g2") -> grade = "Terminale G2"
-            normalizedOcrText.contains("terminale c") || normalizedOcrText.contains("tle c") || normalizedOcrText.contains("bac c") -> grade = "Terminale C"
-            normalizedOcrText.contains("terminale d") || normalizedOcrText.contains("tle d") || normalizedOcrText.contains("bac d") -> grade = "Terminale D"
-            normalizedOcrText.contains("terminale a") || normalizedOcrText.contains("tle a") || normalizedOcrText.contains("bac a") -> grade = "Terminale A"
-            normalizedOcrText.contains("terminale tech") || normalizedOcrText.contains("tle tech") || normalizedOcrText.contains("bac tech") -> grade = "Terminale Technique"
-            normalizedOcrText.contains("terminale") || normalizedOcrText.contains("tle") || normalizedOcrText.contains("t le") -> grade = "Terminale"
+    private fun normalizeLevelPrefix(rawPrefix: String): String {
+        val p = rawPrefix.lowercase().trim().replace(".", "")
+        return when {
+            p.startsWith("term") || p == "tle" || p == "bac" -> "Terminale"
+            p.startsWith("1") || p.startsWith("prem") -> "1ère"
+            p.startsWith("2") || p.startsWith("sec") -> "2nde"
+            else -> ""
+        }
+    }
 
-            // Technical 1ères
-            normalizedOcrText.contains("1ere f1") || normalizedOcrText.contains("1ère f1") || normalizedOcrText.contains("1e f1") || normalizedOcrText.contains("premiere f1") -> grade = "1ère F1"
-            normalizedOcrText.contains("1ere f2") || normalizedOcrText.contains("1ère f2") || normalizedOcrText.contains("1e f2") || normalizedOcrText.contains("premiere f2") -> grade = "1ère F2"
-            normalizedOcrText.contains("1ere f3") || normalizedOcrText.contains("1ère f3") || normalizedOcrText.contains("1e f3") || normalizedOcrText.contains("premiere f3") -> grade = "1ère F3"
-            normalizedOcrText.contains("1ere f4") || normalizedOcrText.contains("1ère f4") || normalizedOcrText.contains("1e f4") || normalizedOcrText.contains("premiere f4") -> grade = "1ère F4"
-            normalizedOcrText.contains("1ere g1") || normalizedOcrText.contains("1ère g1") || normalizedOcrText.contains("1e g1") || normalizedOcrText.contains("premiere g1") -> grade = "1ère G1"
-            normalizedOcrText.contains("1ere g2") || normalizedOcrText.contains("1ère g2") || normalizedOcrText.contains("1e g2") || normalizedOcrText.contains("premiere g2") -> grade = "1ère G2"
-            normalizedOcrText.contains("1ere c") || normalizedOcrText.contains("1ère c") || normalizedOcrText.contains("1e c") || normalizedOcrText.contains("premiere c") -> grade = "1ère C"
-            normalizedOcrText.contains("1ere d") || normalizedOcrText.contains("1ère d") || normalizedOcrText.contains("1e d") || normalizedOcrText.contains("premiere d") -> grade = "1ère D"
-            normalizedOcrText.contains("1ere a") || normalizedOcrText.contains("1ère a") || normalizedOcrText.contains("1e a") || normalizedOcrText.contains("premiere a") -> grade = "1ère A"
-            normalizedOcrText.contains("1ere tech") || normalizedOcrText.contains("1ère tech") || normalizedOcrText.contains("1e tech") -> grade = "1ère Technique"
-            normalizedOcrText.contains("1ere") || normalizedOcrText.contains("1ère") || normalizedOcrText.contains("1er") || normalizedOcrText.contains("1e ") || normalizedOcrText.contains("1eme") || normalizedOcrText.contains("premiere") -> grade = "1ère"
+    private fun normalizeSeriesToken(rawSeries: String): String {
+        val s = rawSeries.uppercase().replace(WHITESPACE_REGEX, "")
+        return when {
+            s == "A" || s == "A4" || s == "A1" || s == "A2" -> "A"
+            s == "C" -> "C"
+            s == "D" -> "D"
+            s in setOf("F1", "F2", "F3", "F4", "G1", "G2", "AB3") -> s
+            else -> ""
+        }
+    }
 
-            // 2nde
-            normalizedOcrText.contains("2nde c") || normalizedOcrText.contains("seconde c") || normalizedOcrText.contains("2nd c") || normalizedOcrText.contains("2de c") -> grade = "2nde C"
-            normalizedOcrText.contains("2nde a") || normalizedOcrText.contains("seconde a") || normalizedOcrText.contains("2nd a") || normalizedOcrText.contains("2de a") -> grade = "2nde A"
-            normalizedOcrText.contains("2nde ab3") || normalizedOcrText.contains("2nde tech") || normalizedOcrText.contains("2nde t") || normalizedOcrText.contains("seconde tech") -> grade = "2nde Technique"
-            normalizedOcrText.contains("2nde") || normalizedOcrText.contains("seconde") || normalizedOcrText.contains("2nd") || normalizedOcrText.contains("2de") -> grade = "2nde"
+    private fun combineLevelAndSeries(levelPrefix: String, seriesToken: String): String {
+        if (levelPrefix.isBlank()) return ""
+        return when {
+            seriesToken.isBlank() -> levelPrefix
+            levelPrefix == "2nde" && seriesToken == "D" -> "2nde C"
+            levelPrefix == "2nde" && seriesToken in setOf("F1", "F2", "F3", "F4", "G1", "G2") -> "2nde Technique"
+            else -> "$levelPrefix $seriesToken"
+        }
+    }
 
-            // 3e & BEPC
-            normalizedOcrText.contains("3e") || normalizedOcrText.contains("3eme") || normalizedOcrText.contains("3em") || normalizedOcrText.contains("troisieme") || normalizedOcrText.contains("bepc") -> grade = "3e"
-
-            // 4e, 5e, 6e
-            normalizedOcrText.contains("4e") || normalizedOcrText.contains("4eme") || normalizedOcrText.contains("4em") || normalizedOcrText.contains("quatrieme") -> grade = "4e"
-            normalizedOcrText.contains("5e") || normalizedOcrText.contains("5eme") || normalizedOcrText.contains("5em") || normalizedOcrText.contains("cinquieme") -> grade = "5e"
-            normalizedOcrText.contains("6e") || normalizedOcrText.contains("6eme") || normalizedOcrText.contains("6em") || normalizedOcrText.contains("sixieme") -> grade = "6e"
-
-            // BEP & CAP
-            normalizedOcrText.contains("bep 1") || normalizedOcrText.contains("bep1") -> grade = "BEP 1"
-            normalizedOcrText.contains("bep 2") || normalizedOcrText.contains("bep2") -> grade = "BEP 2"
-            normalizedOcrText.contains("bep") -> grade = "BEP"
-            normalizedOcrText.contains("cap 1") || normalizedOcrText.contains("cap1") -> grade = "CAP 1"
-            normalizedOcrText.contains("cap 2") || normalizedOcrText.contains("cap2") -> grade = "CAP 2"
-            normalizedOcrText.contains("cap") -> grade = "CAP"
-            normalizedOcrText.contains("bts") -> grade = "BTS 1"
+    /**
+     * Extracts ALL classes and series from a title, filename, or scanned/PDF OCR text.
+     * Supports multi-class/multi-series declarations like:
+     * "Terminale C et D", "1ère C & D", "Devoir Maths C et D", "3e et 4e", "BEP 1 et BEP 2".
+     * Uses strict word boundaries (\b) so phrases like "est le", "soit le", "1er trimestre", "capable"
+     * NEVER falsely match "Terminale", "1ère", or "CAP".
+     */
+    fun extractGradesFromText(
+        rawText: String,
+        fallbackBaseGrade: String? = null
+    ): List<String> {
+        if (rawText.isBlank()) return emptyList()
+        if (fallbackBaseGrade == null && rawText.length <= 240) {
+            synchronized(GRADES_CACHE) {
+                GRADES_CACHE[rawText]?.let { return it }
+            }
         }
 
-        // 3. Subject Detection (Tolerates SVT, S V T, math, mat, mathematique, sciences pc, pc, spc, etc.)
+        val allLines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val explicitHeaderLines = allLines.filterIndexed { idx, line ->
+            val normLine = normalizeAsciiLower(line)
+            idx < 14 || HEADER_HINT_REGEX.containsMatchIn(normLine)
+        }
+        val headerZone = if (explicitHeaderLines.isNotEmpty()) explicitHeaderLines.joinToString("\n") else rawText
+
+        val fromHeader = extractGradesFromZone(headerZone, isTitleOrHeader = true, fallbackBaseGrade = fallbackBaseGrade)
+        val result = if (fromHeader.isNotEmpty()) {
+            fromHeader
+        } else if (headerZone.length < rawText.length) {
+            extractGradesFromZone(rawText, isTitleOrHeader = false, fallbackBaseGrade = fallbackBaseGrade)
+        } else {
+            emptyList()
+        }
+
+        if (fallbackBaseGrade == null && rawText.length <= 240) {
+            synchronized(GRADES_CACHE) {
+                GRADES_CACHE[rawText] = result
+            }
+        }
+        return result
+    }
+
+    /**
+     * Lightweight title-only grade extractor for live form updates when typing a title like "Maths C et D".
+     */
+    fun extractGradesFromTitle(
+        titleText: String,
+        currentSelectedGrades: List<String> = emptyList()
+    ): List<String> {
+        if (titleText.isBlank()) return emptyList()
+        val existingBase = currentSelectedGrades.firstOrNull {
+            it.startsWith("Terminale") || it.startsWith("1ère") || it.startsWith("2nde")
+        }
+        return extractGradesFromZone(titleText, isTitleOrHeader = true, fallbackBaseGrade = existingBase)
+    }
+
+    private fun extractGradesFromZone(
+        zoneText: String,
+        isTitleOrHeader: Boolean,
+        fallbackBaseGrade: String?
+    ): List<String> {
+        val norm = normalizeAsciiLower(zoneText)
+            // Keep punctuation useful for separating series/classes while normalizing weird dashes/slashes
+            .replace("–", "-")
+            .replace("—", "-")
+        val results = linkedSetOf<String>()
+
+        // 1. Multi-series attached to an explicit class: e.g., "Terminale C et D", "Tle C & D", "1ère A, C et D", "2nde A / C"
+        for (match in MULTI_SERIES_LEVEL_REGEX.findAll(norm)) {
+            val level = normalizeLevelPrefix(match.groupValues[1])
+            if (level.isNotBlank()) {
+                for (gIdx in 2..4) {
+                    val s = normalizeSeriesToken(match.groupValues.getOrElse(gIdx) { "" })
+                    if (s.isNotBlank()) {
+                        results.add(combineLevelAndSeries(level, s))
+                    }
+                }
+            }
+        }
+
+        // 2. Multi-number technical classes: "BEP 1 et 2", "CAP 1 & 2", "Bac Pro 1 et 2"
+        for (match in MULTI_BEP_REGEX.findAll(norm)) {
+            for (gIdx in 1..3) {
+                val num = match.groupValues.getOrElse(gIdx) { "" }
+                if (num.isNotBlank()) results.add("BEP $num")
+            }
+        }
+        for (match in MULTI_CAP_REGEX.findAll(norm)) {
+            for (gIdx in 1..2) {
+                val num = match.groupValues.getOrElse(gIdx) { "" }
+                if (num.isNotBlank()) results.add("CAP $num")
+            }
+        }
+        for (match in MULTI_BAC_PRO_REGEX.findAll(norm)) {
+            for (gIdx in 1..2) {
+                val num = match.groupValues.getOrElse(gIdx) { "" }
+                if (num.isNotBlank()) results.add("Bac Pro $num")
+            }
+        }
+
+        // 3. Single explicit level + series: "Terminale D", "Tle F3", "1ère C", "2nde A", "Bac D"
+        for (match in SINGLE_SERIES_LEVEL_REGEX.findAll(norm)) {
+            val rawLevel = match.groupValues[1]
+            val rawSeries = match.groupValues[2].replace(" ", "")
+            // Guard: "1ere annee" is handled by negative lookahead; also guard "terminale pro" -> Bac Pro
+            if (rawSeries.startsWith("pro")) {
+                results.add("Bac Pro 2")
+                continue
+            }
+            val level = normalizeLevelPrefix(rawLevel)
+            if (level.isNotBlank()) {
+                if (rawSeries.startsWith("tech")) {
+                    results.add("$level Technique")
+                } else {
+                    val s = normalizeSeriesToken(rawSeries)
+                    if (s.isNotBlank()) results.add(combineLevelAndSeries(level, s))
+                }
+            }
+        }
+
+        // 4. Standalone series pairs WITHOUT explicit level prefix (e.g., "Devoir de Maths C et D", "Séries C & D", "C/D", "F2 et F3")
+        // Reject geometry statements like "points C et D" or "droites A et C" or "triangle ABC"
+        val sanitizedForStandaloneSeries = norm.replace(GEOMETRY_PAIR_SANITATION_REGEX, " ")
+
+        val detectedStandaloneSeries = linkedSetOf<String>()
+        for (m in EXPLICIT_KW_MULTI_SERIES_REGEX.findAll(sanitizedForStandaloneSeries)) {
+            for (gIdx in 1..3) {
+                val s = normalizeSeriesToken(m.groupValues.getOrElse(gIdx) { "" })
+                if (s.isNotBlank()) detectedStandaloneSeries.add(s)
+            }
+        }
+        if (isTitleOrHeader) {
+            for (m in IMPLICIT_PAIR_REGEX.findAll(sanitizedForStandaloneSeries)) {
+                for (gIdx in 1 until m.groupValues.size) {
+                    val s = normalizeSeriesToken(m.groupValues[gIdx])
+                    if (s.isNotBlank()) detectedStandaloneSeries.add(s)
+                }
+            }
+            // Single explicit "Série D" / "Série C" / "Série F3" without level prefix
+            for (m in SINGLE_KW_SERIES_REGEX.findAll(sanitizedForStandaloneSeries)) {
+                val s = normalizeSeriesToken(m.groupValues[1])
+                if (s.isNotBlank()) detectedStandaloneSeries.add(s)
+            }
+        }
+
+        if (detectedStandaloneSeries.isNotEmpty()) {
+            val baseInText = when {
+                BASE_1ERE_REGEX.containsMatchIn(norm) -> "1ère"
+                BASE_2NDE_REGEX.containsMatchIn(norm) -> "2nde"
+                BASE_TLE_REGEX.containsMatchIn(norm) -> "Terminale"
+                !fallbackBaseGrade.isNullOrBlank() && fallbackBaseGrade.startsWith("1ère") -> "1ère"
+                !fallbackBaseGrade.isNullOrBlank() && fallbackBaseGrade.startsWith("2nde") -> "2nde"
+                else -> "Terminale"
+            }
+            for (s in detectedStandaloneSeries) {
+                val combined = combineLevelAndSeries(baseInText, s)
+                if (combined.isNotBlank() && results.none { it.equals(combined, ignoreCase = true) }) {
+                    results.add(combined)
+                }
+            }
+        }
+
+        // 5. Explicit College & Vocational Levels (strict \b word boundaries + negative lookaheads!)
+        val hasBepc = GRADE_BEPC_REGEX.containsMatchIn(norm)
+        if (GRADE_3E_REGEX.containsMatchIn(norm) || hasBepc) {
+            results.add("3e")
+        }
+        if (GRADE_4E_REGEX.containsMatchIn(norm)) {
+            results.add("4e")
+        }
+        if (GRADE_5E_REGEX.containsMatchIn(norm)) {
+            results.add("5e")
+        }
+        if (GRADE_6E_REGEX.containsMatchIn(norm)) {
+            results.add("6e")
+        }
+
+        // BEP (note \bbep\b never matches "bepc"!)
+        GRADE_BEP_NUM_REGEX.findAll(norm).forEach { m ->
+            results.add("BEP ${m.groupValues[1]}")
+        }
+        if (results.none { it.startsWith("BEP") } && GRADE_BEP_PLAIN_REGEX.containsMatchIn(norm)) {
+            results.add("BEP 1")
+        }
+
+        // CAP (\bcap\b never matches "capable", "capacité", "capitale"!)
+        GRADE_CAP_NUM_REGEX.findAll(norm).forEach { m ->
+            results.add("CAP ${m.groupValues[1]}")
+        }
+        if (results.none { it.startsWith("CAP") } && GRADE_CAP_PLAIN_REGEX.containsMatchIn(norm)) {
+            results.add("CAP 1")
+        }
+
+        // Bac Pro
+        GRADE_BACPRO_NUM_REGEX.findAll(norm).forEach { m ->
+            results.add("Bac Pro ${m.groupValues[1]}")
+        }
+        if (results.none { it.startsWith("Bac Pro") } && GRADE_BACPRO_PLAIN_REGEX.containsMatchIn(norm)) {
+            results.add("Bac Pro 1")
+        }
+
+        // BTS / Licence
+        GRADE_BTS_NUM_REGEX.findAll(norm).forEach { m ->
+            results.add("BTS ${m.groupValues[1]}")
+        }
+        if (results.none { it.startsWith("BTS") } && GRADE_BTS_PLAIN_REGEX.containsMatchIn(norm)) {
+            results.add("BTS 1")
+        }
+        if (GRADE_LICENCE_REGEX.containsMatchIn(norm)) {
+            results.add("Licence")
+        }
+
+        // 6. Plain Lycée levels ONLY if no series-specific version of that level was already captured
+        if (results.none { it.startsWith("2nde") } && PLAIN_2NDE_REGEX.containsMatchIn(norm)) {
+            results.add("2nde")
+        }
+        if (results.none { it.startsWith("1ère") } && PLAIN_1ERE_REGEX.containsMatchIn(norm)) {
+            results.add("1ère")
+        }
+        val hasExplicitTerminaleToken = BASE_TLE_REGEX.containsMatchIn(norm)
+        val hasExplicitBacToken = PLAIN_BAC_REGEX.containsMatchIn(norm) &&
+            !NON_EXAM_BAC_REGEX.containsMatchIn(norm)
+        if (results.none { it.startsWith("Terminale") } &&
+            (hasExplicitTerminaleToken || (hasExplicitBacToken && results.isEmpty()))
+        ) {
+            results.add("Terminale")
+        }
+
+        return results.toList()
+    }
+
+    /**
+     * Extracts the school/institution name (établissement) from scanned or PDF headers.
+     * Combines known Burkina Faso school signatures (strict word boundaries) with a generic
+     * header-line extractor matching Lycée, Collège, CEG, Institut, Groupe Scolaire, etc.
+     */
+    fun extractSchoolFromText(rawText: String): String {
+        if (rawText.isBlank()) return ""
+        val lines = rawText.lines().map { it.trim() }.filter { it.length in 4..120 }
+        val topHeader = lines.take(20).joinToString("\n")
+        val normHeader = normalizeAsciiLower(topHeader)
+
+        // 1. Named Burkina Faso establishments (strict boundaries — avoids substring false positives like "mane" in "semaine")
+        for ((pattern, canonicalName) in KNOWN_SCHOOL_PATTERNS) {
+            if (pattern.containsMatchIn(normHeader)) {
+                return canonicalName
+            }
+        }
+
+        // 2. Generic header line extractor (Lycée ..., Collège ..., CEG ..., Groupe Scolaire ..., Institut ..., Établissement : ...)
+        for (line in lines.take(22)) {
+            val cleanedLine = line.replace(SCHOOL_BULLET_PREFIX_REGEX, "").trim()
+            val normL = normalizeAsciiLower(cleanedLine)
+
+            // Skip administrative lines that are NOT an establishment name
+            if (normL.startsWith("ministere") || normL.startsWith("direction") ||
+                normL.startsWith("region") || normL.startsWith("province") ||
+                normL.startsWith("annee scolaire") || normL.startsWith("burkina")
+            ) {
+                continue
+            }
+
+            val labelMatch = LABEL_PREFIX_REGEX.find(cleanedLine)
+            val candidateRaw = if (labelMatch != null) {
+                labelMatch.groupValues[1].trim()
+            } else {
+                GENERIC_SCHOOL_LINE_REGEX.find(cleanedLine)?.value?.trim() ?: ""
+            }
+
+            if (candidateRaw.length >= 6) {
+                // Trim trailing unrelated metadata on the same line
+                var cleaned = candidateRaw
+                    .split(SCHOOL_METADATA_SPLIT_REGEX)
+                    .firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                    .trimEnd('-', ':', ',', ';', '.', '/')
+                    .trim()
+
+                if (cleaned.length < 6) continue
+
+                // Avoid false positives like "Lycée et Collège" alone without a name
+                val words = cleaned.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
+                if (words.size < 2 && !cleaned.uppercase().startsWith("CEG")) continue
+
+                // Convert shouting ALL-CAPS lines into clean Title Case while keeping acronyms uppercase
+                val letters = cleaned.filter { it.isLetter() }
+                val isAllCaps = letters.isNotEmpty() && letters.all { it.isUpperCase() }
+                if (isAllCaps) {
+                    val lowercaseWords = setOf("de", "du", "des", "la", "le", "les", "et", "en", "d'", "l'", "au", "aux", "saint", "sainte")
+                    cleaned = words.mapIndexed { idx, w ->
+                        val lw = w.lowercase()
+                        when {
+                            w.length in 2..6 && lw.removeSuffix(".") in setOf("ceg", "lprk", "lsrk", "lbo", "loc", "pmk", "cpp", "ltnasl", "lsn") -> w.uppercase()
+                            idx > 0 && lw in lowercaseWords -> lw
+                            else -> lw.replaceFirstChar { it.titlecase() }
+                        }
+                    }.joinToString(" ")
+                }
+                return cleaned.take(80)
+            }
+        }
+        return ""
+    }
+
+    /**
+     * Accurate analysis of extracted text:
+     * - Does NOT invent titles, classes, subjects, or descriptions if missing!
+     * - Synthesizes a real, concise, informative description based on the actual document topics.
+     */
+    fun analyzeExtractedText(rawText: String): OcrAnalysisResult {
+        if (rawText.isBlank()) {
+            return OcrAnalysisResult(
+                fullExtractedText = "",
+                suggestedTitle = "",
+                suggestedGrade = "",
+                suggestedGrades = emptyList(),
+                suggestedSubject = "",
+                suggestedDocType = "Sujet",
+                suggestedCategory = "Général",
+                suggestedYear = Calendar.getInstance().get(Calendar.YEAR),
+                suggestedSchool = "",
+                suggestedDescription = "",
+                isExamOrHomework = false,
+                confidenceNotes = "Aucun texte détecté."
+            )
+        }
+
+        val normalizedOcrText = normalizeAsciiLower(rawText)
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+
+        // 1. Year Detection (e.g. 2018 - 2030)
+        val yearRegex = """\b(20[1-3][0-9])\b""".toRegex()
+        val detectedYear = yearRegex.find(rawText)?.value?.toIntOrNull() ?: currentYear
+
+        // 2. Class / Multi-Class / Multi-Series Detection (word-boundary accurate)
+        val detectedGrades = extractGradesFromText(rawText)
+        val grade = detectedGrades.joinToString(" • ")
+
+        // 3. Subject Detection (header-weighted + strict \b boundaries on short acronyms)
+        val headerSample = normalizeAsciiLower(rawText.lines().take(15).joinToString("\n"))
+        fun hasWord(pattern: String, text: String = normalizedOcrText): Boolean =
+            cachedWordRegex(pattern).containsMatchIn(text)
+
         var subject = ""
-        when {
-            // SVT
-            normalizedOcrText.contains("svt") || normalizedOcrText.contains("sciences de la vie") || 
-            normalizedOcrText.contains("vie et de la terre") || normalizedOcrText.contains("biologie") || 
-            normalizedOcrText.contains("geologie") || normalizedOcrText.contains("genetique") || 
-            normalizedOcrText.contains("immunologie") || normalizedOcrText.contains("reproduction") -> {
-                subject = "SVT (Sciences de la Vie et de la Terre)"
-            }
-
-            // Électrotechnique & Schémas
-            normalizedOcrText.contains("electrotechnique") || normalizedOcrText.contains("schema electrique") || 
-            normalizedOcrText.contains("moteur asynchrone") || normalizedOcrText.contains("transformateur") || 
-            normalizedOcrText.contains("courant alternatif") || normalizedOcrText.contains("automatisme") || 
-            normalizedOcrText.contains("grafcet") -> {
-                subject = "Électrotechnique & Schémas"
-            }
-
-            // Électronique & Systèmes
-            normalizedOcrText.contains("electronique") || normalizedOcrText.contains("transistor") || 
-            normalizedOcrText.contains("amplificateur") || normalizedOcrText.contains("diode") || 
-            normalizedOcrText.contains("microcontroleur") -> {
-                subject = "Électronique & Systèmes"
-            }
-
-            // Construction & Génie Mécanique
-            normalizedOcrText.contains("construction mecanique") || normalizedOcrText.contains("genie mecanique") || 
-            normalizedOcrText.contains("mecanique appliquee") || normalizedOcrText.contains("resistance des materiaux") || 
-            normalizedOcrText.contains("rdm") -> {
-                subject = "Construction & Génie Mécanique"
-            }
-
-            // Génie Civil & Bâtiment
-            normalizedOcrText.contains("genie civil") || normalizedOcrText.contains("batiment") || 
-            normalizedOcrText.contains("beton arme") || normalizedOcrText.contains("coffrage") || 
-            normalizedOcrText.contains("ferraillage") || normalizedOcrText.contains("maconnerie") -> {
-                subject = "Génie Civil & Bâtiment"
-            }
-
-            // Dessin Technique & DAO
-            normalizedOcrText.contains("dessin technique") || normalizedOcrText.contains("dessin industriel") || 
-            normalizedOcrText.contains("projection orthogonale") || normalizedOcrText.contains("coupe et section") || 
-            normalizedOcrText.contains("dao") -> {
-                subject = "Dessin Technique & DAO"
-            }
-
-            // Comptabilité & Finance
-            normalizedOcrText.contains("comptabilite") || normalizedOcrText.contains("compta") || 
-            normalizedOcrText.contains("bilan") || normalizedOcrText.contains("journal comptable") || 
-            normalizedOcrText.contains("grand livre") -> {
-                subject = "Comptabilité & Finance"
-            }
-
-            // Secrétariat & Communication
-            normalizedOcrText.contains("secretariat") || normalizedOcrText.contains("communication d'entreprise") || 
-            normalizedOcrText.contains("correspondance administrative") -> {
-                subject = "Secrétariat & Communication"
-            }
-
-            // Économie d'Entreprise & Droit
-            normalizedOcrText.contains("economie d'entreprise") || normalizedOcrText.contains("droit commercial") || 
-            normalizedOcrText.contains("droit du travail") -> {
-                subject = "Économie d'Entreprise & Droit"
-            }
-
-            // Mécanique Automobile
-            normalizedOcrText.contains("mecanique auto") || normalizedOcrText.contains("moteur diesel") || 
-            normalizedOcrText.contains("moteur essence") || normalizedOcrText.contains("embrayage") -> {
-                subject = "Mécanique Automobile"
-            }
-
-            // Topographie & Travaux Publics
-            normalizedOcrText.contains("topographie") || normalizedOcrText.contains("nivellement") || 
-            normalizedOcrText.contains("travaux publics") -> {
-                subject = "Topographie & Travaux Publics"
-            }
-
-            // Énergies Renouvelables
-            normalizedOcrText.contains("energie solaire") || normalizedOcrText.contains("photovoltaique") || 
-            normalizedOcrText.contains("panneau solaire") || normalizedOcrText.contains("energie renouvelable") -> {
-                subject = "Énergies Renouvelables"
-            }
-
-            // Physique-Chimie (PC / Sciences PC / PCT)
-            normalizedOcrText.contains("physique-chimie") || normalizedOcrText.contains("physique chimie") || 
-            normalizedOcrText.contains("sciences pc") || normalizedOcrText.contains("science pc") || 
-            normalizedOcrText.contains("spc") || normalizedOcrText.contains("pct") || 
-            normalizedOcrText.contains("sciences physiques") || normalizedOcrText.contains("loi ohm") || 
-            normalizedOcrText.contains("solution aqueuse") || normalizedOcrText.contains("oxydoreduction") || 
-            normalizedOcrText.contains("optique") || (normalizedOcrText.contains("pc") && !normalizedOcrText.contains("bepc")) -> {
-                subject = "Physique-Chimie (PC)"
-            }
-
-            // Mathématiques (math, mat, maths, mathematique, mathematiques...)
-            normalizedOcrText.contains("mathematique") || normalizedOcrText.contains("maths") || 
-            normalizedOcrText.contains("math") || normalizedOcrText.contains("mat") || 
-            normalizedOcrText.contains("mth") || normalizedOcrText.contains("algebre") || 
-            normalizedOcrText.contains("geometrie") || normalizedOcrText.contains("thales") || 
-            normalizedOcrText.contains("pythagore") || normalizedOcrText.contains("trigonometrie") || 
-            normalizedOcrText.contains("probabilite") || normalizedOcrText.contains("integrale") || 
-            normalizedOcrText.contains("derivee") -> {
-                subject = "Mathématiques"
-            }
-
-            // Français (fr, frs, francais...)
-            normalizedOcrText.contains("francais") || normalizedOcrText.contains("frs") || 
-            normalizedOcrText.contains("dictee") || normalizedOcrText.contains("grammaire") || 
-            normalizedOcrText.contains("redaction") || normalizedOcrText.contains("dissertation") || 
-            normalizedOcrText.contains("litterature") || normalizedOcrText.contains("commentaire compose") || 
-            normalizedOcrText.contains("texte suivi de questions") -> {
-                subject = "Français"
-            }
-
-            // Histoire-Géographie (hg, histoire, geographie...)
-            normalizedOcrText.contains("histoire") || normalizedOcrText.contains("geographie") || 
-            normalizedOcrText.contains("hg") || normalizedOcrText.contains("histoire-geo") || 
-            normalizedOcrText.contains("histoire geo") -> {
-                subject = "Histoire-Géographie"
-            }
-
-            // Anglais
-            normalizedOcrText.contains("anglais") || normalizedOcrText.contains("english") || 
-            normalizedOcrText.contains("reading comprehension") || normalizedOcrText.contains("grammar test") -> {
-                subject = "Anglais"
-            }
-
-            // Philosophie
-            normalizedOcrText.contains("philosophie") || normalizedOcrText.contains("philo") || 
-            normalizedOcrText.contains("conscience") || normalizedOcrText.contains("descartes") -> {
-                subject = "Philosophie"
-            }
-
-            // Allemand
-            normalizedOcrText.contains("allemand") || normalizedOcrText.contains("deutsch") -> {
-                subject = "Allemand"
-            }
-
-            // Économie & Gestion
-            normalizedOcrText.contains("economie") || normalizedOcrText.contains("gestion") || 
-            normalizedOcrText.contains("ses") -> {
-                subject = "Économie & Gestion"
-            }
-
-            // Informatique
-            normalizedOcrText.contains("informatique") || normalizedOcrText.contains("algorithme") || 
-            normalizedOcrText.contains("programmation") || normalizedOcrText.contains("tic") -> {
-                subject = "Informatique"
-            }
-
-            // Éducation Civique
-            normalizedOcrText.contains("education civique") || normalizedOcrText.contains("ecm") || 
-            normalizedOcrText.contains("civisme") -> {
-                subject = "Éducation Civique"
-            }
+        // First pass: check header/title zone for explicit subject declaration so body mentions don't hijack
+        subject = detectSubjectInNormalizedText(headerSample)
+        if (subject.isBlank()) {
+            subject = detectSubjectInNormalizedText(normalizedOcrText)
         }
 
         // 4. Document Type & Category Detection
         var docType = "Sujet"
         var category = "Général"
+        val lowerText = normalizedOcrText
 
         when {
-            lowerText.contains("corrigé") || lowerText.contains("corrige") || lowerText.contains("solution") -> {
+            hasWord("corriges?|solution|bareme", headerSample) || hasWord("corriges?-types?", lowerText) -> {
                 docType = "Corrigé"
             }
-            lowerText.contains("travaux dirigés") || lowerText.contains("fiche d'exercices") || lowerText.contains("série d'exercices") || lowerText.contains("td n") -> {
+            hasWord("travaux\\s+diriges|fiche\\s+d'exercices|serie\\s+d'exercices", lowerText) ||
+                Regex("""\btd\s*n?\d*\b""").containsMatchIn(headerSample) -> {
                 docType = "Exercices"
             }
-            lowerText.contains("cours") || lowerText.contains("leçon") || lowerText.contains("résumé de cours") -> {
+            hasWord("cours|lecon|resume\\s+de\\s+cours|chapitre", headerSample) -> {
                 docType = "Cours"
             }
-            lowerText.contains("devoir surveillé") || lowerText.contains("devoir surveille") || lowerText.contains("devoir n") || lowerText.contains("devoir du") || lowerText.contains("devoir de") -> {
+            hasWord("devoir\\s+surveille|devoir\\s+n\\d*|devoir\\s+du|devoir\\s+de|devoir", headerSample) ||
+                hasWord("devoir\\s+surveille|devoir\\s+de", lowerText) -> {
                 docType = "Devoir"
             }
-            lowerText.contains("composition") || lowerText.contains("compo du") -> {
+            hasWord("composition|compo\\s+du", headerSample) || hasWord("composition", lowerText) -> {
                 docType = "Devoir"
                 category = "Composition"
             }
-            lowerText.contains("examen blanc") || lowerText.contains("bepc blanc") || lowerText.contains("bac blanc") -> {
+            hasWord("examen\\s+blanc|bepc\\s+blanc|bac\\s+blanc", lowerText) -> {
                 docType = "Examen Blanc"
-                category = if (lowerText.contains("bac")) "BAC" else "BEPC"
+                category = if (hasWord("bac|baccalaureat", lowerText)) "BAC Général" else "BEPC"
             }
-            lowerText.contains("bepc") -> {
+            hasWord("bepc", lowerText) -> {
                 docType = "Sujet"
                 category = "BEPC"
             }
-            lowerText.contains("baccalauréat") || lowerText.contains("baccalaureat") || lowerText.contains("bac") -> {
-                docType = "Sujet"
-                category = "BAC"
-            }
-            lowerText.contains("concours") -> {
+            hasWord("concours", lowerText) -> {
                 docType = "Sujet"
                 category = "Concours Directs"
+            }
+        }
+
+        if (category == "Général") {
+            category = when {
+                detectedGrades.any { it.startsWith("BEP") } || hasWord("bep", headerSample) -> "BEP"
+                detectedGrades.any { it.startsWith("CAP") } || hasWord("cap", headerSample) -> "CAP"
+                detectedGrades.any { it.startsWith("Bac Pro") } || hasWord("bac\\s*pro", headerSample) -> "BAC Professionnel"
+                detectedGrades.any { Regex("""F[1-4]|G[1-2]|Technique""").containsMatchIn(it) } -> "BAC Technologique"
+                detectedGrades.any { it.startsWith("Terminale") } || hasWord("baccalaureat|bac", headerSample) -> "BAC Général"
+                detectedGrades.any { it == "3e" } -> "BEPC"
+                docType == "Devoir" -> "Composition"
+                else -> "Général"
             }
         }
 
@@ -480,59 +792,30 @@ object OcrScannerHelper {
         var detectedTitle = ""
         val lines = rawText.lines()
             .map { it.trim() }
-            .filter { it.length in 5..90 }
+            .filter { it.length in 5..95 }
 
-        // Look for explicit official header lines in the document
         val headerCandidates = lines.take(15).filter { line ->
             val u = line.uppercase()
             u.contains("DEVOIR") || u.contains("EPREUVE") || u.contains("ÉPREUVE") ||
-            u.contains("COMPOSITION") || u.contains("BACCALAURÉAT") || u.contains("BACCALAUREAT") ||
-            u.contains("BEPC") || u.contains("TRAVAUX DIRIGÉS") || u.contains("EXAMEN") ||
-            u.contains("CONCOURS") || u.contains("FICHE D'EXERCICES")
+                u.contains("COMPOSITION") || u.contains("BACCALAURÉAT") || u.contains("BACCALAUREAT") ||
+                u.contains("BEPC") || u.contains("TRAVAUX DIRIGÉS") || u.contains("EXAMEN") ||
+                u.contains("CONCOURS") || u.contains("FICHE D'EXERCICES")
         }
 
         if (headerCandidates.isNotEmpty()) {
             val mainHeader = headerCandidates.first()
             detectedTitle = mainHeader
-            // If the header is very short like "ÉPREUVE DE MATHÉMATIQUES", try enriching with grade or year if present nearby
             if (detectedTitle.length < 35 && grade.isNotBlank() && !detectedTitle.contains(grade, ignoreCase = true)) {
                 detectedTitle = "$detectedTitle ($grade)"
             }
         } else if (subject.isNotBlank() && grade.isNotBlank()) {
-            // Build title only if both subject and grade are genuinely identified from text
             detectedTitle = "$docType de $subject - $grade"
         }
 
-        // 6. School / Lycée Detection from scanned header
-        var detectedSchool = ""
-        when {
-            normalizedOcrText.contains("provincial de kaya") || normalizedOcrText.contains("lycee provincial") -> detectedSchool = "Lycée Provincial de Kaya"
-            normalizedOcrText.contains("professionnel regional de kaya") || normalizedOcrText.contains("lprk") -> detectedSchool = "Lycée Professionnel Régional de Kaya (LPRK)"
-            normalizedOcrText.contains("scientifique regional de kaya") || normalizedOcrText.contains("lsrk") -> detectedSchool = "Lycée Scientifique Régional de Kaya (LSRK)"
-            normalizedOcrText.contains("municipal de kaya") || normalizedOcrText.contains("lycee municipal") -> detectedSchool = "Lycée Municipal de Kaya"
-            normalizedOcrText.contains("conombo") || normalizedOcrText.contains("lpr-jic") || normalizedOcrText.contains("lpr jic") -> detectedSchool = "Lycée Professionnel Dr Joseph Issoufou Conombo (LPR-JIC)"
-            normalizedOcrText.contains("sainte therese") || normalizedOcrText.contains("ste therese") -> detectedSchool = "Lycée Sainte Thérèse de Kaya"
-            normalizedOcrText.contains("college prive protestant") || normalizedOcrText.contains("cpp") -> detectedSchool = "Collège Privé Protestant de Kaya (CPP)"
-            normalizedOcrText.contains("wend manegda") || normalizedOcrText.contains("wend-manegda") -> detectedSchool = "Lycée Privé Wend-Manegda de Kaya"
-            normalizedOcrText.contains("bethanie") -> detectedSchool = "Lycée Privé Béthanie de Kaya"
-            normalizedOcrText.contains("evangelique de kaya") -> detectedSchool = "Lycée Privé Évangélique de Kaya"
-            normalizedOcrText.contains("al-houda") || normalizedOcrText.contains("al houda") -> detectedSchool = "Lycée Privé Franco-Arabe Al-Houda de Kaya"
-            normalizedOcrText.contains("bangre") -> detectedSchool = "Lycée Privé Bangré de Kaya"
-            normalizedOcrText.contains("boussouma") -> detectedSchool = "Lycée Départemental de Boussouma"
-            normalizedOcrText.contains("barsalogho") -> detectedSchool = "Lycée Départemental de Barsalogho"
-            normalizedOcrText.contains("pissila") -> detectedSchool = "Lycée Départemental de Pissila"
-            normalizedOcrText.contains("mane") -> detectedSchool = "Lycée Départemental de Mané"
-            normalizedOcrText.contains("korsimoro") -> detectedSchool = "Lycée Départemental de Korsimoro"
-            normalizedOcrText.contains("zinda") -> detectedSchool = "Lycée Philippe Zinda Kaboré"
-            normalizedOcrText.contains("bogodogo") || normalizedOcrText.contains("lbo") -> detectedSchool = "Lycée Bogodogo (LBO)"
-            normalizedOcrText.contains("gounghin") -> detectedSchool = "Lycée Mixte de Gounghin"
-            normalizedOcrText.contains("la salle") || normalizedOcrText.contains("lasalle") -> detectedSchool = "Collège Saint Jean-Baptiste de la Salle"
-            normalizedOcrText.contains("mandela") -> detectedSchool = "Lycée Nelson Mandela"
-            normalizedOcrText.contains("ouezzin") || normalizedOcrText.contains("loc") -> detectedSchool = "Lycée Ouezzin Coulibaly (LOC)"
-            normalizedOcrText.contains("koudougou") -> detectedSchool = "Lycée Provincial de Koudougou"
-        }
+        // 6. School / Établissement Detection from scanned/PDF header
+        val detectedSchool = extractSchoolFromText(rawText)
 
-        // 7. Date string detection (e.g. 15/10/2026, 12 nov 2026, etc.)
+        // 7. Date string detection (e.g. 15/10/2026)
         val dateRegex = """\b(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})\b""".toRegex()
         val detectedDateText = dateRegex.find(rawText)?.value ?: ""
 
@@ -543,6 +826,7 @@ object OcrScannerHelper {
             fullExtractedText = rawText.trim(),
             suggestedTitle = detectedTitle.take(90),
             suggestedGrade = grade,
+            suggestedGrades = detectedGrades,
             suggestedSubject = subject,
             suggestedDocType = docType,
             suggestedCategory = category,
@@ -553,6 +837,16 @@ object OcrScannerHelper {
             isExamOrHomework = true,
             confidenceNotes = "Texte document analysé avec succès."
         )
+    }
+
+    internal fun detectSubjectInNormalizedText(normText: String): String {
+        if (normText.isBlank()) return ""
+        for ((regex, subjectName) in SUBJECT_WORD_REGEXES) {
+            if (regex.containsMatchIn(normText)) {
+                return subjectName
+            }
+        }
+        return ""
     }
 
     /**

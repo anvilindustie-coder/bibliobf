@@ -41,10 +41,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.model.EducationTaxonomy
 import com.example.data.model.SchoolDirectory
+import com.example.data.model.SecretQuestionCatalog
 import com.example.data.model.UserSettingsEntity
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
@@ -71,6 +74,7 @@ fun SettingsScreen(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
+    val systemInDark = androidx.compose.foundation.isSystemInDarkTheme()
     val isDark = ThemeState.isDarkMode
 
     val userId = currentUser?.id ?: "student_mohamed_1"
@@ -85,12 +89,12 @@ fun SettingsScreen(
     LaunchedEffect(currentSettings) {
         currentSettings?.let {
             settingsState = it
-            // Sync with global ThemeState and LanguageState
-            ThemeState.applyThemeMode(it.themeMode, isDark)
+            // Sync accessibility and language, but preserve user's active themeMode unless explicitly changed in Appearance settings
             ThemeState.applyTextSize(it.textSize)
             ThemeState.highContrast = it.highContrast
             ThemeState.reduceAnimations = it.reduceAnimations
             ThemeState.largeTouchTargets = it.largeTouchTargets
+            ThemeState.ttsSpeed = it.ttsVoiceSpeed
             ThemeState.ttsEnabled = true
             LanguageState.setLanguage(it.language, context)
         }
@@ -99,13 +103,14 @@ fun SettingsScreen(
     fun saveSettings(newSettings: UserSettingsEntity) {
         settingsState = newSettings
         LanguageState.setLanguage(newSettings.language, context)
+        ThemeState.applyThemeMode(newSettings.themeMode, systemInDark)
+        ThemeState.applyTextSize(newSettings.textSize)
+        ThemeState.highContrast = newSettings.highContrast
+        ThemeState.reduceAnimations = newSettings.reduceAnimations
+        ThemeState.largeTouchTargets = newSettings.largeTouchTargets
+        ThemeState.ttsSpeed = newSettings.ttsVoiceSpeed
         coroutineScope.launch {
             repository.saveUserSettings(newSettings)
-            ThemeState.applyThemeMode(newSettings.themeMode, isDark)
-            ThemeState.applyTextSize(newSettings.textSize)
-            ThemeState.highContrast = newSettings.highContrast
-            ThemeState.reduceAnimations = newSettings.reduceAnimations
-            ThemeState.largeTouchTargets = newSettings.largeTouchTargets
         }
     }
 
@@ -119,6 +124,7 @@ fun SettingsScreen(
     var showStudyGoalsDialog by remember { mutableStateOf(false) }
     var showStorageDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showSecretRecoveryDialog by remember { mutableStateOf(false) }
     var showConfirmLogoutDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var isDeletingAccount by remember { mutableStateOf(false) }
@@ -359,8 +365,20 @@ fun SettingsScreen(
                             title = AppStrings.t("settings_row_study_goals"),
                             isDark = isDark,
                             testTag = "btn_settings_study_goals",
-                            showDivider = false,
+                            showDivider = true,
                             onClick = { showStudyGoalsDialog = true }
+                        )
+
+                        SettingsRowItem(
+                            icon = Icons.Filled.LockReset,
+                            iconTint = SlateBluePrimary,
+                            iconBg = SlateBluePrimary.copy(alpha = 0.15f),
+                            title = "Question secrète (Récupération)",
+                            statusText = if (!currentUser?.secretQuestion.isNullOrBlank()) "Configurée" else "À configurer",
+                            isDark = isDark,
+                            testTag = "btn_settings_secret_recovery",
+                            showDivider = false,
+                            onClick = { showSecretRecoveryDialog = true }
                         )
                     }
                 }
@@ -643,6 +661,8 @@ fun SettingsScreen(
         StudyGoalsSettingsDialog(
             currentGoal = currentUser?.readingGoalPagesPerWeek ?: 30,
             preferredSubjects = currentUser?.preferredSubjects ?: "",
+            userGrade = currentUser?.gradeLevel ?: "3e",
+            userSeries = currentUser?.seriesOrOption ?: "Enseignement Général",
             isDark = isDark,
             onSave = { newGoal, newSubjects ->
                 showStudyGoalsDialog = false
@@ -690,23 +710,48 @@ fun SettingsScreen(
         )
     }
 
-    // 7. EDIT PROFILE DIALOG
-    if (showEditProfileDialog) {
-        val gradeLevels = EducationTaxonomy.GRADE_LEVELS
-        val cities = SchoolDirectory.CITIES
-        val seriesOptions = listOf("Enseignement Général", "Série A (Littéraire)", "Série D (Scientifique)", "Série C (Maths)", "Série G (Tertiaire)", "BEP / Technique")
-        val availableSubjectsList = listOf(
-            "Mathématiques", "Français", "SVT", "Physique-Chimie", "Histoire-Géographie",
-            "Philosophie", "Anglais", "Allemand", "Économie", "Informatique", "Éducation Civique"
+    // 6B. SECRET RECOVERY QUESTION DIALOG
+    if (showSecretRecoveryDialog) {
+        SecretRecoverySettingsDialog(
+            currentQuestion = currentUser?.secretQuestion ?: "",
+            isDark = isDark,
+            onSave = { q, a ->
+                coroutineScope.launch {
+                    val res = authRepository.updateSecretRecovery(q, a)
+                    res.fold(
+                        onSuccess = {
+                            showSecretRecoveryDialog = false
+                            snackbarHostState.showSnackbar("Question secrète enregistrée !")
+                        },
+                        onFailure = { err ->
+                            snackbarHostState.showSnackbar(err.message ?: "Erreur lors de l'enregistrement.")
+                        }
+                    )
+                }
+            },
+            onDismiss = { showSecretRecoveryDialog = false }
         )
+    }
 
-        var selectedSubjectsSet by remember(editSubjects) {
-            mutableStateOf(
-                editSubjects.split(",", ";").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-            )
+    // 7. EDIT PROFILE DIALOG (Sans sélecteur de classe, design moderne & réactif)
+    if (showEditProfileDialog) {
+        val activeGrade = currentUser?.gradeLevel?.ifBlank { editGrade } ?: editGrade.ifBlank { "3e" }
+        val cities = SchoolDirectory.CITIES
+        val seriesOptions = remember(activeGrade) {
+            (EducationTaxonomy.getSeriesOptionsForGrade(activeGrade) + EducationTaxonomy.ALL_SERIES_OPTIONS).distinct()
+        }
+        val availableSubjectsList = remember(activeGrade, editSeries) {
+            EducationTaxonomy.getSubjectsForProfile(activeGrade, editSeries)
         }
 
-        var isGradeExpanded by remember { mutableStateOf(false) }
+        var selectedSubjectsSet by remember(editSubjects, availableSubjectsList) {
+            val normalizedSaved = editSubjects.split(",", ";")
+                .map { EducationTaxonomy.normalizeSubjectName(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+            mutableStateOf(normalizedSaved)
+        }
+
         var isCityExpanded by remember { mutableStateOf(false) }
         var isSchoolExpanded by remember { mutableStateOf(false) }
         var isSeriesExpanded by remember { mutableStateOf(false) }
@@ -715,65 +760,103 @@ fun SettingsScreen(
             SchoolDirectory.searchSchools(editSchoolName, editCity)
         }
 
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showEditProfileDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(AppStrings.t("profile_menu_edit"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                }
-            },
-            text = {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 480.dp)
-                ) {
-                    item {
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.93f)
+                    .widthIn(max = 520.dp)
+                    .heightIn(max = 640.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = if (isDark) Color(0xFF0F172A) else Color.White,
+                border = BorderStroke(
+                    if (ThemeState.highContrast) 2.dp else 1.dp,
+                    if (ThemeState.highContrast) (if (isDark) Color.White else Color.Black)
+                    else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                ),
+                shadowElevation = 12.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Header moderne avec badge de la classe active (sans sélecteur ici)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        ElectricBluePrimary.copy(alpha = if (isDark) 0.22f else 0.10f),
+                                        BibliobfCyan.copy(alpha = if (isDark) 0.14f else 0.06f)
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(ElectricBluePrimary.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Person,
+                                    contentDescription = null,
+                                    tint = ElectricBlueGlow,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = AppStrings.t("settings_row_personal_info"),
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 16.5.sp,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                )
+                                Text(
+                                    text = "Profil • $activeGrade",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ElectricBlueGlow
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showEditProfileDialog = false }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = AppStrings.t("action_close"),
+                                tint = if (isDark) DarkTextSecondary else LightTextSecondary
+                            )
+                        }
+                    }
+
+                    // Contenu scrollable réactif
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         OutlinedTextField(
                             value = editFullName,
                             onValueChange = { editFullName = it },
                             label = { Text(AppStrings.t("field_fullname")) },
+                            leadingIcon = { Icon(Icons.Filled.Badge, contentDescription = null, tint = ElectricBlueGlow) },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
 
-                    // Classe / Niveau
-                    item {
-                        ExposedDropdownMenuBox(
-                            expanded = isGradeExpanded,
-                            onExpandedChange = { isGradeExpanded = !isGradeExpanded }
-                        ) {
-                            OutlinedTextField(
-                                value = editGrade,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text(AppStrings.t("field_grade")) },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isGradeExpanded) },
-                                modifier = Modifier.menuAnchor().fillMaxWidth()
-                            )
-                            ExposedDropdownMenu(
-                                expanded = isGradeExpanded,
-                                onDismissRequest = { isGradeExpanded = false }
-                            ) {
-                                gradeLevels.forEach { g ->
-                                    DropdownMenuItem(
-                                        text = { Text(g, fontWeight = if (g == editGrade) FontWeight.Bold else FontWeight.Normal) },
-                                        onClick = {
-                                            editGrade = g
-                                            isGradeExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Ville / Localité
-                    item {
+                        // Ville / Localité
                         ExposedDropdownMenuBox(
                             expanded = isCityExpanded,
                             onExpandedChange = { isCityExpanded = !isCityExpanded }
@@ -782,7 +865,10 @@ fun SettingsScreen(
                                 value = editCity,
                                 onValueChange = { editCity = it },
                                 label = { Text(AppStrings.t("field_city")) },
+                                leadingIcon = { Icon(Icons.Filled.LocationCity, contentDescription = null, tint = ElectricBlueGlow) },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isCityExpanded) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.menuAnchor().fillMaxWidth()
                             )
                             ExposedDropdownMenu(
@@ -800,10 +886,8 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
 
-                    // Établissement (avec autocomplétion dynamique par ville)
-                    item {
+                        // Établissement (autocomplétion dynamique)
                         ExposedDropdownMenuBox(
                             expanded = isSchoolExpanded && dynamicFilteredSchools.isNotEmpty(),
                             onExpandedChange = { isSchoolExpanded = it }
@@ -815,8 +899,10 @@ fun SettingsScreen(
                                     isSchoolExpanded = true
                                 },
                                 label = { Text(AppStrings.t("field_school")) },
+                                leadingIcon = { Icon(Icons.Filled.Apartment, contentDescription = null, tint = ElectricBlueGlow) },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSchoolExpanded) },
                                 singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.menuAnchor().fillMaxWidth()
                             )
                             ExposedDropdownMenu(
@@ -834,10 +920,8 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
 
-                    // Série / Option
-                    item {
+                        // Série / Option (adaptée à la classe)
                         ExposedDropdownMenuBox(
                             expanded = isSeriesExpanded,
                             onExpandedChange = { isSeriesExpanded = !isSeriesExpanded }
@@ -845,8 +929,12 @@ fun SettingsScreen(
                             OutlinedTextField(
                                 value = editSeries,
                                 onValueChange = { editSeries = it },
+                                readOnly = true,
                                 label = { Text(AppStrings.t("field_series")) },
+                                leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, tint = ElectricBlueGlow) },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSeriesExpanded) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.menuAnchor().fillMaxWidth()
                             )
                             ExposedDropdownMenu(
@@ -855,7 +943,7 @@ fun SettingsScreen(
                             ) {
                                 seriesOptions.forEach { s ->
                                     DropdownMenuItem(
-                                        text = { Text(s, fontWeight = if (s == editSeries) FontWeight.Bold else FontWeight.Normal) },
+                                        text = { Text(s, fontSize = 13.sp, fontWeight = if (s == editSeries) FontWeight.Bold else FontWeight.Normal) },
                                         onClick = {
                                             editSeries = s
                                             isSeriesExpanded = false
@@ -864,66 +952,51 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
 
-                    // Matières préférées (Sélection directe par appui/clic)
-                    item {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Matières d'intérêt :",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = ElectricBluePrimary.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, ElectricBlueGlow.copy(alpha = 0.4f))
+                        // Matières d'intérêt filtrées par classe et option
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${selectedSubjectsSet.size} choisie(s)",
-                                    fontSize = 10.5.sp,
+                                    text = "Matières d'intérêt",
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = ElectricBlueGlow,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
                                 )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ElectricBluePrimary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "${selectedSubjectsSet.size} choisie(s)",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ElectricBlueGlow,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
-                        }
-                        Text(
-                            text = "Appuyez sur les matières pour les sélectionner ou les désélectionner :",
-                            fontSize = 11.sp,
-                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
 
-                        // Chips cliquables pour chaque matière
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             availableSubjectsList.chunked(2).forEach { rowSubjects ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     rowSubjects.forEach { sub ->
                                         val isSelected = selectedSubjectsSet.contains(sub)
                                         Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (isSelected) ElectricBluePrimary else (if (isDark) Color(0x221E293B) else Color(0x15000000)),
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) ElectricBluePrimary else (if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)),
                                             border = BorderStroke(
                                                 1.dp,
-                                                if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder)
+                                                if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
                                             ),
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .clickable {
                                                     selectedSubjectsSet = if (isSelected) {
                                                         selectedSubjectsSet - sub
@@ -934,7 +1007,7 @@ fun SettingsScreen(
                                                 }
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.Center
                                             ) {
@@ -944,13 +1017,14 @@ fun SettingsScreen(
                                                     tint = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
                                                     modifier = Modifier.size(13.dp)
                                                 )
-                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
                                                 Text(
                                                     text = sub,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                     color = if (isSelected) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary),
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
@@ -962,39 +1036,49 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showEditProfileDialog = false
-                        val finalSubjects = if (selectedSubjectsSet.isNotEmpty()) {
-                            selectedSubjectsSet.joinToString(", ")
-                        } else {
-                            editSubjects.trim()
+
+                    // Actions pied de page
+                    HorizontalDivider(color = if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { showEditProfileDialog = false }) {
+                            Text(AppStrings.t("action_cancel"))
                         }
-                        coroutineScope.launch {
-                            authRepository.updateProfile(
-                                fullName = editFullName,
-                                gradeLevel = editGrade,
-                                schoolName = editSchoolName,
-                                city = editCity,
-                                seriesOrOption = editSeries,
-                                preferredSubjects = finalSubjects
-                            )
-                            snackbarHostState.showSnackbar(AppStrings.t("profile_updated_toast"))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                showEditProfileDialog = false
+                                val finalSubjects = if (selectedSubjectsSet.isNotEmpty()) {
+                                    selectedSubjectsSet.joinToString(", ")
+                                } else {
+                                    editSubjects.trim()
+                                }
+                                coroutineScope.launch {
+                                    authRepository.updateProfile(
+                                        fullName = editFullName,
+                                        gradeLevel = activeGrade,
+                                        schoolName = editSchoolName,
+                                        city = editCity,
+                                        seriesOrOption = editSeries,
+                                        preferredSubjects = finalSubjects
+                                    )
+                                    snackbarHostState.showSnackbar(AppStrings.t("profile_updated_toast"))
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary)
+                        ) {
+                            Text(AppStrings.t("action_save"), fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
-                ) {
-                    Text(AppStrings.t("action_save"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditProfileDialog = false }) {
-                    Text(AppStrings.t("action_cancel"))
                 }
             }
-        )
+        }
     }
 
     // 8. CONFIRM LOGOUT DIALOG
@@ -1163,6 +1247,7 @@ fun SettingsRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = if (ThemeState.largeTouchTargets) 56.dp else 48.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable { onClick() }
                 .padding(vertical = 10.dp, horizontal = 2.dp)
@@ -1509,189 +1594,347 @@ fun AccessibilitySettingsDialog(
     onSave: (UserSettingsEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedTextSize by remember { mutableStateOf(settings.textSize) }
     var highContrast by remember { mutableStateOf(settings.highContrast) }
     var reduceAnimations by remember { mutableStateOf(settings.reduceAnimations) }
     var largeTouchTargets by remember { mutableStateOf(settings.largeTouchTargets) }
-    var ttsSpeed by remember { mutableFloatStateOf(settings.ttsVoiceSpeed) }
-    var isTtsPlaying by remember { mutableStateOf(false) }
+    var ttsSpeed by remember { mutableFloatStateOf(settings.ttsVoiceSpeed.coerceIn(0.7f, 1.5f)) }
+    val isTtsPlaying = TtsHelper.isSpeaking
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.AccessibilityNew, contentDescription = null, tint = BibliobfPurple)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(AppStrings.t("settings_row_accessibility"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            }
+    LaunchedEffect(Unit) {
+        TtsHelper.init(context)
+    }
+
+    Dialog(
+        onDismissRequest = {
+            TtsHelper.stop()
+            onDismiss()
         },
-        text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // TAILLE DU TEXTE
-                item {
-                    Text("Taille de police :", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = BibliobfPurple)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(
-                            "SMALL" to "Petite (85%)",
-                            "NORMAL" to "Normale",
-                            "LARGE" to "Grande (120%)",
-                            "EXTRA_LARGE" to "Très grande (135%)"
-                        ).forEach { (size, label) ->
-                            FilterChip(
-                                selected = selectedTextSize == size,
-                                onClick = { selectedTextSize = size },
-                                label = { Text(label, fontSize = 11.sp) }
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.93f)
+                .widthIn(max = 500.dp)
+                .heightIn(max = 640.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = if (isDark) Color(0xFF0F172A) else Color.White,
+            border = BorderStroke(
+                if (ThemeState.highContrast) 2.dp else 1.dp,
+                if (ThemeState.highContrast) (if (isDark) Color.White else Color.Black)
+                else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+            ),
+            shadowElevation = 12.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header épuré
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    BibliobfPurple.copy(alpha = if (isDark) 0.24f else 0.10f),
+                                    Color(0xFFEC4899).copy(alpha = if (isDark) 0.14f else 0.06f)
+                                )
+                            )
+                        )
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(BibliobfPurple.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AccessibilityNew,
+                                contentDescription = null,
+                                tint = BibliobfPurple,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-
-                    // Dynamic text preview
-                    val previewFontSize = when (selectedTextSize) {
-                        "SMALL" -> 12.sp
-                        "LARGE" -> 17.sp
-                        "EXTRA_LARGE" -> 19.sp
-                        else -> 14.sp
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = BibliobfPurple.copy(alpha = 0.1f),
-                        border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    ) {
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Aperçu du texte : « BiblioBF facilite l'apprentissage pour tous les élèves du Burkina Faso. »",
-                            fontSize = previewFontSize,
-                            modifier = Modifier.padding(10.dp),
+                            text = AppStrings.t("settings_row_accessibility"),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 16.5.sp,
                             color = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                    }
+                    IconButton(onClick = {
+                        TtsHelper.stop()
+                        onDismiss()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = AppStrings.t("action_close"),
+                            tint = if (isDark) DarkTextSecondary else LightTextSecondary
                         )
                     }
                 }
 
-                // HAUT CONTRASTE
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Mode Contraste Élevé", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("Renforce les bordures et la netteté du texte", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
-                            }
-                            Switch(checked = highContrast, onCheckedChange = { highContrast = it })
-                        }
-                    }
-                }
-
-                // RÉDUCTION DES ANIMATIONS
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Réduire les animations", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("Transitions instantanées pour soulager la vue", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
-                            }
-                            Switch(checked = reduceAnimations, onCheckedChange = { reduceAnimations = it })
-                        }
-                    }
-                }
-
-                // CIBLES TACTILES AGRANDIES
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0x22FFFFFF) else Color(0x11000000)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Boutons et cibles tactiles agrandis", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("Facilite le toucher et l'interaction avec l'écran", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
-                            }
-                            Switch(checked = largeTouchTargets, onCheckedChange = { largeTouchTargets = it })
-                        }
-                    }
-                }
-
-                // SYNTHÈSE VOCALE TTS
-                item {
-                    Text("Synthèse vocale (Lecture audio) :", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = BibliobfPurple)
-                    Spacer(modifier = Modifier.height(4.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Grille 2x2 Taille de police
                     Text(
-                        text = "Vitesse de lecture : ${String.format(java.util.Locale.US, "%.1f", ttsSpeed)}x",
-                        fontSize = 12.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                        text = "Taille de police",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = BibliobfPurple
                     )
-                    Slider(
-                        value = ttsSpeed,
-                        onValueChange = { ttsSpeed = it },
-                        valueRange = 0.7f..1.5f,
-                        steps = 7
+
+                    val sizeOptions = listOf(
+                        "SMALL" to "Petite (85%)",
+                        "NORMAL" to "Normale (100%)",
+                        "LARGE" to "Grande (120%)",
+                        "EXTRA_LARGE" to "Très grande (135%)"
                     )
-                    Button(
-                        onClick = {
-                            if (isTtsPlaying) {
-                                TtsHelper.stop()
-                                isTtsPlaying = false
-                            } else {
-                                isTtsPlaying = true
-                                TtsHelper.speak("Bienvenue sur BiblioBF. La lecture audio fonctionne parfaitement pour vos études.", rate = ttsSpeed)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sizeOptions.chunked(2).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { (code, label) ->
+                                    val selected = selectedTextSize == code
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (selected) BibliobfPurple else (if (isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC)),
+                                        border = BorderStroke(
+                                            if (selected) 1.5.dp else 1.dp,
+                                            if (selected) BibliobfPurple else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { selectedTextSize = code }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                            }
+                                            Text(
+                                                text = label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BibliobfPurple),
+                        }
+                    }
+
+                    // Aperçu en direct
+                    val previewFontSize = when (selectedTextSize) {
+                        "SMALL" -> 12.sp
+                        "LARGE" -> 16.5.sp
+                        "EXTRA_LARGE" -> 18.5.sp
+                        else -> 14.sp
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = BibliobfPurple.copy(alpha = if (isDark) 0.14f else 0.08f),
+                        border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.28f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(if (isTtsPlaying) Icons.Filled.Stop else Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isTtsPlaying) AppStrings.t("settings_btn_stop_tts") else AppStrings.t("settings_btn_test_tts"), fontSize = 13.sp)
+                        Text(
+                            text = "Aperçu : « BiblioBF facilite vos révisions scolaires. »",
+                            fontSize = previewFontSize,
+                            lineHeight = previewFontSize * 1.35f,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    // Toggles épurés sans descriptions inutiles
+                    listOf(
+                        Triple(Icons.Filled.Contrast, "Contraste élevé", highContrast to { v: Boolean -> highContrast = v }),
+                        Triple(Icons.Filled.Speed, "Réduire les animations", reduceAnimations to { v: Boolean -> reduceAnimations = v }),
+                        Triple(Icons.Filled.TouchApp, "Cibles tactiles agrandies", largeTouchTargets to { v: Boolean -> largeTouchTargets = v })
+                    ).forEach { (icon, title, binding) ->
+                        val (checked, onToggle) = binding
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onToggle(!checked) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = BibliobfPurple,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = title,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    )
+                                }
+                                Switch(
+                                    checked = checked,
+                                    onCheckedChange = onToggle
+                                )
+                            }
+                        }
+                    }
+
+                    // Synthèse vocale TTS
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC),
+                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Vitesse vocale",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BibliobfPurple.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        text = "${String.format(java.util.Locale.US, "%.1f", ttsSpeed)}x",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BibliobfPurple,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = ttsSpeed,
+                                onValueChange = { ttsSpeed = it },
+                                valueRange = 0.7f..1.5f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = BibliobfPurple,
+                                    activeTrackColor = BibliobfPurple
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    if (isTtsPlaying) {
+                                        TtsHelper.stop()
+                                    } else {
+                                        TtsHelper.speak(
+                                            text = "Bienvenue sur BiblioBF. La synthèse vocale est prête pour vos révisions.",
+                                            rate = ttsSpeed,
+                                            context = context
+                                        )
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = BibliobfPurple),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = if (isTtsPlaying) Icons.Filled.Stop else Icons.Filled.RecordVoiceOver,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isTtsPlaying) AppStrings.t("settings_btn_stop_tts") else AppStrings.t("settings_btn_test_tts"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = {
+                        TtsHelper.stop()
+                        onDismiss()
+                    }) {
+                        Text(AppStrings.t("action_cancel"))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            TtsHelper.stop()
+                            val updated = settings.copy(
+                                textSize = selectedTextSize,
+                                highContrast = highContrast,
+                                reduceAnimations = reduceAnimations,
+                                largeTouchTargets = largeTouchTargets,
+                                ttsVoiceSpeed = ttsSpeed
+                            )
+                            onSave(updated)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BibliobfPurple)
+                    ) {
+                        Text(AppStrings.t("action_apply"), fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val updated = settings.copy(
-                        textSize = selectedTextSize,
-                        highContrast = highContrast,
-                        reduceAnimations = reduceAnimations,
-                        largeTouchTargets = largeTouchTargets,
-                        ttsVoiceSpeed = ttsSpeed
-                    )
-                    onSave(updated)
-                    onDismiss()
-                }
-            ) {
-                Text(AppStrings.t("action_apply"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(AppStrings.t("action_cancel"))
-            }
         }
-    )
+    }
 }
 
 // -------------------------------------------------------------
@@ -1780,113 +2023,228 @@ fun ThemeOptionItem(
 fun StudyGoalsSettingsDialog(
     currentGoal: Int,
     preferredSubjects: String,
+    userGrade: String,
+    userSeries: String,
     isDark: Boolean,
     onSave: (Int, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var goalPages by remember { mutableFloatStateOf(currentGoal.toFloat()) }
-    val availableSubjectsList = listOf(
-        "Mathématiques", "Français", "SVT", "Physique-Chimie", "Histoire-Géographie",
-        "Philosophie", "Anglais", "Allemand", "Économie", "Informatique", "Éducation Civique"
-    )
-
-    var selectedSubjectsSet by remember(preferredSubjects) {
-        mutableStateOf(
-            preferredSubjects.split(",", ";").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-        )
+    var goalPages by remember { mutableFloatStateOf(currentGoal.coerceIn(10, 150).toFloat()) }
+    val availableSubjectsList = remember(userGrade, userSeries) {
+        EducationTaxonomy.getSubjectsForProfile(userGrade, userSeries)
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.MenuBook, contentDescription = null, tint = BibliobfGreen)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(AppStrings.t("settings_row_study_goals"), fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            }
-        },
-        text = {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 450.dp)
-            ) {
-                item {
-                    Text(
-                        text = "Objectif hebdomadaire : ${goalPages.toInt()} pages / semaine",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = BibliobfGreen
-                    )
-                    Slider(
-                        value = goalPages,
-                        onValueChange = { goalPages = it },
-                        valueRange = 10f..150f,
-                        steps = 13
-                    )
-                    Text(
-                        text = "Les rappels et notifications s'adapteront pour vous aider à atteindre ce quota.",
-                        fontSize = 11.5.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary
-                    )
-                }
+    var selectedSubjectsSet by remember(preferredSubjects, availableSubjectsList) {
+        val normalizedSaved = preferredSubjects.split(",", ";")
+            .map { EducationTaxonomy.normalizeSubjectName(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        mutableStateOf(normalizedSaved)
+    }
 
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Matières prioritaires :",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.93f)
+                .widthIn(max = 520.dp)
+                .heightIn(max = 640.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = if (isDark) Color(0xFF0F172A) else Color.White,
+            border = BorderStroke(
+                if (ThemeState.highContrast) 2.dp else 1.dp,
+                if (ThemeState.highContrast) (if (isDark) Color.White else Color.Black)
+                else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+            ),
+            shadowElevation = 12.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    BibliobfGreen.copy(alpha = if (isDark) 0.24f else 0.12f),
+                                    ElectricBluePrimary.copy(alpha = if (isDark) 0.14f else 0.06f)
+                                )
+                            )
                         )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = BibliobfGreen.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.4f))
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(BibliobfGreen.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
                         ) {
+                            Icon(
+                                imageVector = Icons.Filled.MenuBook,
+                                contentDescription = null,
+                                tint = BibliobfGreen,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
                             Text(
-                                text = "${selectedSubjectsSet.size} choisie(s)",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = AppStrings.t("settings_row_study_goals"),
+                                fontWeight = FontWeight.Black,
+                                fontSize = 16.5.sp,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            )
+                            Text(
+                                text = "$userGrade • ${userSeries.ifBlank { "Général" }}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 color = BibliobfGreen,
-                                softWrap = false,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Text(
-                        text = "Appuyez sur une matière pour l'ajouter ou la retirer :",
-                        fontSize = 11.sp,
-                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
-                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = AppStrings.t("action_close"),
+                            tint = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+                }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Carte Objectif hebdomadaire avec curseur propre + boutons -/+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isDark) Color(0xFF1E293B) else Color(0xFFF0FDF4),
+                        border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Objectif hebdomadaire",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = BibliobfGreen
+                                ) {
+                                    Text(
+                                        text = "${goalPages.toInt()} pages / sem",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = { goalPages = (goalPages - 10f).coerceAtLeast(10f) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Filled.Remove, contentDescription = "Diminuer", modifier = Modifier.size(18.dp))
+                                }
+
+                                Slider(
+                                    value = goalPages,
+                                    onValueChange = { goalPages = it },
+                                    valueRange = 10f..150f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = BibliobfGreen,
+                                        activeTrackColor = BibliobfGreen,
+                                        inactiveTrackColor = BibliobfGreen.copy(alpha = 0.22f)
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                FilledTonalIconButton(
+                                    onClick = { goalPages = (goalPages + 10f).coerceAtMost(150f) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = "Augmenter", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Matières prioritaires adaptées à la classe et l'option de l'élève
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Matières de votre programme",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = BibliobfGreen.copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = "${selectedSubjectsSet.size} choisie(s)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BibliobfGreen,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
                         availableSubjectsList.chunked(2).forEach { rowSubjects ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 rowSubjects.forEach { sub ->
                                     val isSelected = selectedSubjectsSet.contains(sub)
                                     Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isSelected) BibliobfGreen else (if (isDark) Color(0x221E293B) else Color(0x15000000)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isSelected) BibliobfGreen else (if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)),
                                         border = BorderStroke(
                                             1.dp,
-                                            if (isSelected) BibliobfGreen else (if (isDark) DarkGlassBorder else LightGlassBorder)
+                                            if (isSelected) BibliobfGreen else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .clickable {
                                                 selectedSubjectsSet = if (isSelected) {
                                                     selectedSubjectsSet - sub
@@ -1896,7 +2254,7 @@ fun StudyGoalsSettingsDialog(
                                             }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.Center
                                         ) {
@@ -1906,13 +2264,14 @@ fun StudyGoalsSettingsDialog(
                                                 tint = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
                                                 modifier = Modifier.size(13.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
                                             Text(
                                                 text = sub,
-                                                fontSize = 11.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (isSelected) Color.White else (if (isDark) DarkTextPrimary else LightTextPrimary),
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -1924,24 +2283,32 @@ fun StudyGoalsSettingsDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val finalSubjects = selectedSubjectsSet.joinToString(", ")
-                    onSave(goalPages.toInt(), finalSubjects)
+
+                HorizontalDivider(color = if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(AppStrings.t("action_cancel"))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val finalSubjects = selectedSubjectsSet.joinToString(", ")
+                            onSave(goalPages.toInt(), finalSubjects)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BibliobfGreen)
+                    ) {
+                        Text(AppStrings.t("action_save"), fontWeight = FontWeight.Bold, color = Color.White)
+                    }
                 }
-            ) {
-                Text(AppStrings.t("action_save"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(AppStrings.t("action_cancel"))
             }
         }
-    )
+    }
 }
 
 // -------------------------------------------------------------
@@ -2324,5 +2691,130 @@ fun LanguageSettingsDialog(
         },
         shape = RoundedCornerShape(18.dp),
         containerColor = if (isDark) DarkGlassSurface else LightGlassSurface
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SecretRecoverySettingsDialog(
+    currentQuestion: String,
+    isDark: Boolean,
+    onSave: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val defaultQ = SecretQuestionCatalog.PREDEFINED_QUESTIONS.first()
+    var selectedQuestion by remember {
+        mutableStateOf(currentQuestion.ifBlank { defaultQ })
+    }
+    var answer by remember { mutableStateOf("") }
+    var isDropdownExpanded by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = if (isDark) DarkGlassSurface else LightGlassSurface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.LockReset, contentDescription = null, tint = SlateBluePrimary)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Question secrète",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Cette question vous permettra de réinitialiser votre mot de passe sans e-mail ni numéro de téléphone.",
+                    fontSize = 12.sp,
+                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                    lineHeight = 17.sp
+                )
+
+                ExposedDropdownMenuBox(
+                    expanded = isDropdownExpanded,
+                    onExpandedChange = { isDropdownExpanded = !isDropdownExpanded }
+                ) {
+                    OutlinedTextField(
+                        value = selectedQuestion,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Question secrète") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = isDropdownExpanded)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .menuAnchor()
+                            .fillMaxWidth()
+                    )
+
+                    ExposedDropdownMenu(
+                        expanded = isDropdownExpanded,
+                        onDismissRequest = { isDropdownExpanded = false }
+                    ) {
+                        SecretQuestionCatalog.PREDEFINED_QUESTIONS.forEach { q ->
+                            DropdownMenuItem(
+                                text = { Text(q, fontSize = 13.sp) },
+                                onClick = {
+                                    selectedQuestion = q
+                                    isDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = answer,
+                    onValueChange = {
+                        answer = it
+                        errorText = null
+                    },
+                    label = { Text("Nouvelle réponse secrète") },
+                    placeholder = { Text("Au moins 2 caractères") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_settings_secret_answer")
+                )
+
+                if (!errorText.isNullOrBlank()) {
+                    Text(
+                        text = errorText ?: "",
+                        color = BibliobfRed,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (answer.trim().length < 2) {
+                        errorText = "Veuillez saisir une réponse d'au moins 2 caractères."
+                    } else {
+                        onSave(selectedQuestion, answer)
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SlateBluePrimary),
+                modifier = Modifier.testTag("btn_save_secret_recovery")
+            ) {
+                Text("Enregistrer", fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.t("action_cancel"))
+            }
+        }
     )
 }

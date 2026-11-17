@@ -4,6 +4,73 @@ import com.example.data.model.DocumentEntity
 import com.example.data.model.EducationTaxonomy
 
 object GradeMatcher {
+
+    // Precompiled Regex constants (zero per-call Regex allocations)
+    private val SEGMENT_SPLIT_REGEX = Regex("""[•,;/|]+""")
+    private val DIACRITICS_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
+
+    private val TECH_F1_REGEX = Regex("""\bf1\b""")
+    private val TECH_F2_REGEX = Regex("""\bf2\b""")
+    private val TECH_F3_REGEX = Regex("""\bf3\b""")
+    private val TECH_F4_REGEX = Regex("""\bf4\b""")
+    private val TECH_G1_REGEX = Regex("""\bg1\b""")
+    private val TECH_G2_REGEX = Regex("""\bg2\b""")
+    private val TECH_BEP_REGEX = Regex("""\bbep\b""")
+    private val TECH_CAP_REGEX = Regex("""\bcap\b""")
+    private val TECH_AB3_REGEX = Regex("""\bab3\b""")
+    private val TECH_PRO_REGEX = Regex("""\bbac\s*pro\b|\bpro\b""")
+
+    private val GEN_PREFIX_A_REGEX = Regex("""\b(?:SERIE|SERIES|TERM|TERMINALE|T\.?LE|1ERE|1RE|1E|2NDE|2DE|BAC|SCIENTIFIQUE)\s+A[124]?\b""")
+    private val GEN_PREFIX_C_REGEX = Regex("""\b(?:SERIE|SERIES|TERM|TERMINALE|T\.?LE|1ERE|1RE|1E|2NDE|2DE|BAC|SCIENTIFIQUE)\s+C\b""")
+    private val GEN_PREFIX_D_REGEX = Regex("""\b(?:SERIE|SERIES|TERM|TERMINALE|T\.?LE|1ERE|1RE|1E|BAC|SCIENTIFIQUE)\s+D\b""")
+    private val GEN_PAIR_REGEX = Regex("""\bSERIES?\s*([ACD])4?\s*(?:ET|OU|&|/|-)\s*([ACD])4?\b|\b([ACD])4?\s*(?:ET|&|/)\s*([ACD])4?\b""")
+
+    private val LEVEL_BEP_REGEX = Regex("""\bbep\s*[1-3]?\b""")
+    private val LEVEL_CAP_REGEX = Regex("""\bcap\s*[1-3]?\b""")
+    private val LEVEL_6E_REGEX = Regex("""\b(?:6e|sixieme|classe\s+de\s+6)\b""")
+    private val LEVEL_5E_REGEX = Regex("""\b(?:5e|cinquieme|classe\s+de\s+5)\b""")
+    private val LEVEL_4E_REGEX = Regex("""\b(?:4e|quatrieme|classe\s+de\s+4)\b""")
+    private val LEVEL_3E_REGEX = Regex("""\b(?:3e|troisieme|bepc|classe\s+de\s+3)\b""")
+    private val LEVEL_2NDE_REGEX = Regex("""\b(?:2nde|2nd|2de|seconde|classe\s+de\s+2)\b""")
+    private val LEVEL_1ERE_REGEX = Regex("""\b(?:1ere|1e|premiere|classe\s+de\s+1)\b""")
+    private val LEVEL_TLE_REGEX = Regex("""\b(?:tle|terminale|term|bac|baccalaureat|classe\s+de\s+t)\b""")
+    private val LEVEL_CM2_REGEX = Regex("""\b(?:cm2|cepe|cep)\b""")
+    private val CYCLE_BAC_REGEX = Regex("""\bbac\b""")
+
+    private val INFER_CAP_REGEX = Regex("""\bcap\b""")
+    private val INFER_6E_REGEX = Regex("""\b(?:6e|6ème|6eme|sixième|sixieme)\b""")
+    private val INFER_5E_REGEX = Regex("""\b(?:5e|5ème|5eme|cinquième|cinquieme)\b""")
+    private val INFER_4E_REGEX = Regex("""\b(?:4e|4ème|4eme|quatrième|quatrieme)\b""")
+    private val INFER_3E_REGEX = Regex("""\b(?:3e|3ème|3eme|troisième|troisieme|bepc)\b""")
+    private val INFER_2NDE_REGEX = Regex("""\b(?:2nde|seconde|2de)\b""")
+    private val INFER_1ERE_REGEX = Regex("""\b(?:1ère|1ere|première|premiere)\b""")
+    private val INFER_TLE_REGEX = Regex("""\b(?:terminale|tle|baccalauréat|baccalaureat|bac|philo)\b""")
+    private val INFER_CM2_REGEX = Regex("""\b(?:cm2|cep)\b""")
+
+    // Fast bounded thread-safe caches (works identically in Android & JVM unit tests)
+    private class BoundedCache<K, V>(private val maxSize: Int = 512) :
+        LinkedHashMap<K, V>(maxSize, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxSize
+    }
+
+    private val normGradeCache = BoundedCache<String, String>(512)
+    private val baseLevelsCache = BoundedCache<String, Set<String>>(512)
+    private val techSeriesCache = BoundedCache<String, Set<String>>(512)
+    private val genSeriesCache = BoundedCache<String, Set<String>>(512)
+    private val cycleGroupsCache = BoundedCache<String, Set<String>>(512)
+
+    private val TECH_KEYWORDS = listOf(
+        "electrotechnique", "électrotechnique", "genie mecanique", "génie mécanique",
+        "genie civil", "génie civil", "dessin technique", "dessin industriel", "construction mecanique",
+        "electronique", "électronique", "comptabilite", "comptabilité", "mecanique auto",
+        "mécanique auto", "topographie", "energies renouvelables", "énergies renouvelables",
+        "schemas electriques", "schémas électriques", "schema / auto", "schéma / auto",
+        "cablage electrique", "câblage électrique", "cablage electronique", "câblage électronique",
+        "mesures & essais", "mesures et essais", "technologie", "bureau d'etude", "bureau d'étude",
+        "rdm", "resistance des materiaux", "automatisme", "usinage", "chaudronnerie",
+        "maconnerie", "maçonnerie", "secretariat", "secrétariat", "bureautique"
+    )
+
     /**
      * Détermine si un profil élève appartient à une filière technique ou professionnelle.
      */
@@ -14,9 +81,10 @@ object GradeMatcher {
         return combined.contains("technique") || combined.contains("technologique") ||
                 combined.contains("professionnel") || combined.contains("f1") || combined.contains("f2") ||
                 combined.contains("f3") || combined.contains("f4") || combined.contains("g1") ||
-                combined.contains("g2") || combined.contains("bep") || combined.contains("cap") ||
-                combined.contains("pro") || combined.contains("ab3") || combined.contains("industriel") ||
-                combined.contains("commercial") || combined.contains("sti") || combined.contains("stt")
+                combined.contains("g2") || (combined.contains("bep") && !combined.contains("bepc")) ||
+                combined.contains("cap") || combined.contains("pro") || combined.contains("ab3") ||
+                combined.contains("industriel") || combined.contains("commercial") ||
+                combined.contains("sti") || combined.contains("stt")
     }
 
     /**
@@ -48,11 +116,11 @@ object GradeMatcher {
 
         // 1. Catégorie ou classe technique
         if (cat.contains("technique") || cat.contains("technologique") || cat.contains("professionnel") ||
-            cat.contains("bep") || cat.contains("cap") || cat.contains("f1") || cat.contains("f2") ||
+            (cat.contains("bep") && !cat.contains("bepc")) || cat.contains("cap") || cat.contains("f1") || cat.contains("f2") ||
             cat.contains("f3") || cat.contains("f4") || cat.contains("g1") || cat.contains("g2")
         ) return true
 
-        if (g.contains("technique") || g.contains("pro") || g.contains("bep") || g.contains("cap") ||
+        if (g.contains("technique") || g.contains("pro") || (g.contains("bep") && !g.contains("bepc")) || g.contains("cap") ||
             g.contains("f1") || g.contains("f2") || g.contains("f3") || g.contains("f4") ||
             g.contains("g1") || g.contains("g2")
         ) return true
@@ -61,83 +129,237 @@ object GradeMatcher {
         if (EducationTaxonomy.TECHNICAL_SUBJECTS.any { sub.contains(it.lowercase()) }) return true
 
         // 3. Mots-clés de spécialités techniques burkinabè
-        val techKeywords = listOf(
-            "electrotechnique", "électrotechnique", "genie mecanique", "génie mécanique",
-            "genie civil", "génie civil", "dessin technique", "construction mecanique",
-            "electronique", "électronique", "comptabilite", "comptabilité", "mecanique auto",
-            "mécanique auto", "topographie", "energies renouvelables", "énergies renouvelables",
-            "schemas electriques", "schémas électriques", "bureau d'etude", "bureau d'étude",
-            "rdm", "resistance des materiaux", "automatisme", "usinage", "chaudronnerie",
-            "maconnerie", "maçonnerie", "secretariat", "secrétariat", "bureautique"
-        )
-        return techKeywords.any { combined.contains(it) }
+        return TECH_KEYWORDS.any { combined.contains(it) }
+    }
+
+    /**
+     * Extrait TOUTES les séries techniques du libellé (ex: "F2 • F3", "BEP 1 • BEP 2")
+     */
+    fun extractAllTechnicalSeries(gradeLevel: String?, seriesOrOption: String? = null): Set<String> {
+        val text = "${gradeLevel ?: ""} ${seriesOrOption ?: ""}".lowercase().trim()
+        if (text.isBlank()) return emptySet()
+        synchronized(techSeriesCache) {
+            techSeriesCache[text]?.let { return it }
+        }
+        val found = linkedSetOf<String>()
+        if (TECH_F1_REGEX.containsMatchIn(text) || text.contains("génie mécanique") || text.contains("genie mecanique")) found.add("f1")
+        if (TECH_F2_REGEX.containsMatchIn(text) || text.contains("électronique") || text.contains("electronique")) found.add("f2")
+        if (TECH_F3_REGEX.containsMatchIn(text) || text.contains("électrotechnique") || text.contains("electrotechnique")) found.add("f3")
+        if (TECH_F4_REGEX.containsMatchIn(text) || text.contains("génie civil") || text.contains("genie civil")) found.add("f4")
+        if (TECH_G1_REGEX.containsMatchIn(text) || text.contains("secrétariat") || text.contains("secretariat")) found.add("g1")
+        if (TECH_G2_REGEX.containsMatchIn(text) || text.contains("comptabilité") || text.contains("comptabilite")) found.add("g2")
+        if (TECH_BEP_REGEX.containsMatchIn(text) || (text.contains("bep") && !text.contains("bepc"))) found.add("bep")
+        if (TECH_CAP_REGEX.containsMatchIn(text)) found.add("cap")
+        if (TECH_AB3_REGEX.containsMatchIn(text)) found.add("ab3")
+        if (TECH_PRO_REGEX.containsMatchIn(text)) found.add("pro")
+        if (found.isEmpty() && (text.contains("technique") || text.contains("technologique"))) found.add("technique")
+        val immutable = found.toSet()
+        synchronized(techSeriesCache) {
+            techSeriesCache[text] = immutable
+        }
+        return immutable
     }
 
     /**
      * Extrait la série technique spécifique de l'élève ou du document (ex: "f1", "f2", "f3", "f4", "g1", "g2", "bep", "cap")
      */
     fun extractTechnicalSeries(gradeLevel: String?, seriesOrOption: String? = null): String? {
-        val text = "${gradeLevel ?: ""} ${seriesOrOption ?: ""}".lowercase()
-        return when {
-            Regex("\\b(f1)\\b").containsMatchIn(text) || text.contains("génie mécanique") || text.contains("genie mecanique") -> "f1"
-            Regex("\\b(f2)\\b").containsMatchIn(text) || text.contains("électronique") || text.contains("electronique") -> "f2"
-            Regex("\\b(f3)\\b").containsMatchIn(text) || text.contains("électrotechnique") || text.contains("electrotechnique") -> "f3"
-            Regex("\\b(f4)\\b").containsMatchIn(text) || text.contains("génie civil") || text.contains("genie civil") -> "f4"
-            Regex("\\b(g1)\\b").containsMatchIn(text) || text.contains("secrétariat") || text.contains("secretariat") -> "g1"
-            Regex("\\b(g2)\\b").containsMatchIn(text) || text.contains("comptabilité") || text.contains("comptabilite") -> "g2"
-            Regex("\\b(bep)\\b").containsMatchIn(text) -> "bep"
-            Regex("\\b(cap)\\b").containsMatchIn(text) -> "cap"
-            Regex("\\b(ab3)\\b").containsMatchIn(text) -> "ab3"
-            Regex("\\b(bac pro|pro)\\b").containsMatchIn(text) -> "pro"
-            text.contains("technique") || text.contains("technologique") -> "technique"
-            else -> null
+        return extractAllTechnicalSeries(gradeLevel, seriesOrOption).firstOrNull()
+    }
+
+    /**
+     * Extrait TOUTES les séries générales (A, C, D) présentes dans un libellé multi-classes/multi-séries
+     * comme "Terminale C • Terminale D", "1ère C et D", "Séries C & D", "Série D (Scientifique)".
+     */
+    fun extractAllGeneralSeries(gradeLevel: String?, seriesOrOption: String? = null): Set<String> {
+        val rawCombined = "${gradeLevel ?: ""} ${seriesOrOption ?: ""}".trim()
+        if (rawCombined.isBlank()) return emptySet()
+
+        synchronized(genSeriesCache) {
+            genSeriesCache[rawCombined]?.let { return it }
         }
+
+        val found = linkedSetOf<String>()
+
+        // Analyse rapide par segments avec Regex précompilées
+        val upper = java.text.Normalizer.normalize(rawCombined.uppercase(), java.text.Normalizer.Form.NFD)
+            .replace(DIACRITICS_REGEX, "")
+        val segments = upper.split(SEGMENT_SPLIT_REGEX)
+
+        for (rawSeg in segments) {
+            val seg = rawSeg.trim()
+            if (seg.isEmpty()) continue
+            if (GEN_PREFIX_A_REGEX.containsMatchIn(seg) ||
+                seg.contains("LITTERAIRE") || seg.endsWith(" A") || seg.endsWith(" A4") || seg == "A" || seg == "A4"
+            ) {
+                found.add("A")
+            }
+            if (GEN_PREFIX_C_REGEX.containsMatchIn(seg) ||
+                seg.endsWith(" C") || seg == "C"
+            ) {
+                found.add("C")
+            }
+            if (GEN_PREFIX_D_REGEX.containsMatchIn(seg) ||
+                seg.endsWith(" D") || seg == "D"
+            ) {
+                found.add("D")
+            }
+            // Capture explicite "C et D", "C & D", "A et D", "Terminale C et D", etc.
+            for (m in GEN_PAIR_REGEX.findAll(seg)) {
+                for (i in 1 until m.groupValues.size) {
+                    val tok = m.groupValues[i]
+                    if (tok == "A" || tok == "C" || tok == "D") found.add(tok)
+                }
+            }
+        }
+
+        val immutable = found.toSet()
+        synchronized(genSeriesCache) {
+            genSeriesCache[rawCombined] = immutable
+        }
+        return immutable
     }
 
     /**
      * Extrait la série de l'enseignement général (A, D, C)
      */
     fun extractGeneralSeries(gradeLevel: String?, seriesOrOption: String? = null): String? {
-        val text = "${gradeLevel ?: ""} ${seriesOrOption ?: ""}".uppercase()
-        return when {
-            text.contains("SÉRIE A") || text.contains("SERIE A") || text.contains("TERM A") ||
-            text.contains("TERMINALE A") || text.contains("1ÈRE A") || text.contains("1ERE A") ||
-            text.contains("2NDE A") || text.contains("LITTÉRAIRE") || text.contains("LITTERAIRE") ||
-            Regex("\\b(BAC A|SERIE A|SÉRIE A)\\b").containsMatchIn(text) || text.endsWith(" A") -> "A"
-
-            text.contains("SÉRIE D") || text.contains("SERIE D") || text.contains("TERM D") ||
-            text.contains("TERMINALE D") || text.contains("1ÈRE D") || text.contains("1ERE D") ||
-            text.contains("SCIENTIFIQUE D") || Regex("\\b(BAC D|SERIE D|SÉRIE D)\\b").containsMatchIn(text) ||
-            text.endsWith(" D") -> "D"
-
-            text.contains("SÉRIE C") || text.contains("SERIE C") || text.contains("TERM C") ||
-            text.contains("TERMINALE C") || text.contains("1ÈRE C") || text.contains("1ERE C") ||
-            text.contains("2NDE C") || text.contains("SCIENTIFIQUE C") ||
-            Regex("\\b(BAC C|SERIE C|SÉRIE C)\\b").containsMatchIn(text) || text.endsWith(" C") -> "C"
-
-            else -> null
-        }
+        return extractAllGeneralSeries(gradeLevel, seriesOrOption).firstOrNull()
     }
 
     /**
-     * Extrait le niveau d'étude fondamental (6e, 5e, 4e, 3e, 2nde, 1ere, tle, bep, cap)
+     * Extrait TOUS les niveaux d'étude présents (ex: "Terminale C • Terminale D" -> {"tle"},
+     * "3e • 4e" -> {"3e", "4e"}, "BEP 1 • BEP 2" -> {"bep"}).
+     */
+    fun extractAllBaseLevels(grade: String?): Set<String> {
+        if (grade.isNullOrBlank()) return emptySet()
+        synchronized(baseLevelsCache) {
+            baseLevelsCache[grade]?.let { return it }
+        }
+        val found = linkedSetOf<String>()
+
+        // Analyser chaque segment ainsi que l'ensemble normalisé (en limites de mots strictes \b)
+        val rawSegments = grade.split(SEGMENT_SPLIT_REGEX)
+        val segments = buildList(rawSegments.size + 1) {
+            for (s in rawSegments) {
+                val t = s.trim()
+                if (t.isNotEmpty()) add(t)
+            }
+            add(grade)
+        }
+        for (seg in segments) {
+            val g = normalizeGrade(seg)
+            if (LEVEL_BEP_REGEX.containsMatchIn(g) && !g.contains("bepc")) found.add("bep")
+            if (LEVEL_CAP_REGEX.containsMatchIn(g)) found.add("cap")
+            if (g.contains("bac pro") || g.contains("bacpro") || g.contains("professionnel") ||
+                g.contains("1e pro") || g.contains("2nde pro") || g.contains("terminale pro") || g.contains("tle pro")
+            ) {
+                found.add("bac_pro")
+            }
+            if (LEVEL_6E_REGEX.containsMatchIn(g)) found.add("6e")
+            if (LEVEL_5E_REGEX.containsMatchIn(g)) found.add("5e")
+            if (LEVEL_4E_REGEX.containsMatchIn(g)) found.add("4e")
+            if (LEVEL_3E_REGEX.containsMatchIn(g)) found.add("3e")
+            if (LEVEL_2NDE_REGEX.containsMatchIn(g)) found.add("2nde")
+            if (LEVEL_1ERE_REGEX.containsMatchIn(g)) found.add("1ere")
+            if (LEVEL_TLE_REGEX.containsMatchIn(g) &&
+                !g.contains("bac pro") && !g.contains("bacpro")
+            ) {
+                found.add("tle")
+            }
+            if (LEVEL_CM2_REGEX.containsMatchIn(g)) found.add("cm2")
+        }
+        val immutable = found.toSet()
+        synchronized(baseLevelsCache) {
+            baseLevelsCache[grade] = immutable
+        }
+        return immutable
+    }
+
+    /**
+     * Extrait le niveau d'étude fondamental (6e, 5e, 4e, 3e, 2nde, 1ere, tle, bep, cap, bac_pro)
      */
     fun extractBaseLevel(grade: String?): String? {
-        if (grade.isNullOrBlank()) return null
-        val g = normalizeGrade(grade)
-        return when {
-            Regex("\\b(6e|6eme|sixieme)\\b").containsMatchIn(g) || g.startsWith("6e") || g.contains("classe de 6") -> "6e"
-            Regex("\\b(5e|5eme|cinquieme)\\b").containsMatchIn(g) || g.startsWith("5e") || g.contains("classe de 5") -> "5e"
-            Regex("\\b(4e|4eme|quatrieme)\\b").containsMatchIn(g) || g.startsWith("4e") || g.contains("classe de 4") -> "4e"
-            Regex("\\b(3e|3eme|troisieme|bepc)\\b").containsMatchIn(g) || g.startsWith("3e") || g.contains("classe de 3") -> "3e"
-            Regex("\\b(2nde|2nd|2de|seconde)\\b").containsMatchIn(g) || g.startsWith("2nde") || g.startsWith("2nd") || g.startsWith("2de") || g.contains("classe de 2") -> "2nde"
-            Regex("\\b(1ere|1e|premiere)\\b").containsMatchIn(g) || g.startsWith("1ere") || g.startsWith("1e") || g.contains("classe de 1") -> "1ere"
-            Regex("\\b(tle|terminale|term|bac|baccalaureat)\\b").containsMatchIn(g) || g.startsWith("tle") || g.startsWith("terminale") || g.contains("classe de t") -> "tle"
-            Regex("\\b(bep)\\b").containsMatchIn(g) -> "bep"
-            Regex("\\b(cap)\\b").containsMatchIn(g) -> "cap"
-            Regex("\\b(cm2|cepe|cep)\\b").containsMatchIn(g) -> "cm2"
-            else -> null
+        return extractAllBaseLevels(grade).firstOrNull()
+    }
+
+    /**
+     * Extrait TOUS les cycles scolaires associés au libellé ou aux séries.
+     */
+    fun extractAllCycleGroups(grade: String?, seriesOrOption: String? = null): Set<String> {
+        val text = "${grade ?: ""} ${seriesOrOption ?: ""}".trim()
+        if (text.isBlank()) return emptySet()
+        synchronized(cycleGroupsCache) {
+            cycleGroupsCache[text]?.let { return it }
         }
+        val norm = normalizeGrade(text)
+        if (norm.isBlank()) return emptySet()
+        val cycles = linkedSetOf<String>()
+        val levels = extractAllBaseLevels(grade)
+
+        if (TECH_BEP_REGEX.containsMatchIn(norm) || "bep" in levels) cycles.add("bep")
+        if ("bac_pro" in levels || norm.contains("bac pro") || norm.contains("bacpro") || norm.contains("professionnel")) {
+            cycles.add("bac_pro")
+        }
+        if ("cap" in levels || TECH_CAP_REGEX.containsMatchIn(norm)) cycles.add("cap")
+        if (isTechnicalStudent(grade, seriesOrOption)) cycles.add("tech_lycee")
+        if ("2nde" in levels || "1ere" in levels || "tle" in levels || norm.contains("bac general") || CYCLE_BAC_REGEX.containsMatchIn(norm)) {
+            if ("tech_lycee" !in cycles) cycles.add("bac_gen")
+        }
+        if ("6e" in levels || "5e" in levels || "4e" in levels || "3e" in levels) cycles.add("college")
+        val immutable = cycles.toSet()
+        synchronized(cycleGroupsCache) {
+            cycleGroupsCache[text] = immutable
+        }
+        return immutable
+    }
+
+    /**
+     * Regroupe les classes appartenant à un même cycle.
+     */
+    fun extractCycleGroup(grade: String?, seriesOrOption: String? = null): String? {
+        return extractAllCycleGroups(grade, seriesOrOption).firstOrNull()
+    }
+
+    /**
+     * Vérifie si un document appartient au même niveau ou cycle scolaire élargi
+     * (ex: BEP 1 <-> BEP 3, Bac Pro 1 <-> Bac Pro 2, Terminale C • D <-> Terminale C).
+     */
+    fun isSameCycleOrGrade(doc: DocumentEntity, userGrade: String?, userSeries: String? = null): Boolean {
+        if (userGrade.isNullOrBlank()) return true
+        if (isGradeStrictlyMatching(doc, userGrade, userSeries)) return true
+
+        val userIsTech = isTechnicalStudent(userGrade, userSeries)
+        val docIsTech = isTechnicalDocument(doc)
+        if (!userIsTech && docIsTech) return false
+        if (!userIsTech) {
+            val userGenSeries = extractGeneralSeries(userGrade, userSeries)
+            val docGenSeriesSet = extractAllGeneralSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
+            if (userGenSeries != null && docGenSeriesSet.isNotEmpty() && userGenSeries !in docGenSeriesSet) {
+                return false
+            }
+        }
+
+        val userCycles = extractAllCycleGroups(userGrade, userSeries)
+        if (userCycles.isEmpty()) return false
+
+        val docCycles = extractAllCycleGroups(doc.gradeLevel, "${doc.title} ${doc.category}")
+            .ifEmpty {
+                inferGradeLevel(doc)?.let { extractAllCycleGroups(it, "${doc.title} ${doc.category}") } ?: emptySet()
+            }
+        if (docCycles.isEmpty()) return false
+
+        if (userCycles.any { it in docCycles }) {
+            return true
+        }
+        // Passerelle BAC Technologique <-> BAC Pro / BEP
+        if (("bep" in userCycles && "bac_pro" in docCycles) ||
+            ("bac_pro" in userCycles && ("bep" in docCycles || "tech_lycee" in docCycles)) ||
+            ("tech_lycee" in userCycles && ("bac_pro" in docCycles || "bep" in docCycles))
+        ) {
+            return true
+        }
+        return false
     }
 
     /**
@@ -151,16 +373,16 @@ object GradeMatcher {
         val text = "${doc.title} ${doc.description} ${doc.subject} ${doc.category} ${doc.contentKeywords}".lowercase()
 
         return when {
-            text.contains("6e") || text.contains("6ème") || text.contains("6eme") || text.contains("sixième") || text.contains("sixieme") || text.contains("classe de 6") -> "6e"
-            text.contains("5e") || text.contains("5ème") || text.contains("5eme") || text.contains("cinquième") || text.contains("cinquieme") || text.contains("classe de 5") -> "5e"
-            text.contains("4e") || text.contains("4ème") || text.contains("4eme") || text.contains("quatrième") || text.contains("quatrieme") || text.contains("classe de 4") -> "4e"
-            text.contains("3e") || text.contains("3ème") || text.contains("3eme") || text.contains("troisième") || text.contains("troisieme") || text.contains("bepc") || text.contains("classe de 3") -> "3e"
-            text.contains("2nde") || text.contains("seconde") || text.contains("2de") || text.contains("classe de 2") -> "2nde"
-            text.contains("1ère") || text.contains("1ere") || text.contains("première") || text.contains("premiere") || text.contains("classe de 1") -> "1ere"
-            text.contains("terminale") || text.contains("tle") || text.contains("baccalauréat") || text.contains("baccalaureat") || text.contains("bac ") || text.endsWith("bac") || text.contains("philo") -> "tle"
-            text.contains("bep") -> "bep"
-            text.contains("cap") -> "cap"
-            text.contains("cm2") || text.contains("cep") -> "cm2"
+            (text.contains("bep") && !text.contains("bepc")) || text.contains("brevet d'etudes") || text.contains("brevet d'études") -> "bep"
+            INFER_CAP_REGEX.containsMatchIn(text) || text.contains("certificat d'aptitude") -> "cap"
+            INFER_6E_REGEX.containsMatchIn(text) -> "6e"
+            INFER_5E_REGEX.containsMatchIn(text) -> "5e"
+            INFER_4E_REGEX.containsMatchIn(text) -> "4e"
+            INFER_3E_REGEX.containsMatchIn(text) -> "3e"
+            INFER_2NDE_REGEX.containsMatchIn(text) -> "2nde"
+            INFER_1ERE_REGEX.containsMatchIn(text) -> "1ere"
+            INFER_TLE_REGEX.containsMatchIn(text) -> "tle"
+            INFER_CM2_REGEX.containsMatchIn(text) -> "cm2"
 
             // Mathématiques & Sciences :
             text.contains("pythagore") || text.contains("vitesse moyenne") -> "4e"
@@ -190,19 +412,18 @@ object GradeMatcher {
         val userLevel = extractBaseLevel(userGrade) ?: return true
         val text = "${doc.title} ${doc.description} ${doc.subject} ${doc.category} ${doc.contentKeywords}".lowercase()
 
-        val docLevel = inferGradeLevel(doc)
-        if (docLevel != null) {
-            if (docLevel == userLevel) return true
-            // Si le doc convient au cycle collège en général
-            if (userLevel in listOf("6e", "5e", "4e", "3e") && docLevel in listOf("6e", "5e", "4e", "3e")) {
+        val docLevels = extractAllBaseLevels(doc.gradeLevel).ifEmpty {
+            inferGradeLevel(doc)?.let { setOf(it) } ?: emptySet()
+        }
+        if (docLevels.isNotEmpty()) {
+            if (userLevel in docLevels) return true
+            if (userLevel in listOf("6e", "5e", "4e", "3e") && docLevels.any { it in listOf("6e", "5e", "4e", "3e") }) {
                 return true
             }
-            // Si le doc est pour le lycée et l'élève est au collège
-            if (userLevel in listOf("6e", "5e", "4e", "3e") && docLevel in listOf("2nde", "1ere", "tle")) {
+            if (userLevel in listOf("6e", "5e", "4e", "3e") && docLevels.all { it in listOf("2nde", "1ere", "tle") }) {
                 return false
             }
-            // Si le doc est pour le collège et l'élève est au lycée
-            if (userLevel in listOf("2nde", "1ere", "tle") && docLevel in listOf("6e", "5e", "4e", "3e")) {
+            if (userLevel in listOf("2nde", "1ere", "tle") && docLevels.all { it in listOf("6e", "5e", "4e", "3e") }) {
                 return false
             }
         }
@@ -231,10 +452,7 @@ object GradeMatcher {
     }
 
     /**
-     * Règle absolue : Le document DOIT impérativement être adapté à la classe de l'élève.
-     * Un document de Terminale ne doit pas apparaître pour un élève de 6e ou 3e.
-     * Pour les 6e, tous les types de documents (devoirs, cours, exercices, romans, fiches utiles)
-     * adaptés à la 6e ou au collège sont proposés.
+     * Règle absolue : Le document DOIT être adapté à au moins une des classes/séries ciblées (y compris multi-séries ex: "Terminale C • Terminale D").
      */
     fun isGradeStrictlyMatching(
         doc: DocumentEntity,
@@ -243,23 +461,28 @@ object GradeMatcher {
     ): Boolean {
         if (userGrade.isNullOrBlank()) return true
 
+        val docGradeNorm = normalizeGrade(doc.gradeLevel)
+        if (docGradeNorm.contains("tous") || docGradeNorm.contains("toutes") || docGradeNorm.contains("national")) {
+            return true
+        }
+
         // 1. Documents utiles : analyse intelligente du titre et de la pertinence pour la classe
         if (isUsefulDocument(doc)) {
             return isUsefulDocumentSuitableForGrade(doc, userGrade)
         }
 
         // 2. Romans et littérature générale
-        val docGradeNorm = normalizeGrade(doc.gradeLevel)
         val isRoman = doc.docType.equals("Roman", ignoreCase = true) ||
                 doc.category.contains("Roman", ignoreCase = true) ||
                 doc.category in EducationTaxonomy.NOVEL_GENRES
 
         if (isRoman) {
-            val docLevel = inferGradeLevel(doc)
+            val docLevels = extractAllBaseLevels(doc.gradeLevel).ifEmpty {
+                inferGradeLevel(doc)?.let { setOf(it) } ?: emptySet()
+            }
             val userLevel = extractBaseLevel(userGrade)
-            // Si le roman a un niveau strict explicite (ex: roman philosophique Terminale)
-            if (docLevel != null && userLevel != null) {
-                if (userLevel in listOf("6e", "5e") && docLevel in listOf("tle", "1ere")) {
+            if (docLevels.isNotEmpty() && userLevel != null) {
+                if (userLevel in listOf("6e", "5e") && docLevels.all { it in listOf("tle", "1ere") }) {
                     return false
                 }
             }
@@ -268,21 +491,23 @@ object GradeMatcher {
 
         val userLevel = extractBaseLevel(userGrade) ?: return true
 
-        // 3. Détection intelligente du niveau du document
-        val docLevel = inferGradeLevel(doc)
+        // 3. Détection multi-niveaux stricte du document (sans élargir à tout le cycle)
+        val docLevels = extractAllBaseLevels(doc.gradeLevel).ifEmpty {
+            inferGradeLevel(doc)?.let { setOf(it) } ?: emptySet()
+        }
 
-        if (docLevel != null) {
-            if (userLevel != docLevel) {
-                // Passerelle technique 2nde <-> BEP/CAP
-                val isTechBridge = isTechnicalStudent(userGrade, userSeries) &&
-                        ((userLevel == "2nde" && (docLevel == "bep" || docLevel == "cap")) ||
-                         (userLevel == "tle" && docLevel == "bep"))
+        if (docLevels.isNotEmpty()) {
+            if (userLevel !in docLevels) {
+                val isTechBridge = isTechnicalStudent(userGrade, userSeries) && docLevels.any { dl ->
+                    (userLevel == "2nde" && dl in setOf("bep", "cap", "bac_pro")) ||
+                        (userLevel == "tle" && dl in setOf("bep", "bac_pro")) ||
+                        (userLevel == "bac_pro" && dl in setOf("bep", "tle", "1ere"))
+                }
                 if (!isTechBridge) {
                     return false
                 }
             }
         } else {
-            // Si aucun niveau n'est détecté, vérifier qu'il ne contient pas d'indices d'un autre cycle
             val text = "${doc.title} ${doc.category} ${doc.contentKeywords}".lowercase()
             val isLyceeKeywords = text.contains("bac") || text.contains("terminale") ||
                     text.contains("philosophie") || text.contains("1ère") || text.contains("1ere") ||
@@ -295,68 +520,44 @@ object GradeMatcher {
             val isCollegeKeywords = text.contains("bepc") || text.contains("6e") ||
                     text.contains("5e") || text.contains("4e") || text.contains("3e")
 
-            if (userLevel in listOf("2nde", "1ere", "tle") && isCollegeKeywords && !text.contains("tous")) {
+            if (userLevel in listOf("2nde", "1ere", "tle", "bac_pro") && isCollegeKeywords && !text.contains("tous")) {
                 return false
             }
         }
 
-        // 4. Règle stricte de filière (Technique vs Générale)
+        // 4. Règle de filière (Technique vs Générale) — compatible multi-séries ("F2 • F3", "C • D")
         val userIsTech = isTechnicalStudent(userGrade, userSeries)
         val docIsTech = isTechnicalDocument(doc)
 
         if (userIsTech) {
             val userTechSeries = extractTechnicalSeries(userGrade, userSeries)
-            val docTechSeries = extractTechnicalSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
+            val docTechSeriesSet = extractAllTechnicalSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
+            val broadTags = setOf("bep", "cap", "pro", "technique")
 
             if (docIsTech) {
-                if (userTechSeries != null && docTechSeries != null) {
-                    if (userTechSeries != docTechSeries && userTechSeries != "technique" && docTechSeries != "technique") {
-                        return false
-                    }
+                if (userTechSeries != null && docTechSeriesSet.isNotEmpty() &&
+                    userTechSeries !in broadTags && !docTechSeriesSet.all { it in broadTags } &&
+                    userTechSeries !in docTechSeriesSet
+                ) {
+                    return false
                 }
             } else {
                 val sub = doc.subject.lowercase()
                 val isCoreSubject = sub.contains("math") || sub.contains("fran") || sub.contains("anglais") ||
-                        sub.contains("histoire") || sub.contains("philo") || sub.contains("physique")
+                        sub.contains("histoire") || sub.contains("philo") || sub.contains("physique") ||
+                        sub.contains("chimie") || sub.contains("éco") || sub.contains("eco")
                 if (!isCoreSubject) return false
             }
         } else {
             if (docIsTech) return false
-        }
 
-            // Au Lycée Général : Séries A vs Séries Scientifiques (D / C)
+            // Enseignement Général : accepte si la série de l'élève fait partie des séries du document (ex: "C" ou "D" dans "Terminale C • Terminale D")
             val userGenSeries = extractGeneralSeries(userGrade, userSeries)
-            if (userGenSeries != null) {
-                val combinedDoc = "${doc.gradeLevel} ${doc.title} ${doc.category}".uppercase()
-                if (userGenSeries == "A") {
-                    val isForD = combinedDoc.contains("BAC D") || combinedDoc.contains("SÉRIE D") ||
-                            combinedDoc.contains("SERIE D") || combinedDoc.contains("1ÈRE D") ||
-                            combinedDoc.contains("TERMINALE D")
-                    val isForC = combinedDoc.contains("BAC C") || combinedDoc.contains("SÉRIE C") ||
-                            combinedDoc.contains("SERIE C") || combinedDoc.contains("1ÈRE C") ||
-                            combinedDoc.contains("TERMINALE C")
-                    if ((isForD || isForC) && !combinedDoc.contains("SÉRIE A") &&
-                        !combinedDoc.contains("SERIES A") && !combinedDoc.contains("SÉRIES A")) {
-                        return false
-                    }
-                } else if (userGenSeries == "D") {
-                    val isForA = combinedDoc.contains("BAC A") || combinedDoc.contains("SÉRIE A") ||
-                            combinedDoc.contains("SERIE A") || combinedDoc.contains("1ÈRE A") ||
-                            combinedDoc.contains("TERMINALE A")
-                    val isForC = (combinedDoc.contains("BAC C") || combinedDoc.contains("SÉRIE C") ||
-                            combinedDoc.contains("SERIE C")) && !combinedDoc.contains("SÉRIE D")
-                    if (isForA && !combinedDoc.contains("SÉRIE D") && !combinedDoc.contains("SERIES D") &&
-                        !combinedDoc.contains("SÉRIES D")) {
-                        return false
-                    }
-                } else if (userGenSeries == "C") {
-                    val isForA = combinedDoc.contains("BAC A") || combinedDoc.contains("SÉRIE A") ||
-                            combinedDoc.contains("SERIE A")
-                    if (isForA && !combinedDoc.contains("SÉRIE C") && !combinedDoc.contains("SÉRIES C")) {
-                        return false
-                    }
-                }
+            val docGenSeriesSet = extractAllGeneralSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
+            if (userGenSeries != null && docGenSeriesSet.isNotEmpty() && userGenSeries !in docGenSeriesSet) {
+                return false
             }
+        }
 
         return true
     }
@@ -388,43 +589,55 @@ object GradeMatcher {
             keywords = docKeywords
         )
         val userLevel = extractBaseLevel(userGrade)
-        val docLevel = extractBaseLevel(docGrade)
+        val docLevels = extractAllBaseLevels(docGrade)
 
-        // 1. Distinction stricte Technique vs Générale
+        // 1. Distinction Technique vs Générale
         if (userIsTech) {
             val userTechSeries = extractTechnicalSeries(userGrade, userSeries)
-            val docTechSeries = extractTechnicalSeries(docGrade, "$docTitle $docCategory")
+            val docTechSeriesSet = extractAllTechnicalSeries(docGrade, "$docTitle $docCategory")
+            val broadTags = setOf("bep", "cap", "pro", "technique")
 
             if (docIsTech) {
-                // Si les deux ont une série précise (ex: F3 vs F1 ou G2), ils doivent correspondre
-                if (userTechSeries != null && docTechSeries != null) {
-                    if (userTechSeries != docTechSeries && userTechSeries != "technique" && docTechSeries != "technique") {
-                        return false
-                    }
+                if (userTechSeries != null && docTechSeriesSet.isNotEmpty() &&
+                    userTechSeries !in broadTags && !docTechSeriesSet.all { it in broadTags } &&
+                    userTechSeries !in docTechSeriesSet
+                ) {
+                    return false
                 }
             } else {
                 val sub = (docSubject ?: "").lowercase()
                 val isCoreSubject = sub.contains("math") || sub.contains("fran") || sub.contains("anglais") ||
-                        sub.contains("histoire") || sub.contains("philo") || sub.contains("physique")
+                        sub.contains("histoire") || sub.contains("philo") || sub.contains("physique") ||
+                        sub.contains("chimie") || sub.contains("éco") || sub.contains("eco")
                 if (!isCoreSubject) return false
             }
         } else {
             if (docIsTech) return false
 
             val userGenSeries = extractGeneralSeries(userGrade, userSeries)
-            val docGenSeries = extractGeneralSeries(docGrade, "$docTitle $docCategory")
+            val docGenSeriesSet = extractAllGeneralSeries(docGrade, "$docTitle $docCategory")
 
-            if (userGenSeries != null && docGenSeries != null && userGenSeries != docGenSeries) {
+            if (userGenSeries != null && docGenSeriesSet.isNotEmpty() && userGenSeries !in docGenSeriesSet) {
                 return false
             }
         }
 
-        // 2. Correspondance stricte de la classe / niveau scolaire
-        if (userLevel != null && docLevel != null) {
-            if (userLevel == docLevel) return true
-            if (userIsTech && ((userLevel == "2nde" && (docLevel == "bep" || docLevel == "cap")) ||
-                        (docLevel == "2nde" && (userLevel == "bep" || userLevel == "cap")) ||
-                        (userLevel == "tle" && docLevel == "bep"))) {
+        // 2. Correspondance par niveau ou cycle unifié
+        val userCycles = extractAllCycleGroups(userGrade, userSeries)
+        val docCycles = extractAllCycleGroups(docGrade, "$docTitle $docCategory")
+        if (userCycles.any { it in docCycles }) {
+            return true
+        }
+
+        if (userLevel != null && docLevels.isNotEmpty()) {
+            if (userLevel in docLevels) return true
+            if (userIsTech && docLevels.any { docLevel ->
+                    (userLevel == "2nde" && docLevel in setOf("bep", "cap", "bac_pro")) ||
+                        (docLevel == "2nde" && userLevel in setOf("bep", "cap", "bac_pro")) ||
+                        (userLevel == "tle" && docLevel in setOf("bep", "bac_pro")) ||
+                        (userLevel == "bac_pro" && docLevel in setOf("bep", "tle", "1ere"))
+                }
+            ) {
                 return true
             }
             return false
@@ -444,13 +657,26 @@ object GradeMatcher {
     ): Int {
         var score = 0
         val userLevel = extractBaseLevel(userGrade)
-        val docLevel = inferGradeLevel(doc)
+        val docLevels = extractAllBaseLevels(doc.gradeLevel).ifEmpty {
+            inferGradeLevel(doc)?.let { setOf(it) } ?: emptySet()
+        }
+        val userCycles = extractAllCycleGroups(userGrade, userSeries)
+        val docCycles = extractAllCycleGroups(doc.gradeLevel, "${doc.title} ${doc.category}")
         val userIsTech = isTechnicalStudent(userGrade, userSeries)
         val docIsTech = isTechnicalDocument(doc)
 
-        // Correspondance exacte du niveau
-        if (userLevel != null && docLevel != null && userLevel == docLevel) {
-            score += 60
+        // Correspondance exacte de la classe (gère aussi les multi-classes "Terminale C • Terminale D")
+        val normUser = userGrade?.let { normalizeGrade(it) } ?: ""
+        val normDocSegments = doc.gradeLevel.split(SEGMENT_SPLIT_REGEX).map { normalizeGrade(it) }.filter { it.isNotBlank() }
+        val exactSegmentMatch = normUser.isNotBlank() && normDocSegments.any { seg ->
+            seg == normUser || (normUser.length >= 2 && seg.contains(normUser))
+        }
+        if (exactSegmentMatch) {
+            score += 90
+        } else if (userLevel != null && userLevel in docLevels) {
+            score += 65
+        } else if (userCycles.any { it in docCycles }) {
+            score += 45
         }
 
         // Bonus pour documents utiles adaptés
@@ -458,27 +684,54 @@ object GradeMatcher {
             score += 35
         }
 
-        // Correspondance de la filière
+        // Correspondance de la filière (mono et multi-séries)
+        val userGenSeries = extractGeneralSeries(userGrade, userSeries)
+        val isLiterary = userGenSeries == "A" || (userSeries ?: "").contains("littéraire", ignoreCase = true) || (userSeries ?: "").contains("litteraire", ignoreCase = true)
+        val isScientific = userGenSeries in listOf("C", "D") || (userSeries ?: "").contains("scientifique", ignoreCase = true)
+
         if (userIsTech && docIsTech) {
             score += 40
             val userTechSeries = extractTechnicalSeries(userGrade, userSeries)
-            val docTechSeries = extractTechnicalSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
-            if (userTechSeries != null && docTechSeries == userTechSeries) {
-                score += 50 // Match parfait de série technique (ex: F3 pour élève F3)
+            val docTechSeriesSet = extractAllTechnicalSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
+            if (userTechSeries != null && userTechSeries in docTechSeriesSet) {
+                score += 50
             }
         } else if (!userIsTech && !docIsTech) {
             score += 30
-            val userGenSeries = extractGeneralSeries(userGrade, userSeries)
-            val docGenSeries = extractGeneralSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
-            if (userGenSeries != null && docGenSeries == userGenSeries) {
-                score += 40 // Match parfait de série générale (ex: Série A ou Série D)
+            val docGenSeriesSet = extractAllGeneralSeries(doc.gradeLevel, "${doc.title} ${doc.category}")
+            if (userGenSeries != null && userGenSeries in docGenSeriesSet) {
+                score += 40
+            }
+        }
+
+        // Romans et littérature : recommandés en priorité aux élèves littéraires (Série A)
+        val isRoman = doc.docType.equals("Roman", ignoreCase = true) ||
+                doc.category.contains("Roman", ignoreCase = true) ||
+                doc.category in EducationTaxonomy.NOVEL_GENRES
+
+        if (isRoman) {
+            if (isLiterary) {
+                score += 35
+            } else if (isScientific) {
+                score -= 85
+            } else {
+                score -= 40
+            }
+        } else if (isScientific) {
+            val sub = doc.subject.lowercase()
+            if (sub.contains("svt") || sub.contains("math") || sub.contains("physique") || sub.contains("chimie")) {
+                score += 45
             }
         }
 
         // Centres d'intérêt / matières préférées
         val subLower = doc.subject.lowercase()
+        val normDocSub = EducationTaxonomy.normalizeSubjectName(doc.subject).lowercase()
         val titleLower = doc.title.lowercase()
-        if (preferredSubjects.any { subLower.contains(it) || titleLower.contains(it) }) {
+        if (preferredSubjects.any { pref ->
+                val normPref = EducationTaxonomy.normalizeSubjectName(pref).lowercase()
+                subLower.contains(pref) || titleLower.contains(pref) || normDocSub == normPref
+            }) {
             score += 35
         }
 
@@ -512,7 +765,11 @@ object GradeMatcher {
     }
 
     fun normalizeGrade(grade: String): String {
-        return grade.trim().lowercase()
+        if (grade.isBlank()) return ""
+        synchronized(normGradeCache) {
+            normGradeCache[grade]?.let { return it }
+        }
+        val normalized = grade.trim().lowercase()
             .replace("è", "e")
             .replace("é", "e")
             .replace("ê", "e")
@@ -524,5 +781,9 @@ object GradeMatcher {
             .replace("1ère", "1e")
             .replace("1ere", "1e")
             .replace("1er", "1e")
+        synchronized(normGradeCache) {
+            normGradeCache[grade] = normalized
+        }
+        return normalized
     }
 }

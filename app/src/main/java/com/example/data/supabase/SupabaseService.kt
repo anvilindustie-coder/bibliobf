@@ -5,9 +5,15 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.ai.AiDocClassifier
+import com.example.data.model.CorrectionJsonHelper
 import com.example.data.model.DocumentCommentEntity
 import com.example.data.model.DocumentEntity
 import com.example.data.model.UserEntity
+import com.example.data.model.AstuceEntity
+import com.example.data.model.FlashcardDeckEntity
+import com.example.data.model.FlashcardItemEntity
+import com.example.data.model.QuizEntity
+import com.example.data.model.QuizQuestionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -53,8 +59,8 @@ class SupabaseService(private val context: Context) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -279,14 +285,15 @@ class SupabaseService(private val context: Context) {
                 .post(fileBytes.toRequestBody(mimeType))
                 .build()
 
-            val response = client.newCall(request).execute()
-            val respCode = response.code
-            if (response.isSuccessful || respCode == 200 || respCode == 201 || respCode == 409) {
-                val publicUrl = "$SUPABASE_URL/storage/v1/object/public/documents/$objectPath"
-                return@withContext Result.success(publicUrl)
-            } else {
-                val errorBody = response.body?.string() ?: ""
-                return@withContext Result.failure(Exception("Échec Storage HTTP $respCode: $errorBody"))
+            client.newCall(request).execute().use { response ->
+                val respCode = response.code
+                if (response.isSuccessful || respCode == 200 || respCode == 201 || respCode == 409) {
+                    val publicUrl = "$SUPABASE_URL/storage/v1/object/public/documents/$objectPath"
+                    return@withContext Result.success(publicUrl)
+                } else {
+                    val errorBody = response.body?.string() ?: ""
+                    return@withContext Result.failure(Exception("Échec Storage HTTP $respCode: $errorBody"))
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Exception during uploadDocumentPdf", e)
@@ -311,11 +318,12 @@ class SupabaseService(private val context: Context) {
                 .post(imageBytes.toRequestBody(mimeType))
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful || response.code in listOf(200, 201, 409)) {
-                Result.success("$SUPABASE_URL/storage/v1/object/public/documents/$objectPath")
-            } else {
-                Result.failure(Exception("HTTP ${response.code}"))
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful || response.code in listOf(200, 201, 409)) {
+                    Result.success("$SUPABASE_URL/storage/v1/object/public/documents/$objectPath")
+                } else {
+                    Result.failure(Exception("HTTP ${response.code}"))
+                }
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -323,6 +331,35 @@ class SupabaseService(private val context: Context) {
     }
 
     suspend fun uploadDocumentCover(docId: String, imageBytes: ByteArray): Result<String> = uploadThumbnailImage(docId, imageBytes)
+
+    suspend fun uploadDocumentImage(imageKey: String, imageBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
+            val mimeType = "image/jpeg".toMediaType()
+            val sanitizedKey = imageKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val objectPath = "$sanitizedKey.jpg"
+            val url = "$SUPABASE_URL/storage/v1/object/documents/$objectPath"
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SUPABASE_ANON_KEY)
+                .addHeader("Authorization", authHeader)
+                .addHeader("Content-Type", "image/jpeg")
+                .addHeader("x-upsert", "true")
+                .post(imageBytes.toRequestBody(mimeType))
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful || response.code in listOf(200, 201, 409)) {
+                    Result.success("$SUPABASE_URL/storage/v1/object/public/documents/$objectPath")
+                } else {
+                    Result.failure(Exception("HTTP ${response.code}"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     suspend fun uploadPdf(filePath: String, fileBytes: ByteArray): String? {
         val cleanDocId = filePath.substringBeforeLast(".pdf").substringAfterLast("/")
@@ -367,9 +404,82 @@ class SupabaseService(private val context: Context) {
     // ADDITIONAL SUPPORTING METHODS (PROFILES, SESSIONS, BYTE STORAGE)
     // -------------------------------------------------------------------------
 
+    private fun encodeSecretQuestion(raw: String): String {
+        return try {
+            URLEncoder.encode(raw.trim(), "UTF-8")
+        } catch (_: Exception) {
+            raw.trim().replace("|", " ")
+        }
+    }
+
+    private fun decodeSecretQuestion(encoded: String): String {
+        return try {
+            java.net.URLDecoder.decode(encoded, "UTF-8")
+        } catch (_: Exception) {
+            encoded
+        }
+    }
+
+    private fun parseProfileNotes(notes: String): Triple<String, String, String> {
+        var extractedPass = ""
+        var extractedQuestion = ""
+        var extractedAnswerHash = ""
+        if (notes.isNotBlank()) {
+            val parts = notes.split("|")
+            for (p in parts) {
+                when {
+                    p.startsWith("pwd:") -> extractedPass = p.removePrefix("pwd:")
+                    p.startsWith("sq:") -> extractedQuestion = decodeSecretQuestion(p.removePrefix("sq:"))
+                    p.startsWith("sa:") -> extractedAnswerHash = p.removePrefix("sa:")
+                }
+            }
+        }
+        return Triple(extractedPass, extractedQuestion, extractedAnswerHash)
+    }
+
+    private fun extractAndPersistNotesMetadata(userId: String, notes: String) {
+        if (userId.isBlank() || notes.isBlank()) return
+        com.example.util.UserStatsCloudPersistence.parseFromNotes(notes)?.let { cloudStats ->
+            com.example.util.UserStatsCloudPersistence.mergeAndSaveSnapshot(
+                context = context,
+                userId = userId,
+                incoming = cloudStats,
+                notifyFlow = true
+            )
+        }
+        val favPart = notes.split("|").firstOrNull { it.startsWith("favs:") }?.removePrefix("favs:")
+        if (!favPart.isNullOrBlank()) {
+            prefs.edit().putString("favs_$userId", favPart).apply()
+        }
+    }
+
     suspend fun syncProfile(user: UserEntity, extraNotes: String? = null): Boolean = withContext(Dispatchers.IO) {
         try {
-            val notesContent = extraNotes ?: if (user.password.isNotBlank()) "pwd:${user.password}" else ""
+            val notesParts = mutableListOf<String>()
+            if (user.password.isNotBlank()) notesParts.add("pwd:${user.password}")
+            if (user.secretQuestion.isNotBlank()) notesParts.add("sq:${encodeSecretQuestion(user.secretQuestion)}")
+            if (user.secretAnswerHash.isNotBlank()) notesParts.add("sa:${user.secretAnswerHash}")
+
+            // Preserve any favorites passed via extraNotes or cached from previous syncs
+            val extraTokens = extraNotes?.split("|")?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
+            val explicitFavs = extraTokens.firstOrNull { it.startsWith("favs:") }
+            if (explicitFavs != null) {
+                prefs.edit().putString("favs_${user.id}", explicitFavs.removePrefix("favs:")).apply()
+                notesParts.add(explicitFavs)
+            } else {
+                val cachedFavs = prefs.getString("favs_${user.id}", null)
+                if (!cachedFavs.isNullOrBlank()) {
+                    notesParts.add("favs:$cachedFavs")
+                }
+            }
+
+            // Always include persisted student progress metrics (XP, level, streak, reading, quizzes, flashcards, shares, Cauris)
+            val savedSnapshot = com.example.util.UserStatsCloudPersistence.getSnapshot(context, user.id)
+            if (savedSnapshot.hasAnyProgress()) {
+                notesParts.addAll(com.example.util.UserStatsCloudPersistence.encodeNotesParts(savedSnapshot))
+            }
+
+            val notesContent = notesParts.joinToString("|")
             val profileJson = JSONObject().apply {
                 put("id", user.id)
                 put("email", user.email)
@@ -439,19 +549,13 @@ class SupabaseService(private val context: Context) {
             if (array.length() == 0) return@withContext null
 
             val doc = array.optJSONObject(0) ?: return@withContext null
+            val profileId = doc.optString("id")
             val notes = doc.optString("notes", "")
-            var extractedPass = ""
-            if (notes.isNotBlank()) {
-                val parts = notes.split("|")
-                for (p in parts) {
-                    if (p.startsWith("pwd:")) {
-                        extractedPass = p.removePrefix("pwd:")
-                    }
-                }
-            }
+            val (extractedPass, extractedQuestion, extractedAnswerHash) = parseProfileNotes(notes)
+            extractAndPersistNotesMetadata(profileId, notes)
             val rawAvatar = doc.optString("avatar_url").ifBlank { doc.optString("photo_url") }
             UserEntity(
-                id = doc.optString("id"),
+                id = profileId,
                 email = doc.optString("email"),
                 fullName = doc.optString("full_name", "Élève"),
                 password = extractedPass,
@@ -463,6 +567,8 @@ class SupabaseService(private val context: Context) {
                 role = doc.optString("role", "USER"),
                 isVerified = true,
                 isProfileCompleted = true,
+                secretQuestion = extractedQuestion,
+                secretAnswerHash = extractedAnswerHash,
                 profilePhotoUri = if (rawAvatar.isNotBlank()) rawAvatar else null
             )
         } catch (e: Exception) {
@@ -505,19 +611,13 @@ class SupabaseService(private val context: Context) {
             if (array.length() == 0) return@withContext null
 
             val doc = array.optJSONObject(0) ?: return@withContext null
+            val profileId = doc.optString("id")
             val notes = doc.optString("notes", "")
-            var extractedPass = ""
-            if (notes.isNotBlank()) {
-                val parts = notes.split("|")
-                for (p in parts) {
-                    if (p.startsWith("pwd:")) {
-                        extractedPass = p.removePrefix("pwd:")
-                    }
-                }
-            }
+            val (extractedPass, extractedQuestion, extractedAnswerHash) = parseProfileNotes(notes)
+            extractAndPersistNotesMetadata(profileId, notes)
             val rawAvatar = doc.optString("avatar_url").ifBlank { doc.optString("photo_url") }
             UserEntity(
-                id = doc.optString("id"),
+                id = profileId,
                 email = doc.optString("email"),
                 fullName = doc.optString("full_name", name),
                 password = extractedPass,
@@ -529,6 +629,8 @@ class SupabaseService(private val context: Context) {
                 role = doc.optString("role", "USER"),
                 isVerified = true,
                 isProfileCompleted = true,
+                secretQuestion = extractedQuestion,
+                secretAnswerHash = extractedAnswerHash,
                 profilePhotoUri = if (rawAvatar.isNotBlank()) rawAvatar else null
             )
         } catch (e: Exception) {
@@ -558,15 +660,8 @@ class SupabaseService(private val context: Context) {
                 if (id.isBlank()) continue
 
                 val notes = doc.optString("notes", "")
-                var extractedPass = ""
-                if (notes.isNotBlank()) {
-                    val parts = notes.split("|")
-                    for (p in parts) {
-                        if (p.startsWith("pwd:")) {
-                            extractedPass = p.removePrefix("pwd:")
-                        }
-                    }
-                }
+                val (extractedPass, extractedQuestion, extractedAnswerHash) = parseProfileNotes(notes)
+                extractAndPersistNotesMetadata(id, notes)
 
                 val rawAvatar = doc.optString("avatar_url").ifBlank { doc.optString("photo_url") }
                 users.add(
@@ -583,6 +678,8 @@ class SupabaseService(private val context: Context) {
                         role = doc.optString("role", "USER"),
                         isVerified = true,
                         isProfileCompleted = true,
+                        secretQuestion = extractedQuestion,
+                        secretAnswerHash = extractedAnswerHash,
                         profilePhotoUri = if (rawAvatar.isNotBlank()) rawAvatar else null
                     )
                 )
@@ -909,6 +1006,11 @@ class SupabaseService(private val context: Context) {
                     continue
                 }
 
+                val rawKeywords = doc.optString("content_keywords", "$rawTitle ${doc.optString("subject", "")}")
+                val (cleanKeywords, embeddedCorr) = CorrectionJsonHelper.extractFromKeywords(rawKeywords)
+                val columnCorr = doc.optString("corrections_json", "").takeIf { it.isNotBlank() && it != "null" }
+                val resolvedCorr = columnCorr ?: embeddedCorr
+
                 val entity = DocumentEntity(
                     id = docId,
                     title = rawTitle.ifBlank { "Document d'étude" },
@@ -930,10 +1032,11 @@ class SupabaseService(private val context: Context) {
                     isVerifiedByAdmin = doc.optBoolean("is_verified_by_admin", true),
                     isHidden = false,
                     publicationDateMillis = pubDate,
-                    contentKeywords = doc.optString("content_keywords", "$rawTitle ${doc.optString("subject", "")}"),
+                    contentKeywords = cleanKeywords,
                     pdfSamplePagesJson = doc.optString("pdf_sample_pages_json", ""),
                     pdfUrl = resolvedUrl,
-                    coverUrl = resolvedCoverUrl
+                    coverUrl = resolvedCoverUrl,
+                    correctionsJson = resolvedCorr
                 )
                 list.add(entity)
             }
@@ -966,7 +1069,7 @@ class SupabaseService(private val context: Context) {
                 put("is_verified_by_admin", doc.isVerifiedByAdmin)
                 put("is_hidden", doc.isHidden)
                 put("publication_date_millis", doc.publicationDateMillis)
-                put("content_keywords", doc.contentKeywords)
+                put("content_keywords", CorrectionJsonHelper.encodeIntoKeywords(doc.contentKeywords, doc.correctionsJson))
                 put("pdf_sample_pages_json", doc.pdfSamplePagesJson)
                 put("pdf_url", doc.pdfUrl)
                 put("cover_url", doc.coverUrl)
@@ -1028,9 +1131,6 @@ class SupabaseService(private val context: Context) {
                 put("category", category)
                 put("target_doc_id", targetDocId ?: "")
                 put("created_at", System.currentTimeMillis())
-                if (scheduledFor != null && scheduledFor > 0L) {
-                    put("scheduled_for", scheduledFor)
-                }
             }
 
             val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
@@ -1051,12 +1151,12 @@ class SupabaseService(private val context: Context) {
         }
     }
 
-    suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String): List<JSONObject> = withContext(Dispatchers.IO) {
+    suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String?): List<JSONObject> = withContext(Dispatchers.IO) {
         try {
             val authHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $SUPABASE_ANON_KEY"
             val sevenDaysAgo = System.currentTimeMillis() - (7L * 24 * 3600 * 1000L)
             val request = Request.Builder()
-                .url("$SUPABASE_URL/rest/v1/broadcast_notifications?select=id,title,message,category,target_type,target_grade,target_user_id,target_doc_id,created_at,scheduled_for&created_at=gte.$sevenDaysAgo&order=created_at.desc&limit=10")
+                .url("$SUPABASE_URL/rest/v1/broadcast_notifications?select=id,title,message,category,target_type,target_grade,target_user_id,target_doc_id,created_at&created_at=gte.$sevenDaysAgo&order=created_at.desc&limit=25")
                 .addHeader("apikey", SUPABASE_ANON_KEY)
                 .addHeader("Authorization", authHeader)
                 .get()
@@ -1069,15 +1169,15 @@ class SupabaseService(private val context: Context) {
             val result = mutableListOf<JSONObject>()
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
-                val targetType = item.optString("target_type", "ALL")
-                val targetGrade = item.optString("target_grade", "")
-                val targetUser = item.optString("target_user_id", "")
+                val targetType = item.optString("target_type", "ALL").trim().uppercase()
+                val targetGrade = item.optString("target_grade", "").trim()
+                val targetUser = item.optString("target_user_id", "").trim()
 
-                val isMatch = when (targetType.uppercase()) {
+                val isMatch = when (targetType) {
                     "ALL" -> true
-                    "GRADE" -> userGrade != null && targetGrade.equals(userGrade, ignoreCase = true)
-                    "USER" -> targetUser == userId
-                    else -> true
+                    "GRADE" -> !userGrade.isNullOrBlank() && targetGrade.isNotBlank() && targetGrade.equals(userGrade.trim(), ignoreCase = true)
+                    "USER" -> !userId.isNullOrBlank() && targetUser.isNotBlank() && targetUser == userId.trim()
+                    else -> false
                 }
                 if (isMatch) {
                     result.add(item)

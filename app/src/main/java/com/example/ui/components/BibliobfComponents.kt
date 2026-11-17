@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import com.example.util.HapticHelper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -76,28 +77,45 @@ fun LiquidGlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val isDark = ThemeState.isDarkMode
+    val highContrast = ThemeState.highContrast
+    val largeTouch = ThemeState.largeTouchTargets
     val shape = RoundedCornerShape(cornerRadius)
 
-    val baseModifier = if (onClick != null) {
+    val borderWidth = if (highContrast) 1.8.dp else 1.dp
+    val borderColor = when {
+        highContrast && isDark -> Color.White.copy(alpha = 0.85f)
+        highContrast && !isDark -> Color(0xFF0F172A)
+        else -> if (isDark) DarkGlassBorder else LightGlassBorder
+    }
+    val surfaceColor = when {
+        highContrast && isDark -> Color(0xFF0B1120)
+        highContrast && !isDark -> Color.White
+        else -> if (isDark) DarkGlassSurface else LightGlassSurface
+    }
+
+    val sizedModifier = if (onClick != null && largeTouch) {
+        modifier.defaultMinSize(minHeight = 56.dp)
+    } else {
         modifier
+    }
+
+    val baseModifier = if (onClick != null) {
+        sizedModifier
             .clip(shape)
             .clickable(onClick = onClick)
     } else {
-        modifier.clip(shape)
+        sizedModifier.clip(shape)
     }
 
     Surface(
         modifier = baseModifier
             .border(
-                BorderStroke(
-                    1.dp,
-                    if (isDark) DarkGlassBorder else LightGlassBorder
-                ),
+                BorderStroke(borderWidth, borderColor),
                 shape = shape
             ),
         shape = shape,
-        color = if (isDark) DarkGlassSurface else LightGlassSurface,
-        shadowElevation = if (isDark) 0.dp else 2.dp
+        color = surfaceColor,
+        shadowElevation = if (isDark || highContrast) 0.dp else 2.dp
     ) {
         Column(
             modifier = Modifier.padding(14.dp)
@@ -127,18 +145,11 @@ fun BibliobfBottomBar(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(66.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .border(
-                    BorderStroke(
-                        1.dp,
-                        if (isDark) DarkGlassBorder else Color(0xFFD6DFEB)
-                    ),
-                    shape = RoundedCornerShape(26.dp)
-                ),
-            shape = RoundedCornerShape(26.dp),
-            color = if (isDark) DarkGlassSurface else Color(0xFFFFFFFF),
-            shadowElevation = if (isDark) 0.dp else 6.dp
+                .height(64.dp)
+                .clip(RoundedCornerShape(32.dp)),
+            shape = RoundedCornerShape(32.dp),
+            color = if (isDark) Color(0xF21E293B) else Color(0xF2FFFFFF),
+            shadowElevation = if (isDark) 4.dp else 10.dp
         ) {
             Row(
                 modifier = Modifier
@@ -147,9 +158,10 @@ fun BibliobfBottomBar(
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val context = LocalContext.current
                 val isHome = currentRoute == "home" || currentRoute == null
-                val isSearch = currentRoute == "search" || currentRoute?.startsWith("search") == true
                 val isLib = currentRoute == "library" || currentRoute?.startsWith("library") == true
+                val isLearn = currentRoute == "learn" || currentRoute?.startsWith("learn") == true
                 val isProf = currentRoute == "profile" || currentRoute?.startsWith("profile") == true
 
                 BottomNavGlassItem(
@@ -157,17 +169,23 @@ fun BibliobfBottomBar(
                     icon = Icons.Filled.Home,
                     unselectedIcon = Icons.Outlined.Home,
                     isSelected = isHome,
-                    onClick = { onNavigate("home") },
+                    onClick = {
+                        HapticHelper.performClick(context)
+                        onNavigate("home")
+                    },
                     testTag = "nav_home"
                 )
 
                 BottomNavGlassItem(
-                    title = AppStrings.t("nav_search"),
-                    icon = Icons.Filled.Search,
-                    unselectedIcon = Icons.Outlined.Search,
-                    isSelected = isSearch,
-                    onClick = { onNavigate("search") },
-                    testTag = "nav_search"
+                    title = AppStrings.t("nav_library"),
+                    icon = Icons.Filled.CollectionsBookmark,
+                    unselectedIcon = Icons.Outlined.CollectionsBookmark,
+                    isSelected = isLib,
+                    onClick = {
+                        HapticHelper.performClick(context)
+                        onNavigate("library")
+                    },
+                    testTag = "nav_library"
                 )
 
                 // Center Animated Action Button
@@ -180,7 +198,10 @@ fun BibliobfBottomBar(
                                 listOf(Color(0xFF38BDF8), Color(0xFF0EA5E9))
                             )
                         )
-                        .clickable { onNavigate("upload") }
+                        .clickable {
+                            HapticHelper.performClick(context)
+                            onNavigate("upload")
+                        }
                         .testTag("nav_add_document"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -193,12 +214,15 @@ fun BibliobfBottomBar(
                 }
 
                 BottomNavGlassItem(
-                    title = AppStrings.t("nav_library"),
-                    icon = Icons.Filled.CollectionsBookmark,
-                    unselectedIcon = Icons.Outlined.CollectionsBookmark,
-                    isSelected = isLib,
-                    onClick = { onNavigate("library") },
-                    testTag = "nav_library"
+                    title = AppStrings.t("nav_learn"),
+                    icon = Icons.Filled.School,
+                    unselectedIcon = Icons.Outlined.School,
+                    isSelected = isLearn,
+                    onClick = {
+                        HapticHelper.performClick(context)
+                        onNavigate("learn")
+                    },
+                    testTag = "nav_learn"
                 )
 
                 BottomNavGlassItem(
@@ -206,7 +230,10 @@ fun BibliobfBottomBar(
                     icon = Icons.Filled.Person,
                     unselectedIcon = Icons.Outlined.Person,
                     isSelected = isProf,
-                    onClick = { onNavigate("profile") },
+                    onClick = {
+                        HapticHelper.performClick(context)
+                        onNavigate("profile")
+                    },
                     testTag = "nav_profile"
                 )
             }
@@ -225,19 +252,18 @@ private fun BottomNavGlassItem(
 ) {
     val isDark = ThemeState.isDarkMode
 
-    // Smooth Spring Animations for Selection Transition
+    val animDuration = if (ThemeState.reduceAnimations) 0 else 140
+
+    // Snappy transitions for instant, lag-free dock navigation
     val scale by animateFloatAsState(
-        targetValue = if (isSelected) 1.15f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow
-        ),
+        targetValue = if (isSelected && !ThemeState.reduceAnimations) 1.12f else 1.0f,
+        animationSpec = tween(durationMillis = animDuration),
         label = "tab_scale"
     )
 
     val backgroundAlpha by animateFloatAsState(
         targetValue = if (isSelected) 1f else 0f,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = animDuration),
         label = "tab_bg_alpha"
     )
 
@@ -247,7 +273,7 @@ private fun BottomNavGlassItem(
         } else {
             if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
         },
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = animDuration),
         label = "tab_color"
     )
 

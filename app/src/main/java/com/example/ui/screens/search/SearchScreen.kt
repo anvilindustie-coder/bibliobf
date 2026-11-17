@@ -43,9 +43,11 @@ import com.example.ui.theme.*
 import com.example.util.GradeMatcher
 import com.example.util.PdfThumbnailHelper
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +86,12 @@ fun SearchScreen(
         (subjectsFromDb.map { it.name } + EducationTaxonomy.SUBJECTS).distinct()
     }
 
+    val matchingVideos by repository.searchEducationalVideos(searchQuery).collectAsStateWithLifecycle(initialValue = emptyList())
+    var selectedVideoForPlayback by remember { mutableStateOf<com.example.data.model.EducationalVideoEntity?>(null) }
+
+    val studentRequests by repository.getStudentDocumentRequests(studentId).collectAsStateWithLifecycle(initialValue = emptyList())
+    var showMyRequestsSheet by remember { mutableStateOf(false) }
+
     var showFilterSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -111,114 +119,124 @@ fun SearchScreen(
         else -> selectedDocType
     }
 
-    val isOnline by com.example.util.NetworkHelper.observeNetwork(context).collectAsStateWithLifecycle(
-        initialValue = com.example.util.NetworkHelper.isOnline(context)
-    )
+    val isOnline by remember(context) { com.example.util.NetworkHelper.observeNetwork(context) }
+        .collectAsStateWithLifecycle(initialValue = remember { com.example.util.NetworkHelper.isOnline(context) })
     val allDownloads by repository.getAllDownloads().collectAsStateWithLifecycle(initialValue = emptyList())
     val downloadedDocIds = remember(allDownloads) { allDownloads.map { it.docId }.toSet() }
 
-    val rawSearchResults by repository.searchDocuments(
+    val rawSearchResultsRaw by repository.searchDocuments(
         rawQuery = searchQuery,
         selectedGrade = selectedGrade,
         selectedSubject = selectedSubject,
         selectedDocType = effectiveDocType,
         selectedCategory = selectedCategory,
         sortBy = sortBy
-    ).collectAsStateWithLifecycle(initialValue = emptyList())
+    ).collectAsStateWithLifecycle(initialValue = null)
 
-    val searchResults = remember(rawSearchResults, isOnline, downloadedDocIds, activeTab, selectedGrade, currentUser, sortBy) {
-        var base = if (!isOnline) {
-            rawSearchResults.filter { it.id in downloadedDocIds }
-        } else {
-            rawSearchResults
+    val searchState by produceState(
+        initialValue = emptyList<DocumentEntity>() to true,
+        rawSearchResultsRaw,
+        searchQuery,
+        isOnline,
+        downloadedDocIds,
+        activeTab,
+        selectedGrade,
+        currentUser,
+        sortBy
+    ) {
+        val rawDocs = rawSearchResultsRaw
+        if (rawDocs == null) {
+            value = value.first to true
+            return@produceState
         }
-
-        // Nettoyage des documents tests
-        base = base.filter { doc ->
-            val title = doc.title.trim()
-            val isTest = title.contains("Test Document", ignoreCase = true) ||
-                         title.contains("BiblioBF Test", ignoreCase = true) ||
-                         title.startsWith("Doc 17") ||
-                         title.startsWith("Doc 18") ||
-                         title.startsWith("Doc 19") ||
-                         (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
-                         title.equals("Test", ignoreCase = true) ||
-                         title.equals("Untitled", ignoreCase = true)
-            !isTest
-        }
-
-        fun isNovelDoc(doc: DocumentEntity): Boolean {
-            val dt = doc.docType.lowercase()
-            val cat = doc.category.lowercase()
-            val sub = doc.subject.lowercase()
-            val title = doc.title.lowercase()
-            return dt == "roman" || dt == "livre" || dt == "livre scolaire" ||
-                   cat == "roman" || EducationTaxonomy.NOVEL_GENRES.any { cat.contains(it.lowercase()) } ||
-                   sub == "littérature" || sub == "lecture" || sub == "roman" ||
-                   title.contains("roman") || title.contains("conte")
-        }
-
-        // Adaptation intelligente par classe : si aucun filtre manuel précis n'est sélectionné et pas de recherche textuelle,
-        // les documents affichés sont adaptés à la classe de l'élève (6e, 5e, 4e, 3e, etc.)
-        val targetGrade = selectedGrade ?: userGrade
-        if (targetGrade.isNotBlank() && searchQuery.isBlank()) {
-            base = base.filter { doc ->
-                GradeMatcher.isGradeStrictlyMatching(doc, targetGrade, userSeries)
+        value = value.first to true
+        val resolved = withContext(Dispatchers.Default) {
+            var base = rawDocs.filter { doc ->
+                val title = doc.title.trim()
+                val isTest = title.contains("Test Document", ignoreCase = true) ||
+                             title.contains("BiblioBF Test", ignoreCase = true) ||
+                             title.startsWith("Doc 17") ||
+                             title.startsWith("Doc 18") ||
+                             title.startsWith("Doc 19") ||
+                             (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
+                             title.equals("Test", ignoreCase = true) ||
+                             title.equals("Untitled", ignoreCase = true)
+                !isTest
             }
-        }
 
-        val tabFiltered = when (activeTab) {
-            "Sujets Scannés", "Scannés" -> base.filter { it.imageUrisJson != null || it.id.startsWith("doc_scan_") || it.docType in listOf("Devoir", "Composition", "Examen Blanc") }
-            "Devoirs & Compo" -> base.filter { it.docType in listOf("Devoir", "Composition", "Examen Blanc") || it.category in listOf("Composition", "Devoir") }
-            "Romans" -> base.filter { isNovelDoc(it) }
-            "Sujets" -> base.filter { it.docType in listOf("Sujet", "Sujet d'examen") }
-            "Corrigés" -> base.filter { it.docType in listOf("Corrigé", "Corrigé détaillé") }
-            "Cours" -> base.filter { it.docType in listOf("Cours", "Cours complet") }
-            else -> base
-        }
+            fun isNovelDoc(doc: DocumentEntity): Boolean {
+                val dt = doc.docType.lowercase()
+                val cat = doc.category.lowercase()
+                val sub = doc.subject.lowercase()
+                val title = doc.title.lowercase()
+                return dt == "roman" || dt == "livre" || dt == "livre scolaire" ||
+                       cat == "roman" || EducationTaxonomy.NOVEL_GENRES.any { cat.contains(it.lowercase()) } ||
+                       sub == "littérature" || sub == "lecture" || sub == "roman" ||
+                       title.contains("roman") || title.contains("conte")
+            }
 
-        // TRI & PERTINENCE : Mettre en avant la classe et les intérêts de l'élève
-        val preferredSubs = currentUser?.preferredSubjects?.split(",", ";")?.map { it.trim().lowercase() }?.filter { it.isNotBlank() } ?: emptyList()
-        val userSchool = currentUser?.schoolName?.trim()
+            val manualGrade = selectedGrade
+            if (!manualGrade.isNullOrBlank()) {
+                val gradeFiltered = base.filter { doc ->
+                    GradeMatcher.isSameCycleOrGrade(doc, manualGrade, userSeries) ||
+                        doc.gradeLevel.contains(manualGrade, ignoreCase = true) ||
+                        doc.category.contains(manualGrade, ignoreCase = true)
+                }
+                base = if (searchQuery.isNotBlank() && gradeFiltered.isEmpty()) base else gradeFiltered
+            }
 
-        tabFiltered.sortedWith(
-            compareByDescending<DocumentEntity> { doc ->
-                // Priorité 1 : documents de la classe de l'élève
-                if (userGrade.isNotBlank() && GradeMatcher.matchesGrade(doc, userGrade, userSeries)) 100 else 0
-            }.thenByDescending { doc ->
-                // Priorité 2 : score d'affinité pédagogique (filière, matières préférées, lycée)
-                GradeMatcher.calculateRelevanceScore(doc, userGrade, userSeries, preferredSubs) +
+            val tabFiltered = when (activeTab) {
+                "Sujets Scannés", "Scannés" -> base.filter { it.imageUrisJson != null || it.id.startsWith("doc_scan_") || it.docType in listOf("Devoir", "Composition", "Examen Blanc") }
+                "Devoirs & Compo" -> base.filter { it.docType in listOf("Devoir", "Composition", "Examen Blanc") || it.category in listOf("Composition", "Devoir") }
+                "Romans" -> base.filter { isNovelDoc(it) }
+                "Sujets" -> base.filter { it.docType in listOf("Sujet", "Sujet d'examen") }
+                "Corrigés" -> base.filter { it.docType in listOf("Corrigé", "Corrigé détaillé") }
+                "Cours" -> base.filter { it.docType in listOf("Cours", "Cours complet") }
+                else -> base
+            }
+
+            val preferredSubs = currentUser?.preferredSubjects?.split(",", ";")?.map { it.trim().lowercase() }?.filter { it.isNotBlank() } ?: emptyList()
+            val userSchool = currentUser?.schoolName?.trim()
+            val activeTargetGrade = selectedGrade ?: userGrade
+            val normTargetGrade = GradeMatcher.normalizeGrade(activeTargetGrade)
+
+            data class ScoredSearchItem(
+                val doc: DocumentEntity,
+                val tier: Int,
+                val relevance: Int
+            )
+
+            tabFiltered.map { doc ->
+                val tier = if (activeTargetGrade.isBlank()) {
+                    0
+                } else {
+                    val normDocGrade = GradeMatcher.normalizeGrade(doc.gradeLevel)
+                    when {
+                        normTargetGrade.isNotBlank() && (normDocGrade == normTargetGrade || normDocGrade.contains(normTargetGrade)) -> 200
+                        GradeMatcher.isSameCycleOrGrade(doc, activeTargetGrade, userSeries) -> 120
+                        else -> 0
+                    }
+                }
+                val relevance = GradeMatcher.calculateRelevanceScore(doc, activeTargetGrade, userSeries, preferredSubs) +
                     (if (!userSchool.isNullOrBlank() && doc.title.contains(userSchool, ignoreCase = true)) 40 else 0)
-            }.thenByDescending { doc ->
-                // Priorité 3 : option de tri
-                when (sortBy) {
-                    SortOption.POPULAR -> doc.readCount + doc.downloadCount * 3
-                    SortOption.TOP_RATED -> (doc.rating * 100).toInt()
-                    SortOption.RECENT -> (doc.publicationDateMillis / 1000).toInt()
-                    else -> (doc.publicationDateMillis / 1000).toInt()
-                }
-            }
-        )
-    }
-
-    // Synchronisation automatique et transparente en arrière-plan sans bouton
-    LaunchedEffect(isOnline) {
-        if (isOnline) {
-            while (isActive) {
-                try {
-                    repository.syncFromCloud()
-                } catch (_: Exception) {
-                }
-                delay(45_000L)
-            }
+                ScoredSearchItem(doc, tier, relevance)
+            }.sortedWith(
+                compareByDescending<ScoredSearchItem> { it.tier }
+                    .thenByDescending { it.relevance }
+                    .thenByDescending {
+                        when (sortBy) {
+                            SortOption.POPULAR -> (it.doc.readCount + it.doc.downloadCount * 3).toLong()
+                            SortOption.TOP_RATED -> (it.doc.rating * 100).toLong()
+                            SortOption.RECENT -> it.doc.publicationDateMillis
+                            else -> it.doc.publicationDateMillis
+                        }
+                    }
+            ).map { it.doc }
         }
+        value = resolved to false
     }
-
-    LaunchedEffect(searchResults) {
-        if (searchResults.isNotEmpty()) {
-            PdfThumbnailHelper.preloadThumbnails(context, searchResults)
-        }
-    }
+    val searchResults = searchState.first
+    val isSearchLoading = searchState.second
 
     LiquidGlassBackground {
         Scaffold(
@@ -451,6 +469,56 @@ fun SearchScreen(
                             }
                         }
 
+                        // 1b. Suivi des demandes de documents de l'élève
+                        item {
+                            val hasFulfilled = studentRequests.any { it.status == "FULFILLED" }
+                            val hasPending = studentRequests.any { it.status == "PENDING" }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showMyRequestsSheet = true }
+                                    .testTag("chip_my_doc_requests"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = when {
+                                    hasFulfilled -> Color(0xFF10B981).copy(alpha = if (isDark) 0.22f else 0.14f)
+                                    hasPending -> Color(0xFFF59E0B).copy(alpha = if (isDark) 0.20f else 0.12f)
+                                    else -> if (isDark) Color(0x331E293B) else Color(0x99FFFFFF)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        hasFulfilled -> Color(0xFF10B981).copy(alpha = 0.6f)
+                                        hasPending -> Color(0xFFF59E0B).copy(alpha = 0.55f)
+                                        else -> if (isDark) DarkGlassBorder else LightGlassBorder
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasFulfilled) Icons.Filled.CheckCircle else Icons.Filled.Inbox,
+                                        contentDescription = "Mes demandes",
+                                        tint = when {
+                                            hasFulfilled -> Color(0xFF10B981)
+                                            hasPending -> Color(0xFFF59E0B)
+                                            else -> if (isDark) DarkTextSecondary else LightTextSecondary
+                                        },
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (studentRequests.isNotEmpty()) "Mes demandes (${studentRequests.size})" else "Mes demandes",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (studentRequests.isNotEmpty()) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (hasFulfilled) Color(0xFF10B981)
+                                        else if (isDark) DarkTextPrimary else LightTextPrimary
+                                    )
+                                }
+                            }
+                        }
+
                         // 2. Options de catégories / types
                         val tabOptions = listOf("Tous", "Sujets", "Corrigés", "Cours", "Devoirs & Compo", "Scannés", "Romans")
 
@@ -610,7 +678,11 @@ fun SearchScreen(
                 // -------------------------------------------------------------
                 // RESULTS LIST, SKELETON LOADER, OR EMPTY STATE
                 // -------------------------------------------------------------
-                if (searchResults.isEmpty()) {
+                if (isSearchLoading && searchResults.isEmpty()) {
+                    item {
+                        SkeletonSearchList(isDark = isDark)
+                    }
+                } else if (searchResults.isEmpty()) {
                     item {
                         if (!isOnline) {
                             EmptyStateView(
@@ -827,6 +899,95 @@ fun SearchScreen(
                         }
                     }
                 } else {
+                    if (searchQuery.isNotBlank() && matchingVideos.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Cours Vidéos (${matchingVideos.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    )
+                                    Text(
+                                        text = "Écoles au Burkina",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(matchingVideos, key = { it.id }) { vid ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isDark) DarkGlassSurface else Color.White,
+                                            border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                                            modifier = Modifier
+                                                .width(220.dp)
+                                                .clickable {
+                                                    com.example.util.HapticHelper.performClick(context)
+                                                    selectedVideoForPlayback = vid
+                                                }
+                                        ) {
+                                            Column(modifier = Modifier.padding(8.dp)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(80.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                ) {
+                                                    coil.compose.AsyncImage(
+                                                        model = vid.thumbnailUrl,
+                                                        contentDescription = vid.title,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = Color.Black.copy(alpha = 0.6f),
+                                                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = vid.durationText,
+                                                            fontSize = 10.sp,
+                                                            color = Color.White,
+                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Text(
+                                                    text = vid.title,
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    maxLines = 2,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = "${vid.gradeLevel} • ${vid.subject}",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.outline
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            }
+                        }
+                    }
+
                     items(searchResults, key = { it.id }) { doc ->
                         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                             DocumentCard(
@@ -839,6 +1000,15 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+    selectedVideoForPlayback?.let { vid ->
+        com.example.ui.components.InAppVideoPlayerDialog(
+            video = vid,
+            onDismiss = { selectedVideoForPlayback = null },
+            onLaunchQuiz = { selectedVideoForPlayback = null },
+            onLaunchFlashcards = { selectedVideoForPlayback = null }
+        )
     }
 
     // -------------------------------------------------------------
@@ -946,6 +1116,114 @@ fun SearchScreen(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Appliquer les filtres", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------
+    // BOTTOM SHEET : SUIVI DES DEMANDES DE DOCUMENTS DE L'ÉLÈVE
+    // -------------------------------------------------------------
+    if (showMyRequestsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMyRequestsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = if (isDark) DarkCardBg else Color.White
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Mes demandes de documents",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                        )
+                        Text(
+                            text = "Suis l'ajout des cours et sujets que tu as demandés",
+                            fontSize = 12.sp,
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+                    IconButton(onClick = { showMyRequestsSheet = false }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Fermer",
+                            tint = if (isDark) DarkTextSecondary else LightTextSecondary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (studentRequests.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LibraryBooks,
+                                contentDescription = null,
+                                tint = ElectricBlueGlow,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Aucune demande en cours",
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Si ta recherche ne donne aucun résultat, appuie sur « Demander ce document ».",
+                                fontSize = 12.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(studentRequests, key = { it.id }) { req ->
+                            com.example.ui.screens.notifications.DocumentRequestStatusCard(
+                                request = req,
+                                isDark = isDark,
+                                onOpenDocument = {
+                                    val docId = req.fulfilledDocId
+                                    if (!docId.isNullOrBlank()) {
+                                        showMyRequestsSheet = false
+                                        coroutineScope.launch { repository.markRequestNotified(req.id) }
+                                        onNavigateToDetail(docId)
+                                    }
+                                },
+                                onDelete = {
+                                    coroutineScope.launch {
+                                        repository.deleteDocumentRequest(req.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

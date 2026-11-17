@@ -30,9 +30,17 @@ import kotlinx.coroutines.launch
         DocumentRatingEntity::class,
         SubjectEntity::class,
         DocumentRequestEntity::class,
-        DocumentCommentEntity::class
+        DocumentCommentEntity::class,
+        EducationalVideoEntity::class,
+        QuizEntity::class,
+        QuizQuestionEntity::class,
+        FlashcardDeckEntity::class,
+        FlashcardItemEntity::class,
+        StudyStatsEntity::class,
+        AstuceEntity::class,
+        DailyActivityEntity::class
     ],
-    version = 12,
+    version = 16,
     exportSchema = false
 )
 abstract class BibliobfDatabase : RoomDatabase() {
@@ -48,6 +56,12 @@ abstract class BibliobfDatabase : RoomDatabase() {
     abstract fun subjectDao(): SubjectDao
     abstract fun documentRequestDao(): DocumentRequestDao
     abstract fun documentCommentDao(): DocumentCommentDao
+    abstract fun educationalVideoDao(): EducationalVideoDao
+    abstract fun quizDao(): QuizDao
+    abstract fun flashcardDao(): FlashcardDao
+    abstract fun studyStatsDao(): StudyStatsDao
+    abstract fun astuceDao(): AstuceDao
+    abstract fun dailyActivityDao(): DailyActivityDao
 
     companion object {
         @Volatile
@@ -145,6 +159,32 @@ abstract class BibliobfDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `users` ADD COLUMN `secretQuestion` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `users` ADD COLUMN `secretAnswerHash` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `daily_activity` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `userId` TEXT NOT NULL,
+                        `dayKey` TEXT NOT NULL,
+                        `minutesSpent` INTEGER NOT NULL DEFAULT 0,
+                        `docsReadCount` INTEGER NOT NULL DEFAULT 0,
+                        `quizzesCompleted` INTEGER NOT NULL DEFAULT 0,
+                        `flashcardsReviewed` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0
+                    )
+                """)
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_daily_activity_userId_dayKey` ON `daily_activity` (`userId`, `dayKey`)")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `documents` ADD COLUMN `correctionsJson` TEXT DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): BibliobfDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -152,7 +192,7 @@ abstract class BibliobfDatabase : RoomDatabase() {
                     BibliobfDatabase::class.java,
                     "bibliobf_database.db"
                 )
-                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_14_15, MIGRATION_15_16)
                 .fallbackToDestructiveMigration()
                 .allowMainThreadQueries()
                 .build()

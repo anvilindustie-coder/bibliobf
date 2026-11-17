@@ -29,7 +29,36 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.util.configureAppCheck(this, intent)
         enableEdgeToEdge()
+
+        // Configure global Coil ImageLoader with compliant User-Agent so Wikimedia/Wikipedia images load reliably
+        try {
+            val imageOkHttp = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .addInterceptor { chain ->
+                    val orig = chain.request()
+                    val host = orig.url.host.lowercase()
+                    val ua = if (host.contains("wikimedia.org") || host.contains("wikipedia.org")) {
+                        "BiblioBF-Educational-App/1.0 (https://bibliobf.com; contact@bibliobf.com)"
+                    } else {
+                        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                    }
+                    val req = orig.newBuilder()
+                        .header("User-Agent", ua)
+                        .header("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+                        .build()
+                    chain.proceed(req)
+                }
+                .build()
+            coil.Coil.setImageLoader(
+                coil.ImageLoader.Builder(applicationContext)
+                    .okHttpClient(imageOkHttp)
+                    .crossfade(true)
+                    .build()
+            )
+        } catch (_: Throwable) {}
 
         // Handle documents shared from outside the application
         handleIncomingIntent(intent)
@@ -72,12 +101,20 @@ class MainActivity : ComponentActivity() {
             supabaseService = supabaseService,
             subjectDao = database.subjectDao(),
             documentRequestDao = database.documentRequestDao(),
-            documentCommentDao = database.documentCommentDao()
+            documentCommentDao = database.documentCommentDao(),
+            educationalVideoDao = database.educationalVideoDao(),
+            quizDao = database.quizDao(),
+            flashcardDao = database.flashcardDao(),
+            studyStatsDao = database.studyStatsDao(),
+            astuceDao = database.astuceDao(),
+            context = applicationContext,
+            dailyActivityDao = database.dailyActivityDao()
         )
 
         // Background initializations deferred off main thread to prevent startup freezes
         lifecycleScope.launch(Dispatchers.Default) {
             try {
+                com.example.util.RealtimeNotificationSyncManager.start(applicationContext)
                 CloudSyncWorker.schedulePeriodicSync(applicationContext)
                 com.example.util.SmartNotificationWorker.schedulePeriodicCheck(applicationContext)
             } catch (_: Throwable) {}
@@ -99,15 +136,19 @@ class MainActivity : ComponentActivity() {
                         documentDao = database.documentDao(),
                         badgeDao = database.badgeDao(),
                         notificationDao = database.notificationDao(),
-                        readingDao = database.readingDao(),
-                        interactionDao = database.interactionDao()
                     )
                 }
+                com.example.data.seed.DatabaseSeeder.seedLearningHubData(
+                    videoDao = database.educationalVideoDao(),
+                    quizDao = database.quizDao(),
+                    flashcardDao = database.flashcardDao()
+                )
+                com.example.data.seed.AstucesCatalogSeeder.seedBuiltinAstuces(database.astuceDao())
                 repository.syncFromCloud()
                 val activeUsers = database.userDao().getAllUsersDirect()
-                val currentUsr = activeUsers.firstOrNull()
+                val currentUsr = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
                 if (currentUsr != null) {
-                    repository.syncAndRefreshBadges(currentUsr.id)
+                    repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
                     val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)
                     if (settings != null) {
                         withContext(Dispatchers.Main) {
@@ -117,13 +158,12 @@ class MainActivity : ComponentActivity() {
                             com.example.ui.theme.ThemeState.highContrast = settings.highContrast
                             com.example.ui.theme.ThemeState.reduceAnimations = settings.reduceAnimations
                             com.example.ui.theme.ThemeState.largeTouchTargets = settings.largeTouchTargets
+                            com.example.ui.theme.ThemeState.ttsSpeed = settings.ttsVoiceSpeed
                         }
                     }
                 }
-                val syncTargetUser = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
-                if (syncTargetUser != null) {
-                    repository.syncBroadcastNotifications(applicationContext, syncTargetUser)
-                }
+                val syncTargetUser = authRepository.getCurrentUser()
+                repository.syncBroadcastNotifications(applicationContext, syncTargetUser)
                 repository.cleanOrphanedCaches(applicationContext)
             } catch (e: Throwable) {
                 // Ignore background sync errors to never crash app

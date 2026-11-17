@@ -41,7 +41,7 @@ object SmartNotificationManager {
      * Records the user's active presence in the app.
      * Called on app launch, resume, or document reading.
      */
-    fun recordAppActivity(context: Context) {
+    fun recordAppActivity(context: Context, userId: String? = null) {
         try {
             val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
@@ -53,6 +53,16 @@ object SmartNotificationManager {
                 editor.putLong(KEY_PREVIOUS_SESSION_ACTIVE, lastActive)
             }
             editor.putLong(KEY_LAST_ACTIVE, now)
+
+            if (!userId.isNullOrBlank()) {
+                val userLastKey = "${KEY_LAST_ACTIVE}_$userId"
+                val userPrevKey = "${KEY_PREVIOUS_SESSION_ACTIVE}_$userId"
+                val userLastActive = prefs.getLong(userLastKey, 0L)
+                if (userLastActive > 0L && (now - userLastActive) > 30 * 60 * 1000L) {
+                    editor.putLong(userPrevKey, userLastActive)
+                }
+                editor.putLong(userLastKey, now)
+            }
             editor.apply()
         } catch (_: Exception) {}
     }
@@ -150,17 +160,20 @@ object SmartNotificationManager {
             val notifDao = db.notificationDao()
 
             val activeStoredId = try {
-                val authPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
-                authPrefs.getString("current_user_id", null)
+                val authPrefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
+                val legacyPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
+                authPrefs.getString("current_user_id", null) ?: legacyPrefs.getString("current_user_id", null)
             } catch (_: Exception) {
                 null
             }
 
-            val targetUserId = userId ?: activeStoredId ?: userDao.getAllUsersDirect().firstOrNull()?.id ?: "student_default"
-            val user = userDao.getUserDirect(targetUserId) ?: UserEntity(
-                id = targetUserId,
-                fullName = "Élève",
-                gradeLevel = "3e"
+            val targetUserId = userId ?: activeStoredId ?: return@withContext SmartEvalResult(
+                sent = false,
+                reason = "Aucun utilisateur connecté pour les rappels d'étude."
+            )
+            val user = userDao.getUserDirect(targetUserId) ?: return@withContext SmartEvalResult(
+                sent = false,
+                reason = "Utilisateur introuvable."
             )
 
             var settings = settingsDao.getUserSettingsDirect(targetUserId)

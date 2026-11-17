@@ -1,6 +1,7 @@
 package com.example.util
 
 import android.content.Context
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,6 +14,7 @@ import com.example.data.model.DocumentEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,7 +61,10 @@ object PdfThumbnailHelper {
         } catch (_: Exception) {}
     }
 
+    private const val MAX_THUMB_PDF_BYTES = 6L * 1024L * 1024L
+
     private val generatingMutex = kotlinx.coroutines.sync.Mutex()
+    private val renderSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private val activeGenerations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
@@ -157,63 +162,96 @@ object PdfThumbnailHelper {
         }
 
         try {
-            // 2. Si URL/chemin de couverture disponible
-            val coverUrl = doc.coverUrl?.trim()
-            if (!coverUrl.isNullOrBlank()) {
-                if (!coverUrl.startsWith("http", ignoreCase = true)) {
-                    val localCover = File(coverUrl)
-                    if (localCover.exists() && localCover.length() > 50) {
-                        return@withContext localCover
+            return@withContext renderSemaphore.withPermit {
+                // Re-check after acquiring permit
+                getLocalCoverFile(context, docId)?.let { cached ->
+                    if (cached.exists() && cached.length() > 50) return@withPermit cached
+                }
+
+                // 2. Si URL/chemin de couverture disponible
+                val coverUrl = doc.coverUrl?.trim()
+                if (!coverUrl.isNullOrBlank()) {
+                    if (!coverUrl.startsWith("http", ignoreCase = true)) {
+                        val localCover = File(coverUrl)
+                        if (localCover.exists() && localCover.length() > 50) {
+                            return@withPermit localCover
+                        }
+                    } else {
+                        try {
+                            val req = Request.Builder().url(coverUrl).build()
+                            httpClient.newCall(req).execute().use { resp ->
+                                if (resp.isSuccessful) {
+                                    val bytes = resp.body?.bytes()
+                                    if (bytes != null && bytes.size > 50) {
+                                        val permanentDir = File(context.filesDir, "covers")
+                                        if (!permanentDir.exists()) permanentDir.mkdirs()
+                                        val permanentFile = File(permanentDir, "cover_${docId}.webp")
+                                        FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
+                                        if (permanentFile.exists() && permanentFile.length() > 50) {
+                                            return@withPermit permanentFile
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            Log.d(TAG, "Téléchargement direct coverUrl non disponible: ${e.message}")
+                        }
                     }
-                } else {
+                }
+
+                // 3. Extraction depuis le fichier PDF local existant
+                val localPdf = PdfStorageManager.getLocalFile(context, docId)
+                if (localPdf != null && localPdf.exists() && localPdf.isFile && localPdf.length() > 100) {
+                    val generatedFile = saveThumbnailFromPdfFile(context, docId, localPdf)
+                    if (generatedFile != null && generatedFile.exists()) return@withPermit generatedFile
+                }
+
+                // 4. Si fichier distant disponible en ligne, télécharger en streaming (max 6 Mo) pour extraire la page 1 sans saturer la RAM
+                val fileUrl = doc.pdfUrl?.trim()
+                if (!fileUrl.isNullOrBlank() && fileUrl.startsWith("http", ignoreCase = true)) {
+                    val tempPdf = File(context.cacheDir, "temp_thumb_${docId.hashCode()}_${System.nanoTime()}.pdf")
                     try {
-                        val req = Request.Builder().url(coverUrl).build()
-                        val resp = httpClient.newCall(req).execute()
-                        if (resp.isSuccessful) {
-                            val bytes = resp.body?.bytes()
-                            if (bytes != null && bytes.size > 50) {
-                                val permanentDir = File(context.filesDir, "covers")
-                                if (!permanentDir.exists()) permanentDir.mkdirs()
-                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
-                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
-                                if (permanentFile.exists() && permanentFile.length() > 50) {
-                                    return@withContext permanentFile
+                        val req = Request.Builder().url(fileUrl).build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            val body = resp.body
+                            val contentLen = body?.contentLength() ?: -1L
+                            if (resp.isSuccessful && body != null && (contentLen <= 0L || contentLen <= MAX_THUMB_PDF_BYTES)) {
+                                var totalCopied = 0L
+                                var withinLimit = true
+                                body.byteStream().use { input ->
+                                    FileOutputStream(tempPdf).use { output ->
+                                        val buf = ByteArray(16 * 1024)
+                                        var read: Int
+                                        while (input.read(buf).also { read = it } != -1) {
+                                            totalCopied += read
+                                            if (totalCopied > MAX_THUMB_PDF_BYTES) {
+                                                withinLimit = false
+                                                break
+                                            }
+                                            output.write(buf, 0, read)
+                                        }
+                                        output.flush()
+                                    }
+                                }
+                                if (withinLimit && totalCopied > 100 && PdfStorageManager.isPdfValid(tempPdf)) {
+                                    val generatedFile = saveThumbnailFromPdfFile(context, docId, tempPdf)
+                                    if (generatedFile != null && generatedFile.exists()) {
+                                        return@withPermit generatedFile
+                                    }
                                 }
                             }
                         }
-                    } catch (e: Exception) {
-                        Log.d(TAG, "Téléchargement direct coverUrl non disponible: ${e.message}")
+                    } catch (e: Throwable) {
+                        Log.d(TAG, "Extraction page 1 depuis URL distante non disponible: ${e.message}")
+                    } finally {
+                        if (tempPdf.exists()) tempPdf.delete()
                     }
                 }
-            }
 
-            // 3. Extraction depuis le fichier PDF local existant
-            val localPdf = PdfStorageManager.getLocalFile(context, docId)
-            if (localPdf != null && localPdf.exists() && localPdf.isFile && localPdf.length() > 100) {
-                val generatedFile = saveThumbnailFromPdfFile(context, docId, localPdf)
-                if (generatedFile != null && generatedFile.exists()) return@withContext generatedFile
+                getLocalCoverFile(context, docId)
             }
-
-            // 4. Si fichier distant disponible en ligne, télécharger pour extraire la vraie page 1
-            val fileUrl = doc.pdfUrl?.trim()
-            if (!fileUrl.isNullOrBlank() && fileUrl.startsWith("http", ignoreCase = true)) {
-                try {
-                    val req = Request.Builder().url(fileUrl).build()
-                    val resp = httpClient.newCall(req).execute()
-                    if (resp.isSuccessful) {
-                        val pdfBytes = resp.body?.bytes()
-                        if (pdfBytes != null && pdfBytes.size > 100) {
-                            val thumbBytes = extractFirstPageWebp(context, docId, pdfBytes)
-                            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-                                return@withContext getLocalCoverFile(context, docId)
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.d(TAG, "Extraction page 1 depuis URL distante non disponible: ${e.message}")
-                }
-            }
-
+        } catch (e: Throwable) {
+            Log.w(TAG, "ensureCoverDownloadedAndSaved safe error: ${e.message}")
             return@withContext getLocalCoverFile(context, docId)
         } finally {
             activeGenerations.remove(docId)
@@ -238,7 +276,7 @@ object PdfThumbnailHelper {
      */
     suspend fun extractFirstPageWebp(context: Context, docId: String, pdfBytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
         if (pdfBytes.size < 50) return@withContext null
-        val tempPdf = File(context.cacheDir, "temp_render_${System.currentTimeMillis()}.pdf")
+        val tempPdf = File(context.cacheDir, "temp_render_${docId.hashCode()}_${System.nanoTime()}.pdf")
         try {
             FileOutputStream(tempPdf).use { it.write(pdfBytes); it.flush() }
             val thumbBytes = renderFileToWebp(tempPdf)
@@ -341,6 +379,19 @@ object PdfThumbnailHelper {
 
     suspend fun generateThumbnailBytes(context: Context, pdfBytes: ByteArray): ByteArray? =
         generateThumbnailBytesFromPdfBytes(context, pdfBytes)
+
+    suspend fun getExactPageCountFromUri(context: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
+        try {
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@withContext 1
+            val renderer = PdfRenderer(pfd)
+            val count = renderer.pageCount
+            renderer.close()
+            pfd.close()
+            count.coerceAtLeast(1)
+        } catch (_: Throwable) {
+            1
+        }
+    }
 
     suspend fun getExactPageCount(context: Context, pdfBytes: ByteArray): Int = withContext(Dispatchers.IO) {
         if (pdfBytes.size < 50) return@withContext 1

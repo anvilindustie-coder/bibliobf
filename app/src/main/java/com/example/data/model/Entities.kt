@@ -20,6 +20,8 @@ data class UserEntity(
     val isVerified: Boolean = true,
     val isProfileCompleted: Boolean = true, // true once user filled their school profile
     val readingGoalPagesPerWeek: Int = 30,
+    val secretQuestion: String = "",
+    val secretAnswerHash: String = "",
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val firstName: String
@@ -67,7 +69,8 @@ data class DocumentEntity(
     val pdfSamplePagesJson: String = "", // Multi-page educational content formatted as JSON for the integrated PDF reader
     val pdfUrl: String? = null,
     val coverUrl: String? = null, // URL publique de la couverture WebP (Page 1)
-    val imageUrisJson: String? = null // JSON list of image file paths or URLs for multi-page photo document
+    val imageUrisJson: String? = null, // JSON list of image file paths or URLs for multi-page photo document
+    val correctionsJson: String? = null // JSON list of DocumentCorrectionItem attached to this document
 )
 
 @Entity(
@@ -234,7 +237,7 @@ data class UserSettingsEntity(
     val largeTouchTargets: Boolean = false,
     val screenReaderSupport: Boolean = true,
     val ttsVoiceSpeed: Float = 1.0f,
-    val themeMode: String = "SYSTEM", // SYSTEM, LIGHT, DARK
+    val themeMode: String = "LIGHT", // SYSTEM, LIGHT, DARK
     val autoDownloadOffline: Boolean = false,
     val wifiOnlyDownload: Boolean = true,
     val dataSavingsMode: Boolean = false,
@@ -318,4 +321,135 @@ data class DocumentCommentEntity(
     val createdAtMillis: Long = System.currentTimeMillis(),
     val likesCount: Int = 0
 )
+
+@Entity(
+    tableName = "educational_videos",
+    indices = [Index(value = ["gradeLevel"]), Index(value = ["subject"]), Index(value = ["youtubeVideoId"])]
+)
+data class EducationalVideoEntity(
+    @PrimaryKey val id: String,
+    val youtubeVideoId: String,
+    val title: String,
+    val channelTitle: String = "Écoles au Burkina",
+    val playlistId: String? = null,
+    val gradeLevel: String, // 6e, 5e, 4e, 3e, 2nde, 1ere, Tle, etc.
+    val subject: String,    // Mathématiques, SVT, Sciences Physiques, Français, etc.
+    val durationText: String = "15 min",
+    val thumbnailUrl: String = "https://img.youtube.com/vi/$youtubeVideoId/hqdefault.jpg",
+    val summaryText: String = "",
+    val viewCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "quizzes",
+    indices = [Index(value = ["sourceId"]), Index(value = ["gradeLevel"]), Index(value = ["subject"])]
+)
+data class QuizEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val sourceId: String? = null,     // docId or videoId
+    val sourceType: String = "PDF",   // PDF, VIDEO, GENERAL
+    val title: String,
+    val gradeLevel: String,
+    val subject: String,
+    val bestScore: Int = 0,
+    val totalQuestions: Int = 5,
+    val timesTaken: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "quiz_questions",
+    indices = [Index(value = ["quizId"])]
+)
+data class QuizQuestionEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val quizId: String,
+    val questionText: String,
+    val optionA: String,
+    val optionB: String,
+    val optionC: String,
+    val optionD: String,
+    val correctOptionIndex: Int, // 0 = A, 1 = B, 2 = C, 3 = D
+    val explanation: String
+)
+
+@Entity(
+    tableName = "flashcard_decks",
+    indices = [Index(value = ["sourceId"]), Index(value = ["gradeLevel"]), Index(value = ["subject"])]
+)
+data class FlashcardDeckEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val sourceId: String? = null,
+    val title: String,
+    val gradeLevel: String,
+    val subject: String,
+    val cardCount: Int = 0,
+    val masteredCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "flashcard_items",
+    indices = [Index(value = ["deckId"])]
+)
+data class FlashcardItemEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val deckId: String,
+    val question: String,
+    val answer: String,
+    val isMastered: Boolean = false
+)
+
+@Entity(
+    tableName = "study_stats"
+)
+data class StudyStatsEntity(
+    @PrimaryKey val userId: String,
+    val flashcardsMastered: Int = 0,
+    val quizzesCompleted: Int = 0,
+    val totalQuestionsAnswered: Int = 0,
+    val correctAnswersCount: Int = 0,
+    val studyStreakDays: Int = 1,
+    val lastStudyDateMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "astuces",
+    indices = [Index(value = ["category"]), Index(value = ["gradeLevel"])]
+)
+data class AstuceEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val title: String,
+    val subtitle: String = "",
+    val category: String = "Révision",
+    val gradeLevel: String = "Tous",
+    val readingTimeMinutes: Int = 3,
+    val difficultyLevel: String = "Facile",
+    val thumbnailUri: String? = null,
+    val pdfUri: String? = null,
+    val contentSummary: String = "",
+    val keyPointsJson: String = "[]",
+    val stepsJson: String = "[]",
+    val bonusTip: String = "",
+    val isFavorite: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "daily_activity",
+    indices = [Index(value = ["userId", "dayKey"], unique = true)]
+)
+data class DailyActivityEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val dayKey: String,
+    val minutesSpent: Int = 0,
+    val docsReadCount: Int = 0,
+    val quizzesCompleted: Int = 0,
+    val flashcardsReviewed: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+
 

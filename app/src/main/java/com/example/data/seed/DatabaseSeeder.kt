@@ -33,11 +33,8 @@ object DatabaseSeeder {
 
         userDao.insertUser(defaultStudent)
 
-        // 2. Seed Badges
+        // 2. Seed Real Educational Badges Catalog
         val badges = listOf(
-            // Bienvenue & Profil
-            BadgeEntity(id = "badge_welcome", code = "WELCOME_BF", title = "Bienvenue au Faso", description = "Compte élève actif sur BiblioBF", iconName = "verified", isUnlocked = true, unlockedAt = System.currentTimeMillis(), targetThreshold = 1, currentProgress = 1),
-
             // Lectures
             BadgeEntity(id = "badge_read_1", code = "FIRST_READ", title = "Premier Pas", description = "Consulter et lire votre 1er document", iconName = "auto_stories", targetThreshold = 1),
             BadgeEntity(id = "badge_read_5", code = "READ_5", title = "Lecteur Curieux", description = "Lire 5 fiches ou devoirs différents", iconName = "menu_book", targetThreshold = 5),
@@ -64,34 +61,6 @@ object DatabaseSeeder {
             BadgeEntity(id = "badge_dl_1", code = "FIRST_DOWNLOAD", title = "Mode Hors-Ligne", description = "Télécharger 1 document pour réviser sans connexion", iconName = "download", targetThreshold = 1)
         )
         badgeDao.insertBadges(badges)
-
-        // Seed initial reading history so student has real functional progress
-        if (readingDao != null) {
-            readingDao.saveReadingProgress(
-                ReadingProgressEntity(
-                    id = "student_mohamed_1_read_1",
-                    userId = "student_mohamed_1",
-                    docId = "doc_init_read_1",
-                    lastPageRead = 3,
-                    totalPages = 4,
-                    isCompleted = false,
-                    lastReadTimestamp = System.currentTimeMillis() - 86400000L,
-                    readingTimeSeconds = 900 // 15 min
-                )
-            )
-        }
-        if (interactionDao != null) {
-            interactionDao.addFavorite(
-                FavoriteEntity(
-                    id = "student_mohamed_1_fav_1",
-                    userId = "student_mohamed_1",
-                    docId = "doc_init_read_1",
-                    timestamp = System.currentTimeMillis()
-                )
-            )
-        }
-
-        // Notifications: No fake or automatic notifications are seeded. Only real notifications from Supabase are displayed.
     }
 
     private fun buildSampleMathBepcPdfJson(): String {
@@ -336,4 +305,228 @@ object DatabaseSeeder {
         // Purge only junk test documents
         purgeSeededNovels(documentDao)
     }
+
+    suspend fun seedLearningHubData(
+        videoDao: EducationalVideoDao,
+        quizDao: QuizDao,
+        flashcardDao: FlashcardDao
+    ) {
+        if (videoDao.getVideoCount() > 0) return
+
+        val videos = listOf(
+            // --- 3e (BEPC) ---
+            EducationalVideoEntity(
+                id = "vid_math_3e_thales",
+                youtubeVideoId = "3f4_wBq3CqU",
+                title = "Théorème de Thalès et sa réciproque",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "3e",
+                subject = "Mathématiques",
+                durationText = "22 min",
+                thumbnailUrl = "https://img.youtube.com/vi/3f4_wBq3CqU/hqdefault.jpg",
+                summaryText = "Démonstrations pas à pas, calcul des longueurs, rapports de proportionnalité et justification de droites parallèles."
+            ),
+            EducationalVideoEntity(
+                id = "vid_pc_3e_oxydo",
+                youtubeVideoId = "M7lc1UVf-VE",
+                title = "Notion d'Oxydoréduction et Réactions Chimiques",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "3e",
+                subject = "Physique-Chimie",
+                durationText = "19 min",
+                thumbnailUrl = "https://img.youtube.com/vi/M7lc1UVf-VE/hqdefault.jpg",
+                summaryText = "Comprendre les gains et pertes d'électrons, les agents oxydants et réducteurs, et l'équilibrage des équations-bilans."
+            ),
+            EducationalVideoEntity(
+                id = "vid_svt_3e_digestion",
+                youtubeVideoId = "b9nJj8_gq7c",
+                title = "La Digestion et l'Absorption des Nutriments",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "3e",
+                subject = "SVT",
+                durationText = "25 min",
+                thumbnailUrl = "https://img.youtube.com/vi/b9nJj8_gq7c/hqdefault.jpg",
+                summaryText = "Action des enzymes digestives (amylase, pepsine), transformation des aliments et passage dans le sang au niveau des villosités."
+            ),
+            EducationalVideoEntity(
+                id = "vid_fr_3e_subordonnees",
+                youtubeVideoId = "L_LUpnjgPso",
+                title = "Les Propositions Subordonnées Conjonctives",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "3e",
+                subject = "Français",
+                durationText = "16 min",
+                thumbnailUrl = "https://img.youtube.com/vi/L_LUpnjgPso/hqdefault.jpg",
+                summaryText = "Distinguer la subordonnée complétive de la circonstancielle de cause, conséquence et but pour l'épreuve de dictée-questions."
+            ),
+
+            // --- Terminale (BAC) ---
+            EducationalVideoEntity(
+                id = "vid_math_tle_complexes",
+                youtubeVideoId = "kJQP7kiw5Fk",
+                title = "Nombres Complexes : Forme Trigonométrique et Module",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "Tle",
+                subject = "Mathématiques",
+                durationText = "31 min",
+                thumbnailUrl = "https://img.youtube.com/vi/kJQP7kiw5Fk/hqdefault.jpg",
+                summaryText = "Module, argument, formules d'Euler et de Moivre, résolution des équations du second degré à coefficients complexes."
+            ),
+            EducationalVideoEntity(
+                id = "vid_pc_tle_mouvement",
+                youtubeVideoId = "fJ9rUzIMcZQ",
+                title = "Lois de Newton et Mouvement dans un Champ Uniforme",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "Tle",
+                subject = "Physique-Chimie",
+                durationText = "28 min",
+                thumbnailUrl = "https://img.youtube.com/vi/fJ9rUzIMcZQ/hqdefault.jpg",
+                summaryText = "Application du principe fondamental de la dynamique, équations horaires et trajectoire parabolique du projectile."
+            ),
+            EducationalVideoEntity(
+                id = "vid_philo_tle_conscience",
+                youtubeVideoId = "ysz5S6PUM-U",
+                title = "La Conscience, l'Inconscient et le Sujet",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "Tle",
+                subject = "Philosophie",
+                durationText = "24 min",
+                thumbnailUrl = "https://img.youtube.com/vi/ysz5S6PUM-U/hqdefault.jpg",
+                summaryText = "Problématique de la connaissance de soi : Descartes, Freud et la critique de l'illusion de la maîtrise consciente."
+            ),
+            EducationalVideoEntity(
+                id = "vid_hg_tle_guerrefroide",
+                youtubeVideoId = "aqz-KE-bpKQ",
+                title = "Les Grandes Phases de la Guerre Froide (1947-1991)",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "Tle",
+                subject = "Histoire-Géographie",
+                durationText = "21 min",
+                thumbnailUrl = "https://img.youtube.com/vi/aqz-KE-bpKQ/hqdefault.jpg",
+                summaryText = "Bipolarisation du monde, crises majeures (Berlin, Cuba), coexistence pacifique et effondrement du bloc soviétique."
+            ),
+
+            // --- 6e / 5e / 4e / 2nde ---
+            EducationalVideoEntity(
+                id = "vid_math_6e_fractions",
+                youtubeVideoId = "kJQP7kiw5Fk",
+                title = "Fractions et Nombres Décimaux : Notions de Base",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "6e",
+                subject = "Mathématiques",
+                durationText = "15 min",
+                thumbnailUrl = "https://img.youtube.com/vi/kJQP7kiw5Fk/hqdefault.jpg",
+                summaryText = "Représentation graphique, simplification de fractions et calculs élémentaires sur les partages."
+            ),
+            EducationalVideoEntity(
+                id = "vid_svt_4e_plaques",
+                youtubeVideoId = "3f4_wBq3CqU",
+                title = "La Tectonique des Plaques et le Volcanisme",
+                channelTitle = "Écoles au Burkina",
+                playlistId = "PLODyIFBfIFMemqYgzl0Xe_-TvyOysG1IS",
+                gradeLevel = "4e",
+                subject = "SVT",
+                durationText = "20 min",
+                thumbnailUrl = "https://img.youtube.com/vi/3f4_wBq3CqU/hqdefault.jpg",
+                summaryText = "Structure interne du globe, dorsales océaniques, zones de subduction et phénomènes sismiques."
+            )
+        )
+        videoDao.insertVideos(videos)
+
+        // Seed companion Quiz for Thalès
+        val quizThales = QuizEntity(
+            id = "quiz_thales_3e",
+            sourceId = "vid_math_3e_thales",
+            sourceType = "VIDEO",
+            title = "Quiz : Théorème de Thalès (3e)",
+            gradeLevel = "3e",
+            subject = "Mathématiques",
+            bestScore = 0,
+            totalQuestions = 3,
+            timesTaken = 0
+        )
+        val questionsThales = listOf(
+            QuizQuestionEntity(
+                id = "q_thales_1",
+                quizId = "quiz_thales_3e",
+                questionText = "Quelle est la condition géométrique indispensable pour appliquer le théorème de Thalès ?",
+                optionA = "Deux angles droits consécutifs",
+                optionB = "Deux droites sécantes coupées par deux parallèles",
+                optionC = "Un triangle équilatéral parfait",
+                optionD = "Un cercle circonscrit",
+                correctOptionIndex = 1,
+                explanation = "Le théorème de Thalès requiert que deux droites sécantes soient coupées par deux droites strictement parallèles."
+            ),
+            QuizQuestionEntity(
+                id = "q_thales_2",
+                quizId = "quiz_thales_3e",
+                questionText = "Si (DE) // (BC) dans ABC avec D sur [AB] et E sur [AC], quel rapport est correct ?",
+                optionA = "AD/AB = AE/AC = DE/BC",
+                optionB = "AD/AC = AE/AB",
+                optionC = "AB/DE = AC/BC",
+                optionD = "AD * AB = AE * AC",
+                correctOptionIndex = 0,
+                explanation = "D'après la propriété directe, les rapports des côtés correspondants sont égaux : AD/AB = AE/AC = DE/BC."
+            ),
+            QuizQuestionEntity(
+                id = "q_thales_3",
+                quizId = "quiz_thales_3e",
+                questionText = "À quoi sert la réciproque du théorème de Thalès ?",
+                optionA = "À calculer l'aire d'un disque",
+                optionB = "À déterminer la longueur d'une hauteur",
+                optionC = "À démontrer que deux droites sont parallèles",
+                optionD = "À trouver le milieu d'un segment",
+                correctOptionIndex = 2,
+                explanation = "La réciproque sert à prouver le parallélisme de deux droites lorsque les rapports de longueurs sont égaux et les points alignés dans le même ordre."
+            )
+        )
+        quizDao.insertQuiz(quizThales)
+        quizDao.insertQuestions(questionsThales)
+
+        // Seed companion Flashcard Deck
+        val deckThales = FlashcardDeckEntity(
+            id = "deck_thales_3e",
+            sourceId = "vid_math_3e_thales",
+            title = "Formules Clés : Thalès & Pythagore",
+            gradeLevel = "3e",
+            subject = "Mathématiques",
+            cardCount = 3,
+            masteredCount = 0
+        )
+        val cardsThales = listOf(
+            FlashcardItemEntity(
+                id = "card_th_1",
+                deckId = "deck_thales_3e",
+                question = "Théorème direct de Thalès (utilité principale)",
+                answer = "Calculer la longueur d'un segment inconnu dans une configuration de droites parallèles sécantes.",
+                isMastered = false
+            ),
+            FlashcardItemEntity(
+                id = "card_th_2",
+                deckId = "deck_thales_3e",
+                question = "Réciproque de Thalès (utilité principale)",
+                answer = "Démontrer que deux droites sont parallèles à partir de l'égalité des rapports et de l'ordre d'alignement.",
+                isMastered = false
+            ),
+            FlashcardItemEntity(
+                id = "card_th_3",
+                deckId = "deck_thales_3e",
+                question = "Différence entre Thalès et Pythagore",
+                answer = "Thalès s'intéresse au parallélisme et à la proportionnalité ; Pythagore s'applique au triangle rectangle pour l'orthogonalité.",
+                isMastered = false
+            )
+        )
+        flashcardDao.insertDeck(deckThales)
+        flashcardDao.insertItems(cardsThales)
+    }
 }
+

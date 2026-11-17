@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.model.CorrectionJsonHelper
 import com.example.data.model.DocumentEntity
 import com.example.ui.theme.SlateBluePrimary
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +64,7 @@ private val GoldStarColor = Color(0xFFF59E0B)
 fun ImageDocumentViewerScreen(
     document: DocumentEntity,
     imagePaths: List<String>,
+    initialCorrectionIndex: Int? = null,
     repository: com.example.data.repository.BibliobfRepository? = null,
     userId: String = "student_mohamed_1",
     onNavigateBack: () -> Unit,
@@ -100,6 +103,35 @@ fun ImageDocumentViewerScreen(
     var showDocInfoSheet by remember { mutableStateOf(false) }
     var userRating by remember { mutableFloatStateOf(document.rating.coerceAtLeast(4.5f)) }
 
+    val corrections = remember(document.correctionsJson) {
+        CorrectionJsonHelper.parseCorrections(document.correctionsJson)
+    }
+    var correctionMode by remember(document.id) {
+        mutableStateOf(
+            if (initialCorrectionIndex != null) CorrectionDisplayMode.SWITCHED_CORRECTION
+            else CorrectionDisplayMode.SUBJECT_ONLY
+        )
+    }
+    var activeCorrectionIndex by remember(document.id) {
+        mutableIntStateOf((initialCorrectionIndex ?: 0).coerceAtLeast(0))
+    }
+    LaunchedEffect(corrections, initialCorrectionIndex) {
+        if (corrections.isEmpty()) {
+            correctionMode = CorrectionDisplayMode.SUBJECT_ONLY
+            activeCorrectionIndex = 0
+        } else {
+            activeCorrectionIndex = activeCorrectionIndex.coerceIn(0, corrections.lastIndex)
+        }
+    }
+    val activeCorrection = corrections.getOrNull(activeCorrectionIndex)
+
+    BackHandler(
+        enabled = correctionMode == CorrectionDisplayMode.OVERLAY_CORRECTION ||
+            (correctionMode == CorrectionDisplayMode.SWITCHED_CORRECTION && initialCorrectionIndex == null)
+    ) {
+        correctionMode = CorrectionDisplayMode.SUBJECT_ONLY
+    }
+
     val ocrText = remember(document) {
         val directOcr = document.pdfSamplePagesJson.trim()
         if (directOcr.isNotBlank() && !directOcr.startsWith("[")) directOcr else {
@@ -123,8 +155,14 @@ fun ImageDocumentViewerScreen(
                             fontSize = 16.sp
                         )
                         Text(
-                            text = "Page ${pagerState.currentPage + 1} / $pageCount • ${document.subject}",
+                            text = if (correctionMode == CorrectionDisplayMode.SWITCHED_CORRECTION && activeCorrection != null) {
+                                "Corrigé • ${activeCorrection.title}"
+                            } else {
+                                "Page ${pagerState.currentPage + 1} / $pageCount • ${document.subject}"
+                            },
                             fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = Color.White.copy(alpha = 0.85f)
                         )
                     }
@@ -138,6 +176,18 @@ fun ImageDocumentViewerScreen(
                     }
                 },
                 actions = {
+                    if (corrections.isNotEmpty()) {
+                        ReaderCorrectionAllInOneButton(
+                            corrections = corrections,
+                            activeMode = correctionMode,
+                            activeCorrectionIndex = activeCorrectionIndex,
+                            onSetMode = { mode -> correctionMode = mode },
+                            onSelectCorrection = { idx ->
+                                activeCorrectionIndex = idx.coerceIn(0, corrections.lastIndex)
+                            },
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
                     // Bouton Notes & Description
                     IconButton(
                         onClick = { showDocInfoSheet = true },
@@ -211,6 +261,7 @@ fun ImageDocumentViewerScreen(
             )
         },
         bottomBar = {
+            if (correctionMode == CorrectionDisplayMode.SUBJECT_ONLY) {
             Surface(
                 color = Color(0xFF0F172A),
                 modifier = Modifier.fillMaxWidth()
@@ -293,6 +344,7 @@ fun ImageDocumentViewerScreen(
                     }
                 }
             }
+            }
         }
     ) { paddingValues ->
         Box(
@@ -310,20 +362,49 @@ fun ImageDocumentViewerScreen(
                 ZoomablePageImage(imagePath = imagePath)
             }
 
-            // Quick Floating Action for AI Tutor
-            FloatingActionButton(
-                onClick = {
-                    val prompt = "Peux-tu m'aider à comprendre et résoudre cette épreuve de ${document.subject} (${document.gradeLevel}) étape par étape ?"
-                    onOpenAiAssistant(document.id, prompt)
-                },
-                containerColor = SlateBluePrimary,
-                contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 16.dp)
-            ) {
-                Icon(Icons.Filled.Psychology, contentDescription = "Tuteur IA", modifier = Modifier.size(24.dp))
+            if (correctionMode == CorrectionDisplayMode.SUBJECT_ONLY) {
+                // Quick Floating Action for AI Tutor
+                FloatingActionButton(
+                    onClick = {
+                        val prompt = "Peux-tu m'aider à comprendre et résoudre cette épreuve de ${document.subject} (${document.gradeLevel}) étape par étape ?"
+                        onOpenAiAssistant(document.id, prompt)
+                    },
+                    containerColor = SlateBluePrimary,
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
+                ) {
+                    Icon(Icons.Filled.Psychology, contentDescription = "Tuteur IA", modifier = Modifier.size(24.dp))
+                }
+            }
+
+            if (correctionMode == CorrectionDisplayMode.SWITCHED_CORRECTION && activeCorrection != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF020617))
+                ) {
+                    CorrectionContentViewer(correction = activeCorrection)
+                }
+            }
+
+            if (correctionMode == CorrectionDisplayMode.OVERLAY_CORRECTION && corrections.isNotEmpty()) {
+                ReaderCorrectionOverlayPanel(
+                    corrections = corrections,
+                    activeIndex = activeCorrectionIndex,
+                    onSelectCorrection = { idx ->
+                        activeCorrectionIndex = idx.coerceIn(0, corrections.lastIndex)
+                    },
+                    onSwitchFullScreen = {
+                        correctionMode = CorrectionDisplayMode.SWITCHED_CORRECTION
+                    },
+                    onClose = {
+                        correctionMode = CorrectionDisplayMode.SUBJECT_ONLY
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
     }

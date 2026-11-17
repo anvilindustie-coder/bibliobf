@@ -29,15 +29,19 @@ object NotificationManagerHelper {
             val notificationManager: NotificationManager =
                 context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-            val standardChannel = NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT).apply {
+            val standardChannel = NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
                 description = CHANNEL_DESC
                 enableLights(true)
                 enableVibration(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                vibrationPattern = longArrayOf(0, 400, 200, 400)
             }
             val urgentChannel = NotificationChannel(CHANNEL_URGENT_ID, CHANNEL_URGENT_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
                 description = CHANNEL_URGENT_DESC
                 enableLights(true)
                 enableVibration(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                vibrationPattern = longArrayOf(0, 600, 200, 600)
             }
             notificationManager.createNotificationChannel(standardChannel)
             notificationManager.createNotificationChannel(urgentChannel)
@@ -86,6 +90,18 @@ object NotificationManagerHelper {
 
         createNotificationChannel(context)
 
+        // Wake screen if phone is locked so notification pops up immediately
+        try {
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val wakeLock = powerManager?.newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                android.os.PowerManager.ON_AFTER_RELEASE,
+                "Bibliobf:NotificationWakeLock"
+            )
+            wakeLock?.acquire(3500L)
+        } catch (_: Exception) {}
+
         val isUrgent = category == "URGENT" || category == "EXAM_ALERT"
         val activeChannelId = if (isUrgent) CHANNEL_URGENT_ID else CHANNEL_ID
         val finalNotificationId = if (!uniqueId.isNullOrBlank()) {
@@ -113,10 +129,13 @@ object NotificationManagerHelper {
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setPriority(if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(if (isUrgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVibrate(longArrayOf(0, 450, 200, 450))
 
         try {
             with(NotificationManagerCompat.from(context)) {

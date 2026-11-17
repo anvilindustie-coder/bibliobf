@@ -74,7 +74,8 @@ class SpeechToTextManager(private val context: Context) {
         }
     }
 
-    fun startListening(languageCode: String = "fr-FR") {
+    fun startListening(languageCode: String = "fr-FR"): Boolean {
+        if (speechRecognizer == null) return false
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageCode)
@@ -83,11 +84,13 @@ class SpeechToTextManager(private val context: Context) {
         }
         recognizedText = ""
         errorMessage = null
-        try {
+        return try {
             speechRecognizer?.startListening(intent)
             isListening = true
+            true
         } catch (e: Exception) {
             isListening = false
+            false
         }
     }
 

@@ -12,6 +12,7 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
 import com.example.util.GradeMatcher
 import com.example.util.NetworkHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -26,6 +27,12 @@ sealed interface HomeUiState {
         val examDocs: List<DocumentEntity>,
         val scannedAndExamDocs: List<DocumentEntity> = emptyList(),
         val downloadedDocs: List<DocumentEntity>,
+        val tabPourToiDocs: List<DocumentEntity> = emptyList(),
+        val tabExamDocs: List<DocumentEntity> = emptyList(),
+        val tabScannedDocs: List<DocumentEntity> = emptyList(),
+        val tabCoursesDocs: List<DocumentEntity> = emptyList(),
+        val tabTopRatedDocs: List<DocumentEntity> = emptyList(),
+        val tabNovelDocs: List<DocumentEntity> = emptyList(),
         val isOnline: Boolean,
         val unreadNotifsCount: Int,
         val activeReadingProgress: ReadingProgressEntity?,
@@ -42,12 +49,21 @@ class HomeViewModel(
     private val context: Context
 ) : ViewModel() {
 
+    companion object {
+        @Volatile
+        private var cachedSuccessByUser: Pair<String?, HomeUiState.Success>? = null
+
+        fun clearCachedState() {
+            cachedSuccessByUser = null
+        }
+    }
+
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
     private val isOnlineFlow: Flow<Boolean> = NetworkHelper.observeNetwork(context)
 
-    // Combine de manière réactive toutes les données locales Room et l'état réseau
+    // Combine de manière réactive toutes les données locales Room et l'état réseau (entièrement sur Dispatchers.Default)
     val uiState: StateFlow<HomeUiState> = combine(
         authRepository.getCurrentUserFlow().catch { emit(null) },
         repository.getAllVisibleDocuments().catch { emit(emptyList<DocumentEntity>()) },
@@ -69,30 +85,43 @@ class HomeViewModel(
         }
         val userGrade = user?.gradeLevel ?: "3e"
         val userSeries = user?.seriesOrOption ?: "Enseignement Général"
-        val isTechnicalStudent = GradeMatcher.isTechnicalStudent(userGrade, userSeries)
-        val techSeriesCode = GradeMatcher.extractTechnicalSeries(userGrade, userSeries)
-        val downloadedDocIds = downloads.map { it.docId }.toSet()
+        val downloadedDocIds = downloads.mapTo(HashSet()) { it.docId }
         val downloadedDocsList = allDocs.filter { it.id in downloadedDocIds }
 
-        // Matières préférées / Centres d'intérêt de l'utilisateur
         val preferredSubjects = user?.preferredSubjects?.split(",", ";", "/")
             ?.map { it.trim().lowercase() }
             ?.filter { it.isNotBlank() } ?: emptyList()
 
+        fun isRomanDoc(doc: DocumentEntity): Boolean {
+            return doc.docType.equals("Roman", ignoreCase = true) ||
+                doc.category.contains("Roman", ignoreCase = true) ||
+                doc.category in EducationTaxonomy.NOVEL_GENRES
+        }
+
         if (!isOnline) {
-            // MODE HORS-LIGNE : Documents téléchargés par l'utilisateur pour sa classe
             val offlineGradeDocs = downloadedDocsList.filter { GradeMatcher.isGradeStrictlyMatching(it, userGrade, userSeries) }
             val displayDocs = if (offlineGradeDocs.isNotEmpty()) offlineGradeDocs else downloadedDocsList
+            val offlineScoreMap = displayDocs.associate { it.id to GradeMatcher.calculateRelevanceScore(it, userGrade, userSeries, preferredSubjects) }
 
-            val offlineRecommended = offlineGradeDocs
-                .sortedByDescending { GradeMatcher.calculateRelevanceScore(it, userGrade, userSeries, preferredSubjects) }
-                .take(20)
+            val offlineScored = offlineGradeDocs.sortedByDescending { offlineScoreMap[it.id] ?: 0 }
+            val offlineGroups = offlineScored.groupBy { it.subject.ifBlank { "Autre" } }
+            val offlineDiverse = ArrayList<DocumentEntity>(offlineScored.size)
+            val offlineDiverseIds = HashSet<String>()
+            for (round in 0 until 4) {
+                for ((_, docsInSub) in offlineGroups) {
+                    if (round < docsInSub.size) {
+                        val d = docsInSub[round]
+                        offlineDiverse.add(d)
+                        offlineDiverseIds.add(d.id)
+                    }
+                }
+            }
+            val offlineRemaining = offlineScored.filter { it.id !in offlineDiverseIds }
+            val offlineRecommended = (offlineDiverse + offlineRemaining).take(20)
 
-            // Les plus téléchargés / les mieux notés de sa classe
             val offlinePopular = offlineGradeDocs
-                .sortedWith(
-                    compareByDescending<DocumentEntity> { it.downloadCount }.thenByDescending { it.rating }
-                ).take(15)
+                .sortedWith(compareByDescending<DocumentEntity> { it.downloadCount }.thenByDescending { it.rating })
+                .take(15)
 
             val offlineScannedAndExam = offlineGradeDocs.filter {
                 it.imageUrisJson != null ||
@@ -101,24 +130,38 @@ class HomeViewModel(
                 it.category in listOf("BEPC", "BAC", "BAC Général", "BAC Technologique", "Composition", "Concours", "Devoirs & Compositions", "BEP", "CAP")
             }.sortedByDescending { it.publicationDateMillis }
 
+            val offlineExams = offlineGradeDocs.filter {
+                it.category.contains("Examen", ignoreCase = true) ||
+                it.category.contains("Sujet", ignoreCase = true) ||
+                it.docType.contains("Examen", ignoreCase = true) ||
+                it.docType.contains("Sujet", ignoreCase = true) ||
+                it.title.contains("BEPC", ignoreCase = true) ||
+                it.title.contains("BAC", ignoreCase = true) ||
+                it.title.contains("BEP", ignoreCase = true) ||
+                it.title.contains("CAP", ignoreCase = true)
+            }
+
+            val finalRec = if (offlineRecommended.isNotEmpty()) offlineRecommended else displayDocs
+            val finalRecSorted = displayDocs.sortedByDescending { offlineScoreMap[it.id] ?: 0 }
+
             HomeUiState.Success(
                 currentUser = user,
-                recommendedDocs = if (offlineRecommended.isNotEmpty()) offlineRecommended else displayDocs,
+                recommendedDocs = finalRec,
                 popularDocs = offlinePopular,
                 recentDocs = if (offlineGradeDocs.isNotEmpty()) offlineGradeDocs else displayDocs,
-                interestDocs = if (offlineRecommended.isNotEmpty()) offlineRecommended else displayDocs,
-                examDocs = offlineGradeDocs.filter { 
-                    it.category.contains("Examen", ignoreCase = true) || 
-                    it.category.contains("Sujet", ignoreCase = true) || 
-                    it.docType.contains("Examen", ignoreCase = true) || 
-                    it.docType.contains("Sujet", ignoreCase = true) || 
-                    it.title.contains("BEPC", ignoreCase = true) || 
-                    it.title.contains("BAC", ignoreCase = true) ||
-                    it.title.contains("BEP", ignoreCase = true) ||
-                    it.title.contains("CAP", ignoreCase = true)
-                },
+                interestDocs = finalRec,
+                examDocs = offlineExams,
                 scannedAndExamDocs = offlineScannedAndExam,
                 downloadedDocs = downloadedDocsList,
+                tabPourToiDocs = finalRecSorted.take(24),
+                tabExamDocs = offlineExams.take(24),
+                tabScannedDocs = offlineScannedAndExam.take(24),
+                tabCoursesDocs = displayDocs.filter {
+                    it.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
+                    it.category in listOf("Cours", "Leçon", "Exercices", "Général")
+                }.take(24),
+                tabTopRatedDocs = displayDocs.sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount }).take(24),
+                tabNovelDocs = displayDocs.filter { isRomanDoc(it) }.take(24),
                 isOnline = false,
                 unreadNotifsCount = 0,
                 activeReadingProgress = null,
@@ -127,49 +170,96 @@ class HomeViewModel(
                 syncError = null
             )
         } else {
-            // MODE EN LIGNE :
-            // Sélection STRICTEMENT réservée à la classe, la filière (technique vs générale) et la série de l'élève
-            val exactMatchedDocs = allDocs.filter { GradeMatcher.isGradeStrictlyMatching(it, userGrade, userSeries) }
-            val matchedDocs = if (exactMatchedDocs.isNotEmpty()) {
-                exactMatchedDocs
-            } else {
-                // Secours intelligent : si la classe exacte n'a pas encore de document spécifique,
-                // afficher les documents du même cycle scolaire (Lycée vs Collège vs Technique)
-                val userLevel = GradeMatcher.extractBaseLevel(userGrade)
-                allDocs.filter { doc ->
-                    val docLevel = GradeMatcher.extractBaseLevel(doc.gradeLevel)
-                    if (isTechnicalStudent) {
-                        GradeMatcher.isTechnicalDocument(doc)
-                    } else if (GradeMatcher.isTechnicalDocument(doc)) {
-                        false
-                    } else if (userLevel in listOf("6e", "5e", "4e", "3e")) {
-                        docLevel in listOf("6e", "5e", "4e", "3e")
-                    } else {
-                        docLevel in listOf("2nde", "1ere", "tle")
+            // MODE EN LIGNE : Pré-calcul en O(N) avec Maps/Sets pour éviter tout recalcul dans les tris
+            val exactMatchedIds = HashSet<String>()
+            val cycleMatchedIds = HashSet<String>()
+            val exactMatchedDocs = ArrayList<DocumentEntity>()
+            val cycleMatchedDocs = ArrayList<DocumentEntity>()
+            val otherClassDocs = ArrayList<DocumentEntity>()
+            val relevanceMap = HashMap<String, Int>(allDocs.size * 2)
+
+            for (doc in allDocs) {
+                relevanceMap[doc.id] = GradeMatcher.calculateRelevanceScore(doc, userGrade, userSeries, preferredSubjects)
+                when {
+                    GradeMatcher.isGradeStrictlyMatching(doc, userGrade, userSeries) -> {
+                        exactMatchedIds.add(doc.id)
+                        cycleMatchedIds.add(doc.id)
+                        exactMatchedDocs.add(doc)
                     }
+                    GradeMatcher.isSameCycleOrGrade(doc, userGrade, userSeries) -> {
+                        cycleMatchedIds.add(doc.id)
+                        cycleMatchedDocs.add(doc)
+                    }
+                    else -> otherClassDocs.add(doc)
                 }
             }
 
-            // 1. Recommandations personnalisées STRICTES pour sa classe (aucun document d'une autre classe) :
-            val recommended = matchedDocs
-                .sortedByDescending { GradeMatcher.calculateRelevanceScore(it, userGrade, userSeries, preferredSubjects) }
+            fun gradeTier(doc: DocumentEntity): Int = when {
+                doc.id in exactMatchedIds -> 2
+                doc.id in cycleMatchedIds -> 1
+                else -> 0
+            }
+
+            val priorityClassPool = if (exactMatchedDocs.isNotEmpty() || cycleMatchedDocs.isNotEmpty()) {
+                exactMatchedDocs + cycleMatchedDocs
+            } else {
+                allDocs
+            }
+            val classEducationalDocs = priorityClassPool.filter { !isRomanDoc(it) }
+            val targetClassDocs = if (classEducationalDocs.isNotEmpty()) classEducationalDocs else priorityClassPool
+
+            val scoredDocs = targetClassDocs.sortedByDescending { relevanceMap[it.id] ?: 0 }
+
+            val subjectGroups = scoredDocs.groupBy { it.subject.ifBlank { "Autre" } }
+            val balancedDiverseDocs = ArrayList<DocumentEntity>(scoredDocs.size)
+            val balancedIds = HashSet<String>()
+            for (round in 0 until 4) {
+                for ((_, docsInSub) in subjectGroups) {
+                    if (round < docsInSub.size) {
+                        val d = docsInSub[round]
+                        balancedDiverseDocs.add(d)
+                        balancedIds.add(d.id)
+                    }
+                }
+            }
+            val remainingDocs = scoredDocs.filter { it.id !in balancedIds }
+            val fullDiverseList = balancedDiverseDocs + remainingDocs
+
+            val rotationSeed = (System.currentTimeMillis() / (1000 * 60 * 30)).toInt()
+            val shift = if (fullDiverseList.isNotEmpty()) (rotationSeed % minOf(fullDiverseList.size, 5)) else 0
+            val rotatedPriority = if (fullDiverseList.size > 5) {
+                fullDiverseList.drop(shift) + fullDiverseList.take(shift)
+            } else {
+                fullDiverseList
+            }
+            val otherEducationalDocs = otherClassDocs
+                .filter { !isRomanDoc(it) }
+                .sortedWith(
+                    compareByDescending<DocumentEntity> { relevanceMap[it.id] ?: 0 }
+                        .thenByDescending { it.downloadCount }
+                )
+            val recommended = (rotatedPriority + otherEducationalDocs).distinctBy { it.id }.take(40)
+
+            val allOrderedPool = (targetClassDocs + otherClassDocs).distinctBy { it.id }
+
+            val popular = (targetClassDocs + otherEducationalDocs)
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareByDescending<DocumentEntity> { gradeTier(it) }
+                        .thenByDescending { it.downloadCount }
+                        .thenByDescending { it.rating }
+                )
                 .take(25)
 
-            // 2. Les plus consultés et mieux notés de SA classe :
-            val popular = matchedDocs
+            val recent = allOrderedPool
                 .sortedWith(
-                    compareByDescending<DocumentEntity> { it.downloadCount }.thenByDescending { it.rating }
+                    compareByDescending<DocumentEntity> { gradeTier(it) }
+                        .thenByDescending { it.publicationDateMillis }
                 )
-                .take(15)
+                .take(30)
 
-            // 3. Dernières publications de SA classe :
-            val recent = matchedDocs
-                .sortedByDescending { it.publicationDateMillis }
-                .take(20)
-
-            // 4. Documents selon les centres d'intérêt de SA classe :
             val interestDocs = if (preferredSubjects.isNotEmpty()) {
-                val matched = matchedDocs.filter { doc ->
+                val matched = allOrderedPool.filter { doc ->
                     preferredSubjects.any { sub ->
                         doc.subject.lowercase().contains(sub) ||
                         doc.title.lowercase().contains(sub) ||
@@ -181,8 +271,7 @@ class HomeViewModel(
                 recommended
             }
 
-            // 5. Annales & examens adaptés STRICTEMENT à sa classe :
-            val exams = matchedDocs.filter {
+            val exams = allOrderedPool.filter {
                 it.category.contains("Examen", ignoreCase = true) ||
                 it.category.contains("Sujet", ignoreCase = true) ||
                 it.category.contains("BEPC", ignoreCase = true) ||
@@ -195,15 +284,67 @@ class HomeViewModel(
                 it.title.contains("CAP", ignoreCase = true) ||
                 it.docType.contains("Examen", ignoreCase = true) ||
                 it.docType.contains("Sujet", ignoreCase = true)
-            }.sortedByDescending { it.publicationDateMillis }.take(20)
+            }.sortedWith(
+                compareByDescending<DocumentEntity> { gradeTier(it) }
+                    .thenByDescending { it.publicationDateMillis }
+            ).take(30)
 
-            // 6. Sujets scannés récents & devoirs des lycées de SA classe :
-            val scannedAndExam = matchedDocs.filter { doc ->
+            val scannedAndExam = allOrderedPool.filter { doc ->
                 doc.imageUrisJson != null ||
                 doc.id.startsWith("doc_scan_") ||
                 doc.docType in listOf("Devoir", "Composition", "Examen Blanc", "Sujet", "Sujet d'examen") ||
-                doc.category in listOf("BEPC", "BAC", "BAC Général", "BAC Technologique", "Composition", "Concours", "Devoirs & Compositions", "BEP", "CAP")
-            }.sortedByDescending { it.publicationDateMillis }.take(25)
+                doc.category in listOf("BEPC", "BAC", "BAC Général", "BAC Technologique", "BAC Professionnel", "Composition", "Concours", "Devoirs & Compositions", "BEP", "CAP")
+            }.sortedWith(
+                compareByDescending<DocumentEntity> { gradeTier(it) }
+                    .thenByDescending { it.publicationDateMillis }
+            ).take(35)
+
+            // Onglets Home précalculés en arrière-plan (zéro calcul sur le thread UI)
+            val allCatalogDocs = (recommended + popular + recent + scannedAndExam + downloadedDocsList).distinctBy { it.id }
+            val hasNovelReadingHistory = recent.any { isRomanDoc(it) } ||
+                preferredSubjects.any { it.contains("roman") || it.contains("littérat") || it.contains("lecture") }
+            val recentSubjectNames = recent.mapTo(HashSet()) { it.subject.lowercase() }
+
+            val pourToiCandidates = allCatalogDocs.filter { doc ->
+                !(isRomanDoc(doc) && !hasNovelReadingHistory)
+            }.ifEmpty { allCatalogDocs }
+
+            val tabPourToi = pourToiCandidates.map { doc ->
+                var s = if (doc.id in cycleMatchedIds) 100f else 0f
+                s += (relevanceMap[doc.id] ?: 0).toFloat()
+                val subjLower = doc.subject.lowercase()
+                if (preferredSubjects.any { subjLower.contains(it) || it.contains(subjLower) }) s += 20f
+                if (subjLower in recentSubjectNames) s += 15f
+                if (doc.docType in listOf("Examen", "Sujet", "Annales", "Cours", "Devoir", "Fiche")) s += 10f
+                s += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
+                doc to s
+            }.sortedByDescending { it.second }.map { it.first }.take(24)
+
+            val tabExam = allCatalogDocs.filter { doc ->
+                doc.category.contains("Examen", ignoreCase = true) ||
+                doc.category.contains("Sujet", ignoreCase = true) ||
+                doc.category.contains("BEPC", ignoreCase = true) ||
+                doc.category.contains("BAC", ignoreCase = true) ||
+                doc.category.contains("Composition", ignoreCase = true) ||
+                doc.docType in listOf("Sujet", "Examen", "Devoir", "Composition", "Corrigé")
+            }.take(24)
+
+            val tabScanned = allCatalogDocs.filter { doc ->
+                doc.imageUrisJson != null ||
+                doc.id.startsWith("doc_scan_") ||
+                doc.docType in listOf("Devoir", "Composition", "Examen Blanc")
+            }.sortedByDescending { it.publicationDateMillis }.take(24)
+
+            val tabCourses = allCatalogDocs.filter { doc ->
+                doc.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
+                doc.category in listOf("Cours", "Leçon", "Exercices", "Général")
+            }.take(24)
+
+            val tabTopRated = allCatalogDocs
+                .sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount })
+                .take(24)
+
+            val tabNovel = allCatalogDocs.filter { isRomanDoc(it) }.take(24)
 
             HomeUiState.Success(
                 currentUser = user,
@@ -214,6 +355,12 @@ class HomeViewModel(
                 examDocs = exams,
                 scannedAndExamDocs = scannedAndExam,
                 downloadedDocs = downloadedDocsList,
+                tabPourToiDocs = tabPourToi,
+                tabExamDocs = tabExam,
+                tabScannedDocs = tabScanned,
+                tabCoursesDocs = tabCourses,
+                tabTopRatedDocs = tabTopRated,
+                tabNovelDocs = tabNovel,
                 isOnline = true,
                 unreadNotifsCount = 0,
                 activeReadingProgress = null,
@@ -222,18 +369,24 @@ class HomeViewModel(
                 syncError = networkError
             )
         }
-    }.stateIn(
+    }.flowOn(Dispatchers.Default)
+    .onEach { state ->
+        if (state is HomeUiState.Success) {
+            cachedSuccessByUser = state.currentUser?.id to state
+        }
+    }
+    .stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = HomeUiState.Loading
+        started = SharingStarted.Lazily,
+        initialValue = cachedSuccessByUser?.takeIf { it.first == authRepository.currentUserId.value }?.second ?: HomeUiState.Loading
     )
 
-    fun triggerCloudSync() {
+    fun triggerCloudSync(force: Boolean = false) {
         viewModelScope.launch {
             if (NetworkHelper.isOnline(context)) {
                 _isSyncing.value = true
                 try {
-                    repository.syncFromCloud()
+                    repository.syncFromCloud(force = force)
                 } finally {
                     _isSyncing.value = false
                 }

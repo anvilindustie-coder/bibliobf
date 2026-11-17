@@ -6,7 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 object ThemeState {
-    var themeMode by mutableStateOf("SYSTEM") // SYSTEM, LIGHT, DARK
+    var themeMode by mutableStateOf("LIGHT") // SYSTEM, LIGHT, DARK - Default to Light Mode
     var isDarkMode by mutableStateOf(false)
     var isLiquidGlassEffectEnabled by mutableStateOf(true)
 
