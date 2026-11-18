@@ -116,9 +116,10 @@ class AuthRepository(
     private suspend fun restoreRestoredStudyStatsIfNeeded(userId: String) {
         if (userId.isBlank()) return
         try {
+            val db = com.example.data.local.BibliobfDatabase.getInstance(context)
             val snapshot = com.example.util.UserStatsCloudPersistence.getSnapshot(context, userId)
             if (snapshot.hasAnyProgress()) {
-                val dao = com.example.data.local.BibliobfDatabase.getInstance(context).studyStatsDao()
+                val dao = db.studyStatsDao()
                 val localStats = dao.getStatsForUserDirect(userId)
                 val mergedStats = com.example.data.model.StudyStatsEntity(
                     userId = userId,
@@ -131,7 +132,110 @@ class AuthRepository(
                 )
                 dao.insertOrUpdateStats(mergedStats)
             }
+
+            // Restore cloud favorites into Room on reconnect
+            val cloudFavIds = com.example.util.UserStatsCloudPersistence.getFavoriteDocIds(context, userId)
+            if (cloudFavIds.isNotEmpty()) {
+                val interactionDao = db.interactionDao()
+                val existingFavIds = interactionDao.getUserFavoriteDocIdsDirect(userId).toSet()
+                val missing = cloudFavIds.filter { it !in existingFavIds }
+                if (missing.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    interactionDao.insertFavorites(
+                        missing.map { docId ->
+                            com.example.data.model.FavoriteEntity(
+                                id = "${userId}_$docId",
+                                userId = userId,
+                                docId = docId,
+                                timestamp = now
+                            )
+                        }
+                    )
+                }
+            }
+
+            // Restore reading progress records into Room
+            val cloudProgress = com.example.util.UserStatsCloudPersistence.getReadingProgressList(context, userId)
+            if (cloudProgress.isNotEmpty()) {
+                val readingDao = db.readingDao()
+                for (rec in cloudProgress) {
+                    val existing = readingDao.getProgressDirect(userId, rec.docId)
+                    val mergedTime = maxOf(existing?.readingTimeSeconds ?: 0, rec.readingTimeSeconds)
+                    val mergedPage = maxOf(existing?.lastPageRead ?: 1, rec.lastPageRead)
+                    val mergedTotal = maxOf(existing?.totalPages ?: 1, rec.totalPages)
+                    val mergedDone = (existing?.isCompleted == true) || rec.isCompleted || mergedPage >= mergedTotal
+                    if (existing == null || mergedTime > existing.readingTimeSeconds || mergedPage > existing.lastPageRead || (mergedDone && !existing.isCompleted)) {
+                        readingDao.saveReadingProgress(
+                            com.example.data.model.ReadingProgressEntity(
+                                id = "${userId}_${rec.docId}",
+                                userId = userId,
+                                docId = rec.docId,
+                                lastPageRead = mergedPage,
+                                totalPages = mergedTotal,
+                                isCompleted = mergedDone,
+                                lastReadTimestamp = maxOf(existing?.lastReadTimestamp ?: 0L, rec.lastReadTimestamp),
+                                readingTimeSeconds = mergedTime
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Restore daily activity entries into Room
+            val cloudDaily = com.example.util.UserStatsCloudPersistence.getDailyActivityMap(context, userId)
+            if (cloudDaily.isNotEmpty()) {
+                val dailyDao = db.dailyActivityDao()
+                for ((dayKey, mins) in cloudDaily) {
+                    if (dayKey.isBlank() || mins <= 0) continue
+                    val existing = dailyDao.getActivityForDay(userId, dayKey)
+                    if (existing == null || mins > existing.minutesSpent) {
+                        dailyDao.insertOrUpdate(
+                            com.example.data.model.DailyActivityEntity(
+                                id = "${userId}_$dayKey",
+                                userId = userId,
+                                dayKey = dayKey,
+                                minutesSpent = maxOf(existing?.minutesSpent ?: 0, mins),
+                                docsReadCount = existing?.docsReadCount ?: 0,
+                                quizzesCompleted = existing?.quizzesCompleted ?: 0,
+                                flashcardsReviewed = existing?.flashcardsReviewed ?: 0,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
         } catch (_: Throwable) {}
+    }
+
+    private fun mergeCloudUserAcademicFields(local: UserEntity, remote: UserEntity?): UserEntity {
+        if (remote == null) return local
+        return local.copy(
+            fullName = local.fullName.ifBlank { remote.fullName },
+            gradeLevel = local.gradeLevel.ifBlank { remote.gradeLevel }.ifBlank { "3e" },
+            schoolName = local.schoolName.ifBlank { remote.schoolName },
+            city = local.city.ifBlank { remote.city }.ifBlank { "Ouagadougou" },
+            seriesOrOption = local.seriesOrOption.ifBlank { remote.seriesOrOption }.ifBlank { "Enseignement Général" },
+            preferredSubjects = local.preferredSubjects.ifBlank { remote.preferredSubjects },
+            readingGoalPagesPerWeek = maxOf(local.readingGoalPagesPerWeek, remote.readingGoalPagesPerWeek),
+            secretQuestion = local.secretQuestion.ifBlank { remote.secretQuestion },
+            secretAnswerHash = local.secretAnswerHash.ifBlank { remote.secretAnswerHash },
+            profilePhotoUri = local.profilePhotoUri ?: remote.profilePhotoUri,
+            isProfileCompleted = local.isProfileCompleted || remote.isProfileCompleted
+        )
+    }
+
+    private suspend fun syncToBothCloudsBestEffort(user: UserEntity): Boolean {
+        val supaOk = try {
+            supabaseService.syncProfile(user)
+        } catch (_: Throwable) {
+            false
+        }
+        val fireOk = try {
+            firebaseService.syncUserToFirestore(user)
+        } catch (_: Throwable) {
+            false
+        }
+        return supaOk || fireOk
     }
 
     private fun setCurrentUserId(id: String?) {
@@ -213,26 +317,47 @@ class AuthRepository(
         // 2. Check local DB first
         val existingLocal = userDao.getUserByEmail(cleanEmail)
         if (existingLocal != null) {
-            setCurrentUserId(existingLocal.id)
-            recordFreshAuthSession(existingLocal.id, isNewUser = false)
-            return@withContext Result.success(existingLocal)
+            val remoteMerge = try {
+                supabaseService.fetchProfile(existingLocal.id)
+                    ?: firebaseService.fetchUserFromFirestore(existingLocal.id)
+            } catch (_: Throwable) {
+                null
+            }
+            val merged = mergeCloudUserAcademicFields(existingLocal, remoteMerge)
+            userDao.insertUser(merged)
+            restoreRestoredStudyStatsIfNeeded(merged.id)
+            setCurrentUserId(merged.id)
+            recordFreshAuthSession(merged.id, isNewUser = false)
+            syncToBothCloudsBestEffort(merged)
+            return@withContext Result.success(merged)
         }
 
-        // 3. Check Supabase profile
+        // 3. Check Supabase profile + merge Firestore metadata if present
         val existingSupabase = supabaseService.fetchProfile(cleanEmail)
         if (existingSupabase != null) {
-            userDao.insertUser(existingSupabase)
-            setCurrentUserId(existingSupabase.id)
-            recordFreshAuthSession(existingSupabase.id, isNewUser = false)
-            return@withContext Result.success(existingSupabase)
+            val existingFire = try {
+                firebaseService.fetchUserFromFirestore(existingSupabase.id)
+                    ?: firebaseService.fetchUserFromFirestore(cleanEmail)
+            } catch (_: Throwable) {
+                null
+            }
+            val merged = mergeCloudUserAcademicFields(existingSupabase, existingFire)
+            userDao.insertUser(merged)
+            restoreRestoredStudyStatsIfNeeded(merged.id)
+            setCurrentUserId(merged.id)
+            recordFreshAuthSession(merged.id, isNewUser = false)
+            syncToBothCloudsBestEffort(merged)
+            return@withContext Result.success(merged)
         }
 
         // 4. Check remote Firestore (fallback/migration)
         val existingRemote = firebaseService.fetchUserFromFirestore(cleanEmail)
         if (existingRemote != null) {
             userDao.insertUser(existingRemote)
+            restoreRestoredStudyStatsIfNeeded(existingRemote.id)
             setCurrentUserId(existingRemote.id)
             recordFreshAuthSession(existingRemote.id, isNewUser = false)
+            syncToBothCloudsBestEffort(existingRemote)
             return@withContext Result.success(existingRemote)
         }
 
@@ -309,54 +434,41 @@ class AuthRepository(
         val existingLocal = userDao.getUserByName(cleanName)
         if (existingLocal != null) {
             val hashed = hashPassword(cleanPass)
-            // If the password matches or user had no password, sign them in directly!
+            // If the password matches or user had no password, sign them in directly (tolerate slow link)
             if (existingLocal.password.isBlank() || existingLocal.password == hashed || existingLocal.password == cleanPass) {
                 val updatedUser = existingLocal.copy(
                     gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else existingLocal.gradeLevel,
                     schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingLocal.schoolName,
                     city = if (cleanCity.isNotBlank()) cleanCity else existingLocal.city
                 )
-                val synced = try {
-                    supabaseService.syncProfile(updatedUser)
-                } catch (e: Exception) {
-                    false
-                }
-                if (!synced) {
-                    return@withContext Result.failure(
-                        Exception("Aucune connexion Internet. Veuillez vérifier votre réseau.")
-                    )
-                }
                 userDao.insertUser(updatedUser)
+                restoreRestoredStudyStatsIfNeeded(updatedUser.id)
                 setCurrentUserId(updatedUser.id)
                 recordFreshAuthSession(updatedUser.id, isNewUser = false)
+                syncToBothCloudsBestEffort(updatedUser)
                 return@withContext Result.success(updatedUser)
             }
         }
 
-        // 2. Check if user exists in Supabase Cloud
-        val existingCloud = supabaseService.fetchProfileByName(cleanName)
+        // 2. Check if user exists in Supabase or Firestore Cloud
+        val existingCloud = try {
+            supabaseService.fetchProfileByName(cleanName) ?: firebaseService.fetchUserFromFirestore(cleanName)
+        } catch (_: Throwable) {
+            null
+        }
         if (existingCloud != null) {
             val hashed = hashPassword(cleanPass)
-            // If the password matches, sign in directly!
             if (existingCloud.password.isBlank() || existingCloud.password == hashed || existingCloud.password == cleanPass) {
                 val userToSave = existingCloud.copy(
                     gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else existingCloud.gradeLevel,
                     schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingCloud.schoolName,
                     city = if (cleanCity.isNotBlank()) cleanCity else existingCloud.city
                 )
-                val synced = try {
-                    supabaseService.syncProfile(userToSave)
-                } catch (e: Exception) {
-                    false
-                }
-                if (!synced) {
-                    return@withContext Result.failure(
-                        Exception("Aucune connexion Internet. Veuillez vérifier votre réseau.")
-                    )
-                }
                 userDao.insertUser(userToSave)
+                restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
                 recordFreshAuthSession(userToSave.id, isNewUser = false)
+                syncToBothCloudsBestEffort(userToSave)
                 return@withContext Result.success(userToSave)
             }
         }
@@ -405,16 +517,12 @@ class AuthRepository(
             secretAnswerHash = if (cleanQuestion.isNotBlank() && cleanAnswer.isNotBlank()) hashSecretAnswer(cleanAnswer) else ""
         )
 
-        // Automatically sync to Supabase Cloud FIRST before authorizing
-        val syncSuccess = try {
-            supabaseService.syncProfile(newUser)
-        } catch (e: Exception) {
-            false
-        }
+        // Sync to Supabase & Firestore Cloud (succeed if either cloud accepts even on weak link)
+        val syncSuccess = syncToBothCloudsBestEffort(newUser)
 
         if (!syncSuccess) {
             return@withContext Result.failure(
-                Exception("Connexion interrompue. Veuillez vérifier votre réseau et réessayer.")
+                Exception("Connexion trop faible ou interrompue. Veuillez vérifier votre réseau et réessayer.")
             )
         }
 
@@ -458,57 +566,64 @@ class AuthRepository(
             return@withContext Result.success(adminUser)
         }
 
-        // Strict requirement: Active Internet connection for normal students
-        if (!NetworkHelper.isOnline(context)) {
-            // Allow offline login if user already exists locally
-            val localUser = userDao.getUserByName(cleanName)
-            if (localUser != null && (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass)) {
-                setCurrentUserId(localUser.id)
-                recordFreshAuthSession(localUser.id, isNewUser = false)
-                return@withContext Result.success(localUser)
-            }
-            return@withContext Result.failure(
-                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour vous identifier.")
-            )
-        }
-
-        // 1. Check local database first
+        // 1. Check local database first (works even offline or on very weak 2G/3G networks!)
         val localUser = userDao.getUserByName(cleanName)
         if (localUser != null) {
             if (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass) {
-                // Pull latest remote profile notes first so any higher XP/level/streak on cloud merges into local snapshot
-                val remoteUser = try {
+                val online = NetworkHelper.isOnline(context)
+                val remoteSupabase = if (online) try {
                     supabaseService.fetchProfile(localUser.id) ?: supabaseService.fetchProfileByName(cleanName)
-                } catch (_: Exception) {
-                    null
-                }
-                val updatedUser = localUser.copy(
-                    password = hashed,
-                    secretQuestion = localUser.secretQuestion.ifBlank { remoteUser?.secretQuestion ?: "" },
-                    secretAnswerHash = localUser.secretAnswerHash.ifBlank { remoteUser?.secretAnswerHash ?: "" }
+                } catch (_: Throwable) { null } else null
+                val remoteFire = if (online) try {
+                    firebaseService.fetchUserFromFirestore(localUser.id)
+                        ?: firebaseService.fetchUserFromFirestore(cleanName)
+                } catch (_: Throwable) { null } else null
+
+                val updatedUser = mergeCloudUserAcademicFields(
+                    mergeCloudUserAcademicFields(localUser.copy(password = hashed), remoteSupabase),
+                    remoteFire
                 )
-                val synced = try {
-                    supabaseService.syncProfile(updatedUser)
-                } catch (e: Exception) {
-                    false
-                }
-                if (!synced) {
-                    return@withContext Result.failure(
-                        Exception("Aucune connexion Internet. Veuillez vérifier votre réseau.")
-                    )
-                }
                 userDao.insertUser(updatedUser)
                 restoreRestoredStudyStatsIfNeeded(updatedUser.id)
                 setCurrentUserId(updatedUser.id)
                 recordFreshAuthSession(updatedUser.id, isNewUser = false)
+                if (online) {
+                    syncToBothCloudsBestEffort(updatedUser)
+                }
                 return@withContext Result.success(updatedUser)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
         }
 
-        // 2. Query Supabase Cloud by name (e.g. user connecting from another phone or after reconnect)
-        val cloudUser = supabaseService.fetchProfileByName(cleanName)
+        if (!NetworkHelper.isOnline(context)) {
+            return@withContext Result.failure(
+                Exception("Aucune connexion Internet. Connectez-vous pour récupérer votre compte depuis le cloud.")
+            )
+        }
+
+        // 2. Query Supabase + Firestore Cloud by name (e.g. connecting from another phone or after reinstall)
+        val supabaseUser = try {
+            supabaseService.fetchProfileByName(cleanName)
+        } catch (_: Throwable) {
+            null
+        }
+        val firestoreUser = try {
+            if (supabaseUser != null) {
+                firebaseService.fetchUserFromFirestore(supabaseUser.id)
+                    ?: firebaseService.fetchUserFromFirestore(cleanName)
+            } else {
+                firebaseService.fetchUserFromFirestore(cleanName)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        val cloudUser = when {
+            supabaseUser != null && firestoreUser != null -> mergeCloudUserAcademicFields(supabaseUser, firestoreUser)
+            supabaseUser != null -> supabaseUser
+            else -> firestoreUser
+        }
+
         if (cloudUser != null) {
             if (cloudUser.password.isBlank() || cloudUser.password == hashed || cloudUser.password == cleanPass) {
                 var localPhotoPath = cloudUser.profilePhotoUri
@@ -523,13 +638,11 @@ class AuthRepository(
                     isProfileCompleted = true,
                     profilePhotoUri = localPhotoPath
                 )
-                try {
-                    supabaseService.syncProfile(userToSave)
-                } catch (_: Exception) {}
                 userDao.insertUser(userToSave)
                 restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
                 recordFreshAuthSession(userToSave.id, isNewUser = false)
+                syncToBothCloudsBestEffort(userToSave)
                 return@withContext Result.success(userToSave)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
@@ -558,10 +671,11 @@ class AuthRepository(
             return@withContext Result.success(localWithQuestion)
         }
 
-        // 2. Query Supabase Cloud if online
+        // 2. Query Supabase & Firestore Cloud if online
         if (NetworkHelper.isOnline(context)) {
             val cloudUser = try {
                 supabaseService.fetchProfileByName(cleanName)
+                    ?: firebaseService.fetchUserFromFirestore(cleanName)
             } catch (_: Exception) {
                 null
             }
@@ -626,9 +740,7 @@ class AuthRepository(
         val updatedUser = user.copy(password = newPassHash)
 
         if (NetworkHelper.isOnline(context)) {
-            try {
-                supabaseService.syncProfile(updatedUser)
-            } catch (_: Exception) {}
+            syncToBothCloudsBestEffort(updatedUser)
         }
 
         userDao.updatePassword(updatedUser.id, newPassHash)
@@ -655,9 +767,7 @@ class AuthRepository(
         userDao.updateSecretRecovery(userId, cleanQ, answerHash)
         val updated = userDao.getUserDirect(userId)
         if (updated != null && NetworkHelper.isOnline(context)) {
-            try {
-                supabaseService.syncProfile(updated)
-            } catch (_: Exception) {}
+            syncToBothCloudsBestEffort(updated)
         }
         Result.success(Unit)
     }
@@ -691,47 +801,64 @@ class AuthRepository(
             return@withContext Result.success(adminUser)
         }
 
-        // Strict requirement: Active Internet connection
-        if (!NetworkHelper.isOnline(context)) {
-            return@withContext Result.failure(
-                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour vous identifier.")
-            )
-        }
-
         val hashed = hashPassword(cleanPass)
 
-        // 1. Check local DB first
+        // 1. Check local DB first (works even offline or on weak 2G/3G networks!)
         val localUser = userDao.getUserByEmail(cleanEmail)
         if (localUser != null) {
             val matches = localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass
             if (matches) {
-                val updatedUser = if (localUser.password != hashed) {
-                    val u = localUser.copy(password = hashed)
-                    userDao.insertUser(u)
-                    u
-                } else localUser
+                val online = NetworkHelper.isOnline(context)
+                val remoteSupa = if (online) try { supabaseService.fetchProfile(localUser.id) } catch (_: Throwable) { null } else null
+                val remoteFire = if (online) try { firebaseService.fetchUserFromFirestore(localUser.id) } catch (_: Throwable) { null } else null
+                val updatedUser = mergeCloudUserAcademicFields(
+                    mergeCloudUserAcademicFields(localUser.copy(password = hashed), remoteSupa),
+                    remoteFire
+                )
+                userDao.insertUser(updatedUser)
+                restoreRestoredStudyStatsIfNeeded(updatedUser.id)
                 setCurrentUserId(updatedUser.id)
                 recordFreshAuthSession(updatedUser.id, isNewUser = false)
-                supabaseService.syncProfile(updatedUser)
+                if (online) syncToBothCloudsBestEffort(updatedUser)
                 return@withContext Result.success(updatedUser)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanEmail."))
             }
         }
 
-        // 2. Check Supabase profile table
-        val supabaseProfile = supabaseService.fetchProfile(cleanEmail)
-        if (supabaseProfile != null) {
-            val matches = supabaseProfile.password.isBlank() || supabaseProfile.password == hashed || supabaseProfile.password == cleanPass
+        if (!NetworkHelper.isOnline(context)) {
+            return@withContext Result.failure(
+                Exception("Aucune connexion Internet. Veuillez vous connecter au réseau pour récupérer votre compte.")
+            )
+        }
+
+        // 2. Check Supabase profile table + merge Firestore
+        val supabaseProfile = try { supabaseService.fetchProfile(cleanEmail) } catch (_: Throwable) { null }
+        val firestoreProfile = try {
+            if (supabaseProfile != null) {
+                firebaseService.fetchUserFromFirestore(supabaseProfile.id)
+                    ?: firebaseService.fetchUserFromFirestore(cleanEmail)
+            } else {
+                firebaseService.fetchUserFromFirestore(cleanEmail)
+            }
+        } catch (_: Throwable) { null }
+        val cloudProfile = when {
+            supabaseProfile != null && firestoreProfile != null -> mergeCloudUserAcademicFields(supabaseProfile, firestoreProfile)
+            supabaseProfile != null -> supabaseProfile
+            else -> firestoreProfile
+        }
+
+        if (cloudProfile != null) {
+            val matches = cloudProfile.password.isBlank() || cloudProfile.password == hashed || cloudProfile.password == cleanPass
             if (matches) {
-                var localPhotoPath = supabaseProfile.profilePhotoUri
-                if (!supabaseProfile.profilePhotoUri.isNullOrBlank()) {
-                    val restored = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(context, supabaseProfile.id, supabaseProfile.profilePhotoUri)
+                var localPhotoPath = cloudProfile.profilePhotoUri
+                if (!cloudProfile.profilePhotoUri.isNullOrBlank()) {
+                    val restored = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(context, cloudProfile.id, cloudProfile.profilePhotoUri)
                     if (restored != null) {
                         localPhotoPath = restored.absolutePath
                     }
                 }
-                val userToSave = supabaseProfile.copy(
+                val userToSave = cloudProfile.copy(
                     password = hashed,
                     profilePhotoUri = localPhotoPath
                 )
@@ -739,7 +866,7 @@ class AuthRepository(
                 restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
                 recordFreshAuthSession(userToSave.id, isNewUser = false)
-                supabaseService.syncProfile(userToSave)
+                syncToBothCloudsBestEffort(userToSave)
                 return@withContext Result.success(userToSave)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanEmail."))
@@ -768,7 +895,7 @@ class AuthRepository(
             userDao.insertUser(newUser)
             setCurrentUserId(uid)
             recordFreshAuthSession(uid, isNewUser = false)
-            supabaseService.syncProfile(newUser)
+            syncToBothCloudsBestEffort(newUser)
             return@withContext Result.success(newUser)
         }
 
@@ -832,16 +959,12 @@ class AuthRepository(
             isProfileCompleted = false
         )
 
-        // Automatically sync to Supabase Cloud FIRST before authorizing
-        val syncSuccess = try {
-            supabaseService.syncProfile(newUser)
-        } catch (e: Exception) {
-            false
-        }
+        // Automatically sync to Supabase & Firestore Cloud
+        val syncSuccess = syncToBothCloudsBestEffort(newUser)
 
         if (!syncSuccess) {
             return@withContext Result.failure(
-                Exception("Connexion interrompue. Veuillez vérifier votre réseau et réessayer.")
+                Exception("Connexion trop faible ou interrompue. Veuillez vérifier votre réseau et réessayer.")
             )
         }
 

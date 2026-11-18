@@ -18,6 +18,7 @@ object LanguageState {
     private const val PREFS_NAME = "bibliobf_language_prefs"
     private const val KEY_LANGUAGE = "selected_language"
     private const val KEY_EXPLICIT_SET = "user_explicitly_set_language"
+    private const val KEY_USER_PREFIX = "selected_language_user_"
 
     var currentLanguage by mutableStateOf("fr")
         private set
@@ -58,37 +59,69 @@ object LanguageState {
     fun init(context: Context, defaultCode: String? = null) {
         sharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (defaultCode != null) {
-            currentLanguage = if (supportedLanguages.any { it.code == defaultCode }) defaultCode else "fr"
+            currentLanguage = normalizeSupportedCode(defaultCode)
             return
         }
 
         val hasUserChosen = sharedPreferences?.getBoolean(KEY_EXPLICIT_SET, false) ?: false
         if (hasUserChosen) {
             val saved = sharedPreferences?.getString(KEY_LANGUAGE, "fr") ?: "fr"
-            currentLanguage = if (supportedLanguages.any { it.code == saved }) saved else "fr"
+            currentLanguage = normalizeSupportedCode(saved)
         } else {
-            // Première ouverture : détecter la langue de l'appareil
-            val deviceLang = java.util.Locale.getDefault().language.lowercase()
-            val detected = when {
-                deviceLang.startsWith("en") -> "en"
-                deviceLang.startsWith("ar") -> "ar"
-                deviceLang.startsWith("de") -> "de"
-                deviceLang.startsWith("fr") -> "fr"
-                else -> "fr"
-            }
-            currentLanguage = detected
-            sharedPreferences?.edit()?.putString(KEY_LANGUAGE, detected)?.apply()
+            // BiblioBF default language is ALWAYS French ("fr"), never overridden by OS Locale
+            // (so updates / fresh installs on English-UI devices never force English UI or AI).
+            currentLanguage = "fr"
+            sharedPreferences?.edit()?.putString(KEY_LANGUAGE, "fr")?.apply()
         }
     }
 
-    fun setLanguage(code: String, context: Context? = null) {
-        val target = if (supportedLanguages.any { it.code == code }) code else "fr"
+    fun hasExplicitUserPreference(context: Context? = null): Boolean {
+        val prefs = sharedPreferences ?: context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs?.getBoolean(KEY_EXPLICIT_SET, false) ?: false
+    }
+
+    fun setLanguage(
+        code: String,
+        context: Context? = null,
+        explicit: Boolean = true,
+        userId: String? = null
+    ) {
+        val target = normalizeSupportedCode(code)
         currentLanguage = target
         val prefs = sharedPreferences ?: context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs?.edit()
-            ?.putString(KEY_LANGUAGE, target)
-            ?.putBoolean(KEY_EXPLICIT_SET, true)
-            ?.apply()
+        if (prefs != null) {
+            sharedPreferences = prefs
+            val editor = prefs.edit().putString(KEY_LANGUAGE, target)
+            if (explicit) {
+                editor.putBoolean(KEY_EXPLICIT_SET, true)
+            }
+            if (!userId.isNullOrBlank()) {
+                editor.putString("$KEY_USER_PREFIX$userId", target)
+            }
+            editor.commit()
+        }
+    }
+
+    fun saveUserLanguageBackup(context: Context?, userId: String, code: String) {
+        if (context == null || userId.isBlank()) return
+        val prefs = sharedPreferences ?: context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        sharedPreferences = prefs
+        prefs.edit().putString("$KEY_USER_PREFIX$userId", normalizeSupportedCode(code)).commit()
+    }
+
+    fun getPersistedLanguageForUser(context: Context?, userId: String): String {
+        val prefs = sharedPreferences ?: context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val userSpecific = if (userId.isNotBlank()) prefs?.getString("$KEY_USER_PREFIX$userId", null) else null
+        if (!userSpecific.isNullOrBlank()) return normalizeSupportedCode(userSpecific)
+        if (prefs?.getBoolean(KEY_EXPLICIT_SET, false) == true) {
+            return normalizeSupportedCode(prefs.getString(KEY_LANGUAGE, "fr"))
+        }
+        return "fr"
+    }
+
+    fun normalizeSupportedCode(code: String?): String {
+        val clean = code?.trim()?.lowercase().orEmpty()
+        return if (supportedLanguages.any { it.code == clean }) clean else "fr"
     }
 
     fun getLanguageItem(code: String = currentLanguage): LanguageItem {

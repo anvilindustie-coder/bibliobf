@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.example.util.configureAppCheck(this, intent)
+        com.example.util.SmartNotificationManager.recordInstallTimeIfNeeded(applicationContext)
+        com.example.util.AppForegroundTracker.setForeground(true)
         enableEdgeToEdge()
 
         // Configure global Coil ImageLoader with compliant User-Agent so Wikimedia/Wikipedia images load reliably
@@ -108,7 +110,8 @@ class MainActivity : ComponentActivity() {
             studyStatsDao = database.studyStatsDao(),
             astuceDao = database.astuceDao(),
             context = applicationContext,
-            dailyActivityDao = database.dailyActivityDao()
+            dailyActivityDao = database.dailyActivityDao(),
+            firebaseService = authRepository.firebaseService
         )
 
         // Background initializations deferred off main thread to prevent startup freezes
@@ -148,18 +151,42 @@ class MainActivity : ComponentActivity() {
                 val activeUsers = database.userDao().getAllUsersDirect()
                 val currentUsr = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
                 if (currentUsr != null) {
+                    repository.restoreCloudUserStateToRoom(currentUsr.id)
                     repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
                     val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)
-                    if (settings != null) {
-                        withContext(Dispatchers.Main) {
-                            com.example.ui.i18n.LanguageState.setLanguage(settings.language, applicationContext)
-                            com.example.ui.theme.ThemeState.applyThemeMode(settings.themeMode, com.example.ui.theme.ThemeState.isDarkMode)
-                            com.example.ui.theme.ThemeState.applyTextSize(settings.textSize)
-                            com.example.ui.theme.ThemeState.highContrast = settings.highContrast
-                            com.example.ui.theme.ThemeState.reduceAnimations = settings.reduceAnimations
-                            com.example.ui.theme.ThemeState.largeTouchTargets = settings.largeTouchTargets
-                            com.example.ui.theme.ThemeState.ttsSpeed = settings.ttsVoiceSpeed
-                        }
+                    val explicitPrefsSet = com.example.ui.i18n.LanguageState.hasExplicitUserPreference(applicationContext)
+                    val effectiveSettings = if (settings == null) {
+                        val restoredLang = com.example.ui.i18n.LanguageState.getPersistedLanguageForUser(
+                            applicationContext,
+                            currentUsr.id
+                        )
+                        val created = com.example.data.model.UserSettingsEntity(
+                            userId = currentUsr.id,
+                            language = restoredLang
+                        )
+                        database.userSettingsDao().saveUserSettings(created)
+                        created
+                    } else if (explicitPrefsSet && settings.language != com.example.ui.i18n.LanguageState.currentLanguage) {
+                        val synced = settings.copy(language = com.example.ui.i18n.LanguageState.currentLanguage)
+                        database.userSettingsDao().saveUserSettings(synced)
+                        synced
+                    } else {
+                        settings
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        com.example.ui.i18n.LanguageState.setLanguage(
+                            code = effectiveSettings.language,
+                            context = applicationContext,
+                            explicit = explicitPrefsSet || effectiveSettings.language != "fr",
+                            userId = currentUsr.id
+                        )
+                        com.example.ui.theme.ThemeState.applyThemeMode(effectiveSettings.themeMode, com.example.ui.theme.ThemeState.isDarkMode)
+                        com.example.ui.theme.ThemeState.applyTextSize(effectiveSettings.textSize)
+                        com.example.ui.theme.ThemeState.highContrast = effectiveSettings.highContrast
+                        com.example.ui.theme.ThemeState.reduceAnimations = effectiveSettings.reduceAnimations
+                        com.example.ui.theme.ThemeState.largeTouchTargets = effectiveSettings.largeTouchTargets
+                        com.example.ui.theme.ThemeState.ttsSpeed = effectiveSettings.ttsVoiceSpeed
                     }
                 }
                 val syncTargetUser = authRepository.getCurrentUser()
@@ -207,6 +234,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.example.util.AppForegroundTracker.setForeground(true)
         com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
         com.example.util.AppStudyTimeTracker.startTracking(
             scope = lifecycleScope,
@@ -217,11 +245,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        com.example.util.AppForegroundTracker.setForeground(false)
         com.example.util.AppStudyTimeTracker.flushSession(
             scope = lifecycleScope,
             repository = repository,
             getCurrentUserId = { authRepository.currentUserId.value }
         )
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.example.util.AppForegroundTracker.setForeground(false)
+        com.example.util.NotificationAlarmScheduler.scheduleNextAlarm(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {

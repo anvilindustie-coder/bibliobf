@@ -58,9 +58,10 @@ class SupabaseService(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(90, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -450,6 +451,18 @@ class SupabaseService(private val context: Context) {
         val favPart = notes.split("|").firstOrNull { it.startsWith("favs:") }?.removePrefix("favs:")
         if (!favPart.isNullOrBlank()) {
             prefs.edit().putString("favs_$userId", favPart).apply()
+            val favIds = favPart.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            if (favIds.isNotEmpty()) {
+                com.example.util.UserStatsCloudPersistence.mergeFavoriteDocIds(context, userId, favIds)
+            }
+        }
+        val progressRecords = com.example.util.UserStatsCloudPersistence.parseReadingProgressFromNotes(notes)
+        if (progressRecords.isNotEmpty()) {
+            com.example.util.UserStatsCloudPersistence.mergeReadingProgressList(context, userId, progressRecords)
+        }
+        val dailyMap = com.example.util.UserStatsCloudPersistence.parseDailyActivityFromNotes(notes)
+        if (dailyMap.isNotEmpty()) {
+            com.example.util.UserStatsCloudPersistence.mergeDailyActivityMap(context, userId, dailyMap)
         }
     }
 
@@ -460,17 +473,39 @@ class SupabaseService(private val context: Context) {
             if (user.secretQuestion.isNotBlank()) notesParts.add("sq:${encodeSecretQuestion(user.secretQuestion)}")
             if (user.secretAnswerHash.isNotBlank()) notesParts.add("sa:${user.secretAnswerHash}")
 
-            // Preserve any favorites passed via extraNotes or cached from previous syncs
+            // Preserve favorites (from explicit extraNotes, Room persistence snapshot, or legacy cache)
             val extraTokens = extraNotes?.split("|")?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
             val explicitFavs = extraTokens.firstOrNull { it.startsWith("favs:") }
             if (explicitFavs != null) {
-                prefs.edit().putString("favs_${user.id}", explicitFavs.removePrefix("favs:")).apply()
+                val rawFavs = explicitFavs.removePrefix("favs:")
+                prefs.edit().putString("favs_${user.id}", rawFavs).apply()
+                com.example.util.UserStatsCloudPersistence.saveFavoriteDocIds(
+                    context,
+                    user.id,
+                    rawFavs.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                )
                 notesParts.add(explicitFavs)
             } else {
+                val persistedFavs = com.example.util.UserStatsCloudPersistence.getFavoriteDocIds(context, user.id)
                 val cachedFavs = prefs.getString("favs_${user.id}", null)
-                if (!cachedFavs.isNullOrBlank()) {
-                    notesParts.add("favs:$cachedFavs")
+                val combinedFavs = if (persistedFavs.isNotEmpty()) persistedFavs.joinToString(",") else cachedFavs.orEmpty()
+                if (combinedFavs.isNotBlank()) {
+                    notesParts.add("favs:$combinedFavs")
                 }
+            }
+
+            // Include per-document reading progress & daily activity regularity map
+            val readingProgressToken = com.example.util.UserStatsCloudPersistence.encodeReadingProgressToken(
+                com.example.util.UserStatsCloudPersistence.getReadingProgressList(context, user.id)
+            )
+            if (readingProgressToken.isNotBlank()) {
+                notesParts.add(readingProgressToken)
+            }
+            val dailyActivityToken = com.example.util.UserStatsCloudPersistence.encodeDailyActivityToken(
+                com.example.util.UserStatsCloudPersistence.getDailyActivityMap(context, user.id)
+            )
+            if (dailyActivityToken.isNotBlank()) {
+                notesParts.add(dailyActivityToken)
             }
 
             // Always include persisted student progress metrics (XP, level, streak, reading, quizzes, flashcards, shares, Cauris)
@@ -1007,9 +1042,11 @@ class SupabaseService(private val context: Context) {
                 }
 
                 val rawKeywords = doc.optString("content_keywords", "$rawTitle ${doc.optString("subject", "")}")
-                val (cleanKeywords, embeddedCorr) = CorrectionJsonHelper.extractFromKeywords(rawKeywords)
+                val (cleanKeywords, embeddedCorr, embeddedImgs) = CorrectionJsonHelper.extractAllFromKeywords(rawKeywords)
                 val columnCorr = doc.optString("corrections_json", "").takeIf { it.isNotBlank() && it != "null" }
+                val columnImgs = doc.optString("image_uris_json", "").takeIf { it.isNotBlank() && it != "null" }
                 val resolvedCorr = columnCorr ?: embeddedCorr
+                val resolvedImgs = columnImgs ?: embeddedImgs
 
                 val entity = DocumentEntity(
                     id = docId,
@@ -1036,6 +1073,7 @@ class SupabaseService(private val context: Context) {
                     pdfSamplePagesJson = doc.optString("pdf_sample_pages_json", ""),
                     pdfUrl = resolvedUrl,
                     coverUrl = resolvedCoverUrl,
+                    imageUrisJson = resolvedImgs,
                     correctionsJson = resolvedCorr
                 )
                 list.add(entity)
@@ -1069,7 +1107,7 @@ class SupabaseService(private val context: Context) {
                 put("is_verified_by_admin", doc.isVerifiedByAdmin)
                 put("is_hidden", doc.isHidden)
                 put("publication_date_millis", doc.publicationDateMillis)
-                put("content_keywords", CorrectionJsonHelper.encodeIntoKeywords(doc.contentKeywords, doc.correctionsJson))
+                put("content_keywords", CorrectionJsonHelper.encodeIntoKeywords(doc.contentKeywords, doc.correctionsJson, doc.imageUrisJson))
                 put("pdf_sample_pages_json", doc.pdfSamplePagesJson)
                 put("pdf_url", doc.pdfUrl)
                 put("cover_url", doc.coverUrl)

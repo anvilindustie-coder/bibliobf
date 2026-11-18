@@ -1,24 +1,19 @@
 package com.example.ui.screens.novels
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,19 +21,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.DocumentEntity
 import com.example.data.model.EducationTaxonomy
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.components.BookCoverCard
-import com.example.ui.components.CompactBookRowItem
 import com.example.ui.theme.*
-
+import com.example.util.NetworkHelper
+import com.example.util.PdfStorageManager
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -52,24 +48,38 @@ fun NovelsScreen(
     onNavigateToReader: (String) -> Unit,
     onNavigateToUploadNovel: () -> Unit
 ) {
+    val context = LocalContext.current
     val currentUser by authRepository?.getCurrentUserFlow()?.collectAsStateWithLifecycle(initialValue = null)
         ?: remember { mutableStateOf(null) }
     val userId = currentUser?.id ?: "student_mohamed_1"
 
+    val isOnline by remember(context) { NetworkHelper.observeNetwork(context) }
+        .collectAsStateWithLifecycle(initialValue = NetworkHelper.isOnline(context))
+
     val allDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloadedDocs by repository.getUserDownloads(userId).collectAsStateWithLifecycle(initialValue = emptyList())
     val favoritesList by repository.getUserFavoriteDocIds(userId).collectAsStateWithLifecycle(initialValue = emptyList())
     val favorites = remember(favoritesList) { favoritesList.toSet() }
+    val downloadedDocIds = remember(downloadedDocs) { downloadedDocs.map { it.docId }.toSet() }
     val coroutineScope = rememberCoroutineScope()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedGenre by remember { mutableStateOf(initialGenre?.ifBlank { "Tous genres" } ?: "Tous genres") }
+    var isRetryingSync by remember { mutableStateOf(false) }
 
-    // Filter documents to strictly keep novels and literary works only
-    val allNovels = remember(allDocs) {
+    // Filter documents to strictly keep novels and literary works only.
+    // When offline, only expose novels genuinely saved on device.
+    val allNovels = remember(allDocs, isOnline, downloadedDocIds) {
         allDocs.filter { doc ->
-            doc.docType.equals("Roman", ignoreCase = true) ||
-            doc.category.equals("Roman", ignoreCase = true) ||
-            doc.category in EducationTaxonomy.NOVEL_GENRES
+            val isNovel = doc.docType.equals("Roman", ignoreCase = true) ||
+                doc.category.equals("Roman", ignoreCase = true) ||
+                doc.category in EducationTaxonomy.NOVEL_GENRES
+            if (!isNovel) return@filter false
+            if (isOnline) {
+                true
+            } else {
+                doc.id in downloadedDocIds || PdfStorageManager.getLocalFile(context, doc.id) != null
+            }
         }
     }
 
@@ -133,7 +143,7 @@ fun NovelsScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("btn_novels_back")) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Retour")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
                     }
                 },
                 actions = {
@@ -153,6 +163,129 @@ fun NovelsScreen(
                 .testTag("screen_novels"),
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
+            if (!isOnline && allNovels.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 32.dp)
+                            .testTag("card_novels_no_internet"),
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.35f)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444).copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WifiOff,
+                                    contentDescription = "Aucune connexion Internet",
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = "Aucune connexion Internet",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Impossible de charger les romans sans connexion Internet. Active le Wi-Fi ou les données mobiles puis réessaie.",
+                                fontSize = 13.5.sp,
+                                color = TextSecondary,
+                                lineHeight = 19.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        isRetryingSync = true
+                                        try {
+                                            if (NetworkHelper.checkRealInternetAccess() || NetworkHelper.isOnline(context)) {
+                                                repository.syncFromCloud(force = true)
+                                            }
+                                        } finally {
+                                            isRetryingSync = false
+                                        }
+                                    }
+                                },
+                                enabled = !isRetryingSync,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = BibliobfGreenPrimary),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_novels_retry_connection")
+                            ) {
+                                if (isRetryingSync) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isRetryingSync) "Vérification..." else "Réessayer",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
+
+            if (!isOnline && allNovels.isNotEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("banner_novels_offline"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WifiOff,
+                                contentDescription = "Hors-ligne",
+                                tint = Color(0xFFD97706),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Aucune connexion Internet — seuls les romans déjà téléchargés s'affichent.",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             // 1. Hero Header Banner
             item {
                 Box(
@@ -436,33 +569,60 @@ fun NovelsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            Icons.Filled.SearchOff,
+                            if (!isOnline) Icons.Filled.WifiOff else Icons.Filled.SearchOff,
                             contentDescription = null,
-                            tint = TextSecondary,
+                            tint = if (!isOnline) Color(0xFFEF4444) else TextSecondary,
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Aucun roman trouvé",
+                            text = if (!isOnline) "Aucune connexion Internet" else "Aucun roman trouvé",
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Sois le premier élève à proposer ou recommander un roman pour cette catégorie !",
+                            text = if (!isOnline) {
+                                "Connecte-toi à Internet pour consulter les romans de cette catégorie."
+                            } else {
+                                "Sois le premier élève à proposer ou recommander un roman pour cette catégorie !"
+                            },
                             fontSize = 13.sp,
                             color = TextSecondary,
                             lineHeight = 18.sp,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                         Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = onNavigateToUploadNovel,
-                            colors = ButtonDefaults.buttonColors(containerColor = BibliobfGreenPrimary)
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Publier ce roman")
+                        if (isOnline) {
+                            Button(
+                                onClick = onNavigateToUploadNovel,
+                                colors = ButtonDefaults.buttonColors(containerColor = BibliobfGreenPrimary)
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Publier ce roman")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        isRetryingSync = true
+                                        try {
+                                            if (NetworkHelper.checkRealInternetAccess() || NetworkHelper.isOnline(context)) {
+                                                repository.syncFromCloud(force = true)
+                                            }
+                                        } finally {
+                                            isRetryingSync = false
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = BibliobfGreenPrimary)
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Réessayer")
+                            }
                         }
                     }
                 }

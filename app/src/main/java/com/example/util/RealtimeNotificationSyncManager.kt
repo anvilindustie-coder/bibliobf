@@ -155,6 +155,7 @@ object RealtimeNotificationSyncManager {
                 val targetDocId = item.optString("target_doc_id").takeIf { it.isNotBlank() }
                 val createdAt = item.optLong("created_at", System.currentTimeMillis())
 
+                val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(appContext, createdAt)
                 val targetSaveUserId = userId ?: "device_guest"
 
                 val entity = NotificationEntity(
@@ -165,22 +166,25 @@ object RealtimeNotificationSyncManager {
                     timestamp = createdAt,
                     type = category,
                     targetDocId = targetDocId,
-                    isRead = false
+                    isRead = isPreInstall
                 )
                 try {
                     db.notificationDao().insertNotification(entity)
                 } catch (_: Exception) {}
 
-                NotificationManagerHelper.sendSystemNotification(
-                    context = appContext,
-                    uniqueId = notifId,
-                    title = title,
-                    message = message,
-                    category = category,
-                    targetDocId = targetDocId
-                )
-                NotificationManagerHelper.markNotificationAsShownOnDevice(appContext, notifId)
-                delivered++
+                if (isPreInstall) {
+                    NotificationManagerHelper.markNotificationAsShownOnDevice(appContext, notifId)
+                } else {
+                    NotificationManagerHelper.deliverNotification(
+                        context = appContext,
+                        uniqueId = notifId,
+                        title = title,
+                        message = message,
+                        category = category,
+                        targetDocId = targetDocId
+                    )
+                    delivered++
+                }
             }
         }
 
@@ -208,7 +212,7 @@ object RealtimeNotificationSyncManager {
                             db.notificationDao().insertNotification(entity)
                         } catch (_: Exception) {}
 
-                        NotificationManagerHelper.sendSystemNotification(
+                        NotificationManagerHelper.deliverNotification(
                             context = appContext,
                             uniqueId = notifKey,
                             title = title,
@@ -216,7 +220,6 @@ object RealtimeNotificationSyncManager {
                             category = "RECOMMENDATION",
                             targetDocId = req.fulfilledDocId
                         )
-                        NotificationManagerHelper.markNotificationAsShownOnDevice(appContext, notifKey)
                         delivered++
                     }
                 }

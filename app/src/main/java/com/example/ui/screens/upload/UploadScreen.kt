@@ -914,7 +914,7 @@ fun UploadScreen(
             // RENDER ACTIVE SOURCE PICKER
             if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES) {
                 // ==========================================
-                // SECTION SCANNER / GALERIE
+                // SECTION SCANNER / GALERIE (BOUTONS DU SUJET)
                 // ==========================================
                 Card(
                     modifier = Modifier
@@ -922,7 +922,9 @@ fun UploadScreen(
                         .testTag("box_select_camera_ocr"),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (scannedImageUris.isNotEmpty()) Color(0xFFEFF6FF) else MaterialTheme.colorScheme.surface
+                        containerColor = if (scannedImageUris.isNotEmpty()) {
+                            if (isDark) Color(0xFF172554).copy(alpha = 0.35f) else Color(0xFFEFF6FF)
+                        } else MaterialTheme.colorScheme.surface
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
@@ -932,7 +934,7 @@ fun UploadScreen(
                             .padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Boutons d'action : Scanner et Galerie (mise en page équilibrée et épurée)
+                        // Boutons d'action du sujet : Scanner et Galerie
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -978,115 +980,6 @@ fun UploadScreen(
                                 Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Galerie", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-
-                        if (scannedImageUris.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "${scannedImageUris.size} page(s) numérisée(s) • La 1ère page servira de couverture",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AcademicBluePrimary
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            // Preview list of scanned images
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                scannedImageUris.forEachIndexed { index, uri ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 84.dp, height = 110.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-                                    ) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(LocalContext.current)
-                                                .data(uri)
-                                                .crossfade(true)
-                                                .build(),
-                                            contentDescription = "Page ${index + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        // Badge page number
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.7f),
-                                            shape = RoundedCornerShape(bottomEnd = 6.dp),
-                                            modifier = Modifier.align(Alignment.TopStart)
-                                        ) {
-                                            Text(
-                                                text = "P.${index + 1}",
-                                                color = Color.White,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        // Remove page button
-                                        IconButton(
-                                            onClick = {
-                                                scannedImageUris.removeAt(index)
-                                                runOcrOnScannedImages()
-                                            },
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .align(Alignment.TopEnd)
-                                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.Close,
-                                                contentDescription = "Supprimer",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-
-                                        // Recadrer / Auto-bordures button
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.7f),
-                                            shape = RoundedCornerShape(topStart = 6.dp),
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .clickable {
-                                                    coroutineScope.launch {
-                                                        val cropped = DocumentEdgeCropper.autoDetectAndCrop(context, uri)
-                                                        if (cropped != uri) {
-                                                            scannedImageUris[index] = cropped
-                                                            runOcrOnScannedImages()
-                                                            snackbarHostState.showSnackbar("Page ${index + 1} recadrée aux contours du document !")
-                                                        } else {
-                                                            snackbarHostState.showSnackbar("Bordures de la page ${index + 1} déjà ajustées.")
-                                                        }
-                                                    }
-                                                }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Crop,
-                                                    contentDescription = "Recadrer",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(11.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(2.dp))
-                                                Text(
-                                                    "Bords",
-                                                    color = Color.White,
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -1140,19 +1033,9 @@ fun UploadScreen(
                 }
             }
 
-            if (isOcrAnalyzing) {
-                Spacer(modifier = Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = AcademicBluePrimary
-                )
-            }
-
+            // BOUTONS DU CORRIGÉ : JUSTE SOUS LES BOUTONS DU SUJET, AVANT LES APERÇUS ET LES CHAMPS
             if (!isRomanMode) {
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1187,13 +1070,13 @@ fun UploadScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Corrigé(s) associé(s) (optionnel)",
+                                    text = "Joindre un corrigé (optionnel)",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.5.sp,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Ajoutez un ou plusieurs corrigés en PDF ou en photos",
+                                    text = "Scannez ou importez le corrigé pour l'attacher à ce sujet",
                                     fontSize = 11.5.sp,
                                     color = if (isDark) DarkTextSecondary else LightTextSecondary
                                 )
@@ -1348,6 +1231,138 @@ fun UploadScreen(
                         }
                     }
                 }
+            }
+
+            if (uploadSourceType == UploadSourceType.CAMERA_OCR_IMAGES && scannedImageUris.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "${scannedImageUris.size} page(s) numérisée(s) • La 1ère page servira de couverture",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AcademicBluePrimary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            scannedImageUris.forEachIndexed { index, uri ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 84.dp, height = 110.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                ) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(uri)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = "Page ${index + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(bottomEnd = 6.dp),
+                                        modifier = Modifier.align(Alignment.TopStart)
+                                    ) {
+                                        Text(
+                                            text = "P.${index + 1}",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scannedImageUris.removeAt(index)
+                                            runOcrOnScannedImages()
+                                        },
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .align(Alignment.TopEnd)
+                                            .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Supprimer",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(topStart = 6.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .clickable {
+                                                coroutineScope.launch {
+                                                    val cropped = DocumentEdgeCropper.autoDetectAndCrop(context, uri)
+                                                    if (cropped != uri) {
+                                                        scannedImageUris[index] = cropped
+                                                        runOcrOnScannedImages()
+                                                        snackbarHostState.showSnackbar("Page ${index + 1} recadrée aux contours du document !")
+                                                    } else {
+                                                        snackbarHostState.showSnackbar("Bordures de la page ${index + 1} déjà ajustées.")
+                                                    }
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Crop,
+                                                contentDescription = "Recadrer",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(2.dp))
+                                            Text(
+                                                "Bords",
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isOcrAnalyzing) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = AcademicBluePrimary
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))

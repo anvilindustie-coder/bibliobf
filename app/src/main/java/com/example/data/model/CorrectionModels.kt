@@ -33,6 +33,7 @@ data class DocumentCorrectionItem(
 
 object CorrectionJsonHelper {
     private const val CLOUD_MARKER_START = "<!--BIBLIO_CORR:"
+    private const val IMG_MARKER_START = "<!--BIBLIO_IMGS:"
     private const val CLOUD_MARKER_END = "-->"
 
     fun parseCorrections(json: String?): List<DocumentCorrectionItem> {
@@ -111,36 +112,73 @@ object CorrectionJsonHelper {
         return arr.toString()
     }
 
-    fun encodeIntoKeywords(baseKeywords: String, correctionsJson: String?): String {
-        val cleanBase = extractFromKeywords(baseKeywords).first.trim()
-        val corr = correctionsJson?.trim()
-        if (corr.isNullOrBlank()) return cleanBase
-        val encoded = android.util.Base64.encodeToString(
-            corr.toByteArray(Charsets.UTF_8),
-            android.util.Base64.NO_WRAP
-        )
-        return if (cleanBase.isBlank()) {
-            "$CLOUD_MARKER_START$encoded$CLOUD_MARKER_END"
-        } else {
-            "$cleanBase $CLOUD_MARKER_START$encoded$CLOUD_MARKER_END"
+    fun encodeIntoKeywords(
+        baseKeywords: String,
+        correctionsJson: String?,
+        imageUrisJson: String? = null
+    ): String {
+        val (cleanBase, _, _) = extractAllFromKeywords(baseKeywords)
+        val parts = mutableListOf<String>()
+        if (cleanBase.isNotBlank()) parts.add(cleanBase)
+
+        val corr = correctionsJson?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+        if (corr != null) {
+            val encodedCorr = android.util.Base64.encodeToString(
+                corr.toByteArray(Charsets.UTF_8),
+                android.util.Base64.NO_WRAP
+            )
+            parts.add("$CLOUD_MARKER_START$encodedCorr$CLOUD_MARKER_END")
         }
+
+        val imgs = imageUrisJson?.trim()?.takeIf { it.isNotBlank() && it != "null" && it.startsWith("[") }
+        if (imgs != null) {
+            val encodedImgs = android.util.Base64.encodeToString(
+                imgs.toByteArray(Charsets.UTF_8),
+                android.util.Base64.NO_WRAP
+            )
+            parts.add("$IMG_MARKER_START$encodedImgs$CLOUD_MARKER_END")
+        }
+
+        return parts.joinToString(" ")
     }
 
     fun extractFromKeywords(rawKeywords: String?): Pair<String, String?> {
-        val raw = rawKeywords ?: return "" to null
-        val startIdx = raw.indexOf(CLOUD_MARKER_START)
-        if (startIdx == -1) return raw to null
-        val endIdx = raw.indexOf(CLOUD_MARKER_END, startIdx + CLOUD_MARKER_START.length)
-        if (endIdx == -1) return raw to null
-        val b64 = raw.substring(startIdx + CLOUD_MARKER_START.length, endIdx).trim()
-        val cleanBefore = raw.substring(0, startIdx).trim()
-        val cleanAfter = raw.substring(endIdx + CLOUD_MARKER_END.length).trim()
-        val cleanText = listOf(cleanBefore, cleanAfter).filter { it.isNotBlank() }.joinToString(" ")
+        val (cleanText, corr, _) = extractAllFromKeywords(rawKeywords)
+        return cleanText to corr
+    }
+
+    fun extractAllFromKeywords(rawKeywords: String?): Triple<String, String?, String?> {
+        val raw = rawKeywords ?: return Triple("", null, null)
+        var working = raw
+        var decodedCorr: String? = null
+        var decodedImgs: String? = null
+
+        extractMarker(working, CLOUD_MARKER_START)?.let { (stripped, payload) ->
+            working = stripped
+            decodedCorr = payload
+        }
+        extractMarker(working, IMG_MARKER_START)?.let { (stripped, payload) ->
+            working = stripped
+            decodedImgs = payload
+        }
+
+        return Triple(working.trim(), decodedCorr, decodedImgs)
+    }
+
+    private fun extractMarker(input: String, startMarker: String): Pair<String, String?>? {
+        val startIdx = input.indexOf(startMarker)
+        if (startIdx == -1) return null
+        val endIdx = input.indexOf(CLOUD_MARKER_END, startIdx + startMarker.length)
+        if (endIdx == -1) return null
+        val b64 = input.substring(startIdx + startMarker.length, endIdx).trim()
+        val before = input.substring(0, startIdx).trim()
+        val after = input.substring(endIdx + CLOUD_MARKER_END.length).trim()
+        val clean = listOf(before, after).filter { it.isNotBlank() }.joinToString(" ")
         val decoded = try {
             String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
         } catch (_: Exception) {
             null
         }
-        return cleanText to decoded
+        return clean to decoded
     }
 }

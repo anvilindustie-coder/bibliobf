@@ -92,6 +92,10 @@ fun ProfileScreen(
         .catch { emit(null) }
         .collectAsStateWithLifecycle(initialValue = null)
 
+    val dailyActivities by repository.getAllDailyActivitiesForUser(currentUserId)
+        .catch { emit(emptyList()) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
     val isDark = ThemeState.isDarkMode
     val coroutineScope = rememberCoroutineScope()
 
@@ -161,7 +165,8 @@ fun ProfileScreen(
                             ProfileTab.STATS -> {
                                 ProfileStatsTab(
                                     stats = userStats,
-                                    user = currentUser
+                                    user = currentUser,
+                                    dailyActivities = dailyActivities
                                 )
                             }
                             ProfileTab.BADGES -> {
@@ -413,7 +418,12 @@ private fun ProfileHeroCard(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("🔥", fontSize = 11.sp)
+                            Icon(
+                                imageVector = Icons.Filled.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(13.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Série $activeStreakDays j",
@@ -984,7 +994,12 @@ private fun BadgesAccomplishmentSection(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🏆", fontSize = 11.sp)
+                    Icon(
+                        imageVector = Icons.Filled.EmojiEvents,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(13.dp)
+                    )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "$unlockedCount / $totalCount",
@@ -1087,30 +1102,33 @@ private fun BadgeFilterChip(
 }
 
 @Composable
+private fun badgeVectorForCode(code: String, isUnlocked: Boolean): ImageVector = when {
+    code == "WELCOME_BF" -> Icons.Filled.Flag
+    code.startsWith("FIRST_FAV") -> Icons.Filled.Favorite
+    code.startsWith("FIRST_DOWNLOAD") -> Icons.Filled.DownloadDone
+    code.startsWith("FIRST_READ") -> Icons.Filled.MenuBook
+    code.startsWith("READ_5") -> Icons.Filled.AutoStories
+    code.startsWith("READ_15") -> Icons.Filled.School
+    code.startsWith("READ_30") || code.startsWith("READ_50") -> Icons.Filled.AccountBalance
+    code.startsWith("FIRST_UPLOAD") -> Icons.Filled.CloudUpload
+    code.startsWith("UPLOAD_3") -> Icons.Filled.Groups
+    code.startsWith("UPLOAD_5") -> Icons.Filled.AutoAwesome
+    code.startsWith("TIME_15M") -> Icons.Filled.HourglassBottom
+    code.startsWith("TIME_1H") || code.startsWith("TIME_") -> Icons.Filled.Timer
+    code.startsWith("TIME_3H") -> Icons.Filled.Psychology
+    code.startsWith("TIME_10H") -> Icons.Filled.WorkspacePremium
+    code.startsWith("STREAK_") -> Icons.Filled.LocalFireDepartment
+    isUnlocked -> Icons.Filled.EmojiEvents
+    else -> Icons.Filled.TrackChanges
+}
+
+@Composable
 private fun InteractiveBadgeCard(
     badge: BadgeEntity,
     isDark: Boolean,
     onClick: () -> Unit
 ) {
-    val displayIcon = when {
-        badge.code == "WELCOME_BF" -> "🇧🇫"
-        badge.code.startsWith("FIRST_FAV") -> "❤️"
-        badge.code.startsWith("FIRST_DOWNLOAD") -> "💾"
-        badge.code.startsWith("FIRST_READ") -> "📖"
-        badge.code.startsWith("READ_5") -> "📚"
-        badge.code.startsWith("READ_15") -> "🎓"
-        badge.code.startsWith("READ_30") || badge.code.startsWith("READ_50") -> "🏛️"
-        badge.code.startsWith("FIRST_UPLOAD") -> "☁️"
-        badge.code.startsWith("UPLOAD_3") -> "🤝"
-        badge.code.startsWith("UPLOAD_5") -> "🌟"
-        badge.code.startsWith("TIME_15M") -> "⏳"
-        badge.code.startsWith("TIME_1H") -> "⏱️"
-        badge.code.startsWith("TIME_3H") -> "🧠"
-        badge.code.startsWith("TIME_10H") -> "👑"
-        badge.code.startsWith("STREAK_") -> "🔥"
-        else -> "🏆"
-    }
-
+    val displayIcon = badgeVectorForCode(badge.code, badge.isUnlocked)
     val progressPercent = (badge.currentProgress.toFloat() / badge.targetThreshold.toFloat()).coerceIn(0f, 1f)
 
     Surface(
@@ -1152,9 +1170,11 @@ private fun InteractiveBadgeCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = displayIcon,
-                    fontSize = 22.sp
+                Icon(
+                    imageVector = displayIcon,
+                    contentDescription = badge.title,
+                    tint = if (badge.isUnlocked) Color(0xFFF59E0B) else ElectricBluePrimary,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -1188,7 +1208,7 @@ private fun InteractiveBadgeCard(
 
             // Progress text / Unlocked mention
             Text(
-                text = if (badge.isUnlocked) "Débloqué ! 🏆" else "${badge.currentProgress}/${badge.targetThreshold}",
+                text = if (badge.isUnlocked) "Débloqué !" else "${badge.currentProgress}/${badge.targetThreshold}",
                 fontSize = 10.sp,
                 fontWeight = if (badge.isUnlocked) FontWeight.Black else FontWeight.SemiBold,
                 color = if (badge.isUnlocked) Color(0xFFF59E0B) else (if (isDark) DarkTextSecondary else LightTextSecondary)
@@ -1221,22 +1241,7 @@ private fun BadgeDetailDialog(
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val badgeAvatar = when {
-                    badge.code == "WELCOME_BF" -> "🇧🇫"
-                    badge.code.startsWith("FIRST_FAV") -> "❤️"
-                    badge.code.startsWith("FIRST_DOWNLOAD") -> "💾"
-                    badge.code.startsWith("FIRST_READ") -> "📖"
-                    badge.code.startsWith("READ_5") -> "📚"
-                    badge.code.startsWith("READ_15") -> "🎓"
-                    badge.code.startsWith("READ_30") || badge.code.startsWith("READ_50") -> "🏛️"
-                    badge.code.startsWith("FIRST_UPLOAD") -> "☁️"
-                    badge.code.startsWith("UPLOAD_3") -> "🤝"
-                    badge.code.startsWith("UPLOAD_5") -> "🌟"
-                    badge.code.startsWith("TIME_") -> "⏱️"
-                    badge.code.startsWith("STREAK_") -> "🔥"
-                    badge.isUnlocked -> "🏆"
-                    else -> "🎯"
-                }
+                val badgeAvatar = badgeVectorForCode(badge.code, badge.isUnlocked)
 
                 // Large Badge Avatar
                 Box(
@@ -1246,9 +1251,11 @@ private fun BadgeDetailDialog(
                         .background(if (badge.isUnlocked) Color(0xFFF59E0B).copy(alpha = 0.2f) else Color(0x22007AFF)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = badgeAvatar,
-                        fontSize = 32.sp
+                    Icon(
+                        imageVector = badgeAvatar,
+                        contentDescription = badge.title,
+                        tint = if (badge.isUnlocked) Color(0xFFF59E0B) else ElectricBluePrimary,
+                        modifier = Modifier.size(32.dp)
                     )
                 }
 
@@ -1297,7 +1304,7 @@ private fun BadgeDetailDialog(
                         color = if (isDark) DarkTextTertiary else LightTextTertiary
                     )
                     Text(
-                        text = if (badge.isUnlocked) "Débloqué ! 🏆" else "${badge.currentProgress} / ${badge.targetThreshold} (${(progressPercent * 100).toInt()}%)",
+                        text = if (badge.isUnlocked) "Débloqué !" else "${badge.currentProgress} / ${badge.targetThreshold} (${(progressPercent * 100).toInt()}%)",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (badge.isUnlocked) Color(0xFFF59E0B) else ElectricBlueGlow

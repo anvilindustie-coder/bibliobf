@@ -20,9 +20,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 // Start instant realtime notification listening
                 RealtimeNotificationSyncManager.start(context)
 
-                // Schedule background workers as fallback
+                // Schedule background workers & Doze-safe alarm scheduler
                 CloudSyncWorker.schedulePeriodicSync(context)
                 SmartNotificationWorker.schedulePeriodicCheck(context)
+                NotificationAlarmScheduler.scheduleNextAlarm(context)
                 Log.d("BootCompletedReceiver", "Notification services successfully initialized on boot.")
             } catch (e: Exception) {
                 Log.w("BootCompletedReceiver", "Error initializing on boot: ${e.message}")

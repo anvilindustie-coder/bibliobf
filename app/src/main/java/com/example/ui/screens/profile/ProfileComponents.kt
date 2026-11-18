@@ -38,11 +38,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BadgeEntity
+import com.example.data.model.DailyActivityEntity
 import com.example.data.model.LeagueLeaderboardData
 import com.example.data.model.LeaguePlayerSummary
 import com.example.data.model.UserEntity
 import com.example.data.model.UserStats
+import com.example.ui.components.CowrieShellIcon
+import com.example.ui.components.EvolvingStreakCompanionCard
+import com.example.ui.components.StreakCompanionDetailDialog
 import com.example.ui.components.StudentAvatar
+import com.example.ui.components.computeRegularityStats
 import com.example.ui.theme.*
 
 // Visual palette inspired directly by the user's mockups
@@ -262,35 +267,58 @@ fun HeroProfileHeaderCard(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 4 Metric Counters Grid (Série 🔥 | Coris 🐚 | XP ⚡ | Rang 🏆)
+                // 4 Metric Counters Grid (Série | Coris | XP | Rang) - SVG / Vector Icons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MetricCounterBox(
                         modifier = Modifier.weight(1f),
-                        emojiOrIcon = "🔥",
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.LocalFireDepartment,
+                                contentDescription = "Série",
+                                tint = Color(0xFFFB923C),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
                         count = stats.activeStreakDays.toString(),
                         label = "SÉRIE"
                     )
 
                     MetricCounterBox(
                         modifier = Modifier.weight(1f),
-                        emojiOrIcon = "🐚",
+                        iconContent = {
+                            CowrieShellIcon(modifier = Modifier.size(19.dp))
+                        },
                         count = stats.corisBalance.toString(),
                         label = "CORIS"
                     )
 
                     MetricCounterBox(
                         modifier = Modifier.weight(1f),
-                        emojiOrIcon = "⚡",
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Bolt,
+                                contentDescription = "XP",
+                                tint = Color(0xFFFACC15),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
                         count = totalXp.toString(),
                         label = "XP"
                     )
 
                     MetricCounterBox(
                         modifier = Modifier.weight(1f),
-                        emojiOrIcon = "🏆",
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.EmojiEvents,
+                                contentDescription = "Rang",
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
                         count = if (stats.userRankInLeague > 0) "#${stats.userRankInLeague}" else "—",
                         label = "RANG"
                     )
@@ -315,7 +343,12 @@ fun HeroProfileHeaderCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(text = "🏆", fontSize = 14.sp)
+                            Icon(
+                                imageVector = Icons.Filled.EmojiEvents,
+                                contentDescription = null,
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
                                 text = "XP DE SAISON",
                                 fontSize = 12.sp,
@@ -340,7 +373,7 @@ fun HeroProfileHeaderCard(
 @Composable
 private fun MetricCounterBox(
     modifier: Modifier = Modifier,
-    emojiOrIcon: String,
+    iconContent: @Composable () -> Unit,
     count: String,
     label: String
 ) {
@@ -355,8 +388,8 @@ private fun MetricCounterBox(
                 .padding(vertical = 10.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(text = emojiOrIcon, fontSize = 16.sp)
-            Spacer(modifier = Modifier.height(3.dp))
+            iconContent()
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = count,
                 fontSize = 14.sp,
@@ -423,14 +456,13 @@ fun ProfileTabRowSelector(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val emoji = when (tab) {
-                            ProfileTab.STATS -> "📊"
-                            ProfileTab.BADGES -> "🏅"
-                            ProfileTab.LEAGUE -> "🏆"
-                            ProfileTab.INVITE -> "🎁"
-                        }
-                        Text(text = emoji, fontSize = 13.sp)
-                        Spacer(modifier = Modifier.width(3.dp))
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = tab.label,
                             fontSize = 12.sp,
@@ -452,13 +484,23 @@ fun ProfileTabRowSelector(
 @Composable
 fun ProfileStatsTab(
     stats: UserStats,
-    user: UserEntity?
+    user: UserEntity?,
+    dailyActivities: List<DailyActivityEntity> = emptyList()
 ) {
+    val regularity = remember(stats.activeStreakDays, dailyActivities, user?.createdAt) {
+        computeRegularityStats(
+            activeStreakDays = stats.activeStreakDays,
+            dailyActivities = dailyActivities,
+            accountCreatedAtMillis = user?.createdAt
+        )
+    }
+    var showCompanionDetail by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Two side-by-side cards: Coris (10) & Rang National
+        // Two side-by-side cards: Coris & Rang National
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -486,7 +528,7 @@ fun ProfileStatsTab(
                             .background(Color(0xFFFEF3C7)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = "🐚", fontSize = 20.sp)
+                        CowrieShellIcon(modifier = Modifier.size(22.dp))
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -560,154 +602,19 @@ fun ProfileStatsTab(
             }
         }
 
-        // Streak Card (Série Actuelle with evolution egg/flame)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-            ) {
-                // Header with current streak & egg illustration
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(text = "🔥", fontSize = 16.sp)
-                            Text(
-                                text = "SÉRIE ACTUELLE",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+        // Animated Evolving Streak & Poussin Companion Card (3j, 7j, 14j, 30j, 60j+)
+        EvolvingStreakCompanionCard(
+            stats = stats,
+            regularity = regularity,
+            onClick = { showCompanionDetail = true }
+        )
 
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                text = stats.activeStreakDays.toString(),
-                                fontSize = 42.sp,
-                                fontWeight = FontWeight.Black,
-                                fontStyle = FontStyle.Italic,
-                                color = OrangeFlame
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "JOURS",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 6.dp)
-                            )
-                        }
-                    }
-
-                    // Evolution Illustration (Egg -> Cracked -> Chick -> Flame)
-                    Box(
-                        modifier = Modifier
-                            .size(80.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFFF7ED)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val stageEmoji = when {
-                            stats.activeStreakDays >= 7 -> "🔥"
-                            stats.activeStreakDays >= 3 -> "🐣"
-                            stats.activeStreakDays >= 1 -> "🥚"
-                            else -> "🥚"
-                        }
-                        Text(text = stageEmoji, fontSize = 38.sp)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Title and Level pill
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = stats.levelTitle,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Black,
-                        color = OrangeFlame
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = "NIVEAU ${stats.currentLevel - 1} ATTEINT",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // Vers première flamme
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.GpsFixed,
-                            contentDescription = null,
-                            tint = OrangeFlame,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "VERS PREMIÈRE FLAMME",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = OrangeFlame
-                        )
-                    }
-
-                    Text(
-                        text = "3 j",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                val streakProgress = (stats.activeStreakDays.toFloat() / 3f).coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { streakProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(5.dp)),
-                    color = OrangeFlame,
-                    trackColor = Color(0xFFF1F5F9)
-                )
-            }
+        if (showCompanionDetail) {
+            StreakCompanionDetailDialog(
+                stats = stats,
+                regularity = regularity,
+                onDismiss = { showCompanionDetail = false }
+            )
         }
 
         // Additional Real Statistics Summary
@@ -809,7 +716,12 @@ fun ProfileBadgesTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(text = "📈", fontSize = 16.sp)
+                Icon(
+                    imageVector = Icons.Filled.TrendingUp,
+                    contentDescription = null,
+                    tint = Color(0xFF2563EB),
+                    modifier = Modifier.size(18.dp)
+                )
                 Text(
                     text = "PROGRESSION",
                     fontSize = 15.sp,
@@ -871,9 +783,11 @@ fun ProfileBadgesTab(
                             .background(if (isUnlocked) Color(0xFFDCFCE7) else Color(0xFFF1F5F9)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (isUnlocked) "🏅" else "🔒",
-                            fontSize = 32.sp
+                        Icon(
+                            imageVector = if (isUnlocked) Icons.Filled.MilitaryTech else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = if (isUnlocked) Color(0xFF15803D) else Color(0xFF64748B),
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -904,7 +818,7 @@ fun ProfileBadgesTab(
                         color = if (isUnlocked) Color(0xFFDCFCE7) else Color(0xFFFEF3C7)
                     ) {
                         Text(
-                            text = if (isUnlocked) "✓ Badge débloqué avec succès !" else "Progression : ${badge.currentProgress.coerceAtMost(badge.targetThreshold)}/${badge.targetThreshold}",
+                            text = if (isUnlocked) "Badge débloqué avec succès !" else "Progression : ${badge.currentProgress.coerceAtMost(badge.targetThreshold)}/${badge.targetThreshold}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isUnlocked) Color(0xFF15803D) else Color(0xFFB45309),
@@ -1212,7 +1126,12 @@ fun ProfileLeagueTab(
                                 .background(Color.White.copy(alpha = 0.25f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(text = "📚", fontSize = 26.sp)
+                            Icon(
+                                imageVector = Icons.Filled.AutoStories,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
                         }
 
                         Column {
@@ -1365,7 +1284,12 @@ fun ProfileLeagueTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(text = "🏆", fontSize = 16.sp)
+                            Icon(
+                                imageVector = Icons.Filled.EmojiEvents,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp)
+                            )
                             Text(
                                 text = when (activeFilter) {
                                     LeagueRankFilter.CLASS -> "Classement Classe • ${currentUser?.gradeLevel ?: ""}"
@@ -1383,12 +1307,23 @@ fun ProfileLeagueTab(
                     }
 
                     if (filteredPlayers.size >= 4) {
-                        Text(
-                            text = "▲ Top 3",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = GreenPromotion
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDropUp,
+                                contentDescription = null,
+                                tint = GreenPromotion,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Top 3",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GreenPromotion
+                            )
+                        }
                     }
                 }
 
@@ -1402,7 +1337,12 @@ fun ProfileLeagueTab(
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(text = "🎓", fontSize = 32.sp)
+                            Icon(
+                                imageVector = Icons.Filled.School,
+                                contentDescription = null,
+                                tint = SlateBluePrimary,
+                                modifier = Modifier.size(36.dp)
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Aucun élève trouvé dans ce filtre",
@@ -1452,9 +1392,24 @@ private fun PlayerLeaderboardRow(player: LeaguePlayerSummary) {
             contentAlignment = Alignment.Center
         ) {
             when (player.rank) {
-                1 -> Text(text = "🥇", fontSize = 18.sp)
-                2 -> Text(text = "🥈", fontSize = 18.sp)
-                3 -> Text(text = "🥉", fontSize = 18.sp)
+                1 -> Icon(
+                    imageVector = Icons.Filled.WorkspacePremium,
+                    contentDescription = "1er",
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(22.dp)
+                )
+                2 -> Icon(
+                    imageVector = Icons.Filled.WorkspacePremium,
+                    contentDescription = "2e",
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(20.dp)
+                )
+                3 -> Icon(
+                    imageVector = Icons.Filled.WorkspacePremium,
+                    contentDescription = "3e",
+                    tint = Color(0xFFB45309),
+                    modifier = Modifier.size(19.dp)
+                )
                 else -> Text(
                     text = "${player.rank}",
                     fontSize = 13.sp,
@@ -1579,7 +1534,12 @@ fun ProfileInviteTab(
                     .background(Color(0xFFFEF3C7)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = "🎁", fontSize = 38.sp)
+                Icon(
+                    imageVector = Icons.Filled.CardGiftcard,
+                    contentDescription = null,
+                    tint = Color(0xFFD97706),
+                    modifier = Modifier.size(38.dp)
+                )
             }
 
             Text(
@@ -1611,7 +1571,7 @@ fun ProfileInviteTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(text = "🐚", fontSize = 24.sp)
+                    CowrieShellIcon(modifier = Modifier.size(26.dp))
                     Column {
                         Text(
                             text = "+5 Coris par partage réussi",
@@ -1620,7 +1580,7 @@ fun ProfileInviteTab(
                             color = Color(0xFF166534)
                         )
                         Text(
-                            text = "Vos Coris actuels : $corisBalance 🐚",
+                            text = "Vos Coris actuels : $corisBalance Coris",
                             fontSize = 11.5.sp,
                             color = Color(0xFF15803D)
                         )
@@ -1634,7 +1594,7 @@ fun ProfileInviteTab(
                         action = Intent.ACTION_SEND
                         putExtra(
                             Intent.EXTRA_TEXT,
-                            "Rejoins-moi sur BiblioBF pour réviser gratuitement les cours, annales, devoirs et romans scolaires du Burkina Faso ! 📚 Télécharge l'application sur le Play Store : https://play.google.com/store/apps/details?id=com.mhdsissaogo.bibliobf.com"
+                            "Rejoins-moi sur BiblioBF pour réviser gratuitement les cours, annales, devoirs et romans scolaires du Burkina Faso ! Télécharge l'application sur le Play Store : https://play.google.com/store/apps/details?id=com.mhdsissaogo.bibliobf.com"
                         )
                         type = "text/plain"
                     }

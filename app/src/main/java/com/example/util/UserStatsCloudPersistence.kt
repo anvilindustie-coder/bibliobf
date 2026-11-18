@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class CloudUserStatsSnapshot(
     val totalXp: Int = 0,
@@ -44,9 +46,19 @@ data class CloudUserStatsSnapshot(
     }
 }
 
+data class CloudReadingProgressRecord(
+    val docId: String,
+    val lastPageRead: Int,
+    val totalPages: Int,
+    val isCompleted: Boolean,
+    val lastReadTimestamp: Long,
+    val readingTimeSeconds: Int
+)
+
 /**
- * Persists and merges student XP, level, streak, quizzes, flashcards, reading minutes, and Cauris
- * locally and inside Supabase profile notes so progress never resets after sign-out or reconnect.
+ * Persists and merges student XP, level, streak, quizzes, flashcards, reading minutes, Cauris,
+ * favorites, per-document reading progress, and daily activity regularity
+ * locally and across BOTH Supabase and Firebase Firestore so nothing is ever lost on reconnect.
  */
 object UserStatsCloudPersistence {
     private const val PREFS_NAME = "bibliobf_user_stats_snapshot"
@@ -101,7 +113,6 @@ object UserStatsCloudPersistence {
                 .putInt("${p}coris", merged.corisBalance)
                 .apply()
 
-            // Also keep share counter synchronized in user_engagement_prefs
             val engagementPrefs = context.getSharedPreferences("user_engagement_prefs", Context.MODE_PRIVATE)
             val existingShares = engagementPrefs.getInt("shares_$userId", 0)
             if (merged.sharesCount > existingShares) {
@@ -113,6 +124,118 @@ object UserStatsCloudPersistence {
             }
         }
         return merged
+    }
+
+    // -------------------------------------------------------------
+    // FAVORITES PERSISTENCE
+    // -------------------------------------------------------------
+    fun getFavoriteDocIds(context: Context?, userId: String): List<String> {
+        if (context == null || userId.isBlank()) return emptyList()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("${userId}_favs", "").orEmpty()
+        return raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    }
+
+    fun saveFavoriteDocIds(context: Context?, userId: String, docIds: List<String>) {
+        if (context == null || userId.isBlank()) return
+        val clean = docIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("${userId}_favs", clean.joinToString(","))
+            .apply()
+    }
+
+    fun mergeFavoriteDocIds(context: Context?, userId: String, incoming: List<String>): List<String> {
+        val current = getFavoriteDocIds(context, userId)
+        val merged = (current + incoming).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        saveFavoriteDocIds(context, userId, merged)
+        return merged
+    }
+
+    // -------------------------------------------------------------
+    // PER-DOCUMENT READING PROGRESS PERSISTENCE
+    // -------------------------------------------------------------
+    fun getReadingProgressList(context: Context?, userId: String): List<CloudReadingProgressRecord> {
+        if (context == null || userId.isBlank()) return emptyList()
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("${userId}_rprog", "")
+            .orEmpty()
+        return parseReadingProgressJson(raw)
+    }
+
+    fun saveReadingProgressList(context: Context?, userId: String, records: List<CloudReadingProgressRecord>) {
+        if (context == null || userId.isBlank()) return
+        val bounded = records
+            .filter { it.docId.isNotBlank() && !it.docId.startsWith("app_study_session_") }
+            .sortedByDescending { it.lastReadTimestamp }
+            .take(60)
+        val encoded = serializeReadingProgressJson(bounded)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("${userId}_rprog", encoded)
+            .apply()
+    }
+
+    fun mergeReadingProgressList(
+        context: Context?,
+        userId: String,
+        incoming: List<CloudReadingProgressRecord>
+    ): List<CloudReadingProgressRecord> {
+        val mergedMap = linkedMapOf<String, CloudReadingProgressRecord>()
+        (getReadingProgressList(context, userId) + incoming).forEach { rec ->
+            if (rec.docId.isBlank() || rec.docId.startsWith("app_study_session_")) return@forEach
+            val prev = mergedMap[rec.docId]
+            mergedMap[rec.docId] = if (prev == null) {
+                rec
+            } else {
+                CloudReadingProgressRecord(
+                    docId = rec.docId,
+                    lastPageRead = maxOf(prev.lastPageRead, rec.lastPageRead),
+                    totalPages = maxOf(prev.totalPages, rec.totalPages).coerceAtLeast(1),
+                    isCompleted = prev.isCompleted || rec.isCompleted,
+                    lastReadTimestamp = maxOf(prev.lastReadTimestamp, rec.lastReadTimestamp),
+                    readingTimeSeconds = maxOf(prev.readingTimeSeconds, rec.readingTimeSeconds)
+                )
+            }
+        }
+        val merged = mergedMap.values.sortedByDescending { it.lastReadTimestamp }.take(60)
+        saveReadingProgressList(context, userId, merged)
+        return merged
+    }
+
+    // -------------------------------------------------------------
+    // DAILY ACTIVITY PERSISTENCE (FOR REGULARITY % & STREAKS)
+    // -------------------------------------------------------------
+    fun getDailyActivityMap(context: Context?, userId: String): Map<String, Int> {
+        if (context == null || userId.isBlank()) return emptyMap()
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("${userId}_dact", "")
+            .orEmpty()
+        return parseDailyActivityToken(raw)
+    }
+
+    fun saveDailyActivityMap(context: Context?, userId: String, activity: Map<String, Int>) {
+        if (context == null || userId.isBlank()) return
+        val recent = activity.entries
+            .filter { it.key.isNotBlank() && it.value > 0 }
+            .sortedByDescending { it.key }
+            .take(45)
+        val encoded = recent.joinToString(",") { "${it.key}=${it.value}" }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("${userId}_dact", encoded)
+            .apply()
+    }
+
+    fun mergeDailyActivityMap(context: Context?, userId: String, incoming: Map<String, Int>): Map<String, Int> {
+        val current = getDailyActivityMap(context, userId).toMutableMap()
+        incoming.forEach { (day, mins) ->
+            if (day.isNotBlank() && mins > 0) {
+                current[day] = maxOf(current[day] ?: 0, mins)
+            }
+        }
+        saveDailyActivityMap(context, userId, current)
+        return current
     }
 
     fun encodeNotesParts(snapshot: CloudUserStatsSnapshot): List<String> {
@@ -217,5 +340,97 @@ object UserStatsCloudPersistence {
                 corisBalance = coris
             )
         } else null
+    }
+
+    fun serializeReadingProgressJson(records: List<CloudReadingProgressRecord>): String {
+        if (records.isEmpty()) return ""
+        val arr = JSONArray()
+        records.forEach { rec ->
+            arr.put(JSONObject().apply {
+                put("d", rec.docId)
+                put("p", rec.lastPageRead)
+                put("t", rec.totalPages)
+                put("c", rec.isCompleted)
+                put("ts", rec.lastReadTimestamp)
+                put("s", rec.readingTimeSeconds)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun parseReadingProgressJson(raw: String): List<CloudReadingProgressRecord> {
+        if (raw.isBlank() || !raw.startsWith("[")) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val result = mutableListOf<CloudReadingProgressRecord>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val docId = obj.optString("d", "").trim()
+                if (docId.isBlank()) continue
+                result.add(
+                    CloudReadingProgressRecord(
+                        docId = docId,
+                        lastPageRead = obj.optInt("p", 1).coerceAtLeast(1),
+                        totalPages = obj.optInt("t", 1).coerceAtLeast(1),
+                        isCompleted = obj.optBoolean("c", false),
+                        lastReadTimestamp = obj.optLong("ts", System.currentTimeMillis()),
+                        readingTimeSeconds = obj.optInt("s", 0).coerceAtLeast(0)
+                    )
+                )
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun encodeReadingProgressToken(records: List<CloudReadingProgressRecord>): String {
+        val json = serializeReadingProgressJson(records)
+        if (json.isBlank()) return ""
+        val b64 = android.util.Base64.encodeToString(json.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        return "rprog:$b64"
+    }
+
+    fun parseReadingProgressFromNotes(notes: String): List<CloudReadingProgressRecord> {
+        val token = notes.split("|").firstOrNull { it.trim().startsWith("rprog:") }?.trim() ?: return emptyList()
+        val b64 = token.removePrefix("rprog:").trim()
+        if (b64.isBlank()) return emptyList()
+        return try {
+            val json = String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+            parseReadingProgressJson(json)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun encodeDailyActivityToken(activity: Map<String, Int>): String {
+        val recent = activity.entries
+            .filter { it.key.isNotBlank() && it.value > 0 }
+            .sortedByDescending { it.key }
+            .take(30)
+        if (recent.isEmpty()) return ""
+        return "dact:" + recent.joinToString(",") { "${it.key}=${it.value}" }
+    }
+
+    fun parseDailyActivityToken(raw: String): Map<String, Int> {
+        if (raw.isBlank()) return emptyMap()
+        val clean = raw.removePrefix("dact:").trim()
+        val result = linkedMapOf<String, Int>()
+        clean.split(",").forEach { pair ->
+            val kv = pair.split("=")
+            if (kv.size == 2) {
+                val day = kv[0].trim()
+                val mins = kv[1].trim().toIntOrNull() ?: 0
+                if (day.isNotBlank() && mins > 0) {
+                    result[day] = mins
+                }
+            }
+        }
+        return result
+    }
+
+    fun parseDailyActivityFromNotes(notes: String): Map<String, Int> {
+        val token = notes.split("|").firstOrNull { it.trim().startsWith("dact:") }?.trim() ?: return emptyMap()
+        return parseDailyActivityToken(token)
     }
 }

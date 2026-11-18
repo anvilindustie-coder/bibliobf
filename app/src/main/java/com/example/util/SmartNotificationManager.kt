@@ -2,26 +2,21 @@ package com.example.util
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.example.R
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.DocumentEntity
 import com.example.data.model.NotificationEntity
+import com.example.data.model.ReadingProgressEntity
 import com.example.data.model.SentNotificationLogEntity
 import com.example.data.model.UserEntity
 import com.example.data.model.UserSettingsEntity
+import com.example.ui.components.computeRegularityStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+import java.util.Locale
 import java.util.UUID
 
 object SmartNotificationManager {
@@ -29,7 +24,12 @@ object SmartNotificationManager {
     const val PREFS_ACTIVITY = "bibliobf_activity_prefs"
     const val KEY_LAST_ACTIVE = "key_last_app_active_time"
     const val KEY_PREVIOUS_SESSION_ACTIVE = "key_prev_session_active_time"
+    private const val KEY_INSTALL_TIME = "key_first_install_time_ms"
+    private const val KEY_LAST_DOC_WATERMARK = "key_last_doc_watermark_ms"
     private const val KEY_LAST_APPROACH = "key_last_psychological_approach"
+
+    const val MIN_POST_INSTALL_HOURS = 4f
+    const val PRE_INSTALL_TOLERANCE_MS = 120_000L
 
     const val CHANNEL_STUDY = "bibliobf_study_reminders"
     const val CHANNEL_MOTIVATION = "bibliobf_motivation"
@@ -38,17 +38,107 @@ object SmartNotificationManager {
     const val CHANNEL_IMPORTANT = "bibliobf_important"
 
     /**
+     * Records the first-launch / install timestamp once so fresh installs NEVER receive
+     * notifications at the exact second the app is installed.
+     */
+    fun recordInstallTimeIfNeeded(context: Context): Long {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
+            val existing = prefs.getLong(KEY_INSTALL_TIME, 0L)
+            if (existing > 0L) {
+                existing
+            } else {
+                val now = System.currentTimeMillis()
+                prefs.edit()
+                    .putLong(KEY_INSTALL_TIME, now)
+                    .putLong(KEY_LAST_DOC_WATERMARK, now)
+                    .apply()
+                now
+            }
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+    }
+
+    fun getInstallTime(context: Context): Long {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
+            val stored = prefs.getLong(KEY_INSTALL_TIME, 0L)
+            if (stored > 0L) stored else recordInstallTimeIfNeeded(context)
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+    }
+
+    fun isPostInstallGraceElapsed(
+        installTimeMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        minHours: Float = MIN_POST_INSTALL_HOURS
+    ): Boolean {
+        if (installTimeMs <= 0L) return false
+        val requiredMs = (minHours * 3_600_000f).toLong().coerceAtLeast(0L)
+        return (nowMs - installTimeMs) >= requiredMs
+    }
+
+    fun hasPassedInstallGrace(
+        context: Context,
+        minHours: Float = MIN_POST_INSTALL_HOURS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val installTime = getInstallTime(context)
+        return isPostInstallGraceElapsed(installTime, nowMs, minHours)
+    }
+
+    /**
+     * Returns true when a cloud notification/broadcast predates this device's app installation
+     * (so it should be recorded silently in history without popping up on install).
+     */
+    fun isPreInstallTimestamp(
+        context: Context,
+        createdAtMs: Long,
+        toleranceMs: Long = PRE_INSTALL_TOLERANCE_MS
+    ): Boolean {
+        val installTime = getInstallTime(context)
+        return createdAtMs > 0L && createdAtMs < (installTime - toleranceMs)
+    }
+
+    fun getAndInitDocWatermark(context: Context): Long {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
+            val stored = prefs.getLong(KEY_LAST_DOC_WATERMARK, 0L)
+            if (stored > 0L) {
+                stored
+            } else {
+                val installTime = getInstallTime(context)
+                prefs.edit().putLong(KEY_LAST_DOC_WATERMARK, installTime).apply()
+                installTime
+            }
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+    }
+
+    fun updateDocWatermark(context: Context, timestampMs: Long) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
+            val current = prefs.getLong(KEY_LAST_DOC_WATERMARK, 0L)
+            if (timestampMs > current) {
+                prefs.edit().putLong(KEY_LAST_DOC_WATERMARK, timestampMs).apply()
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
      * Records the user's active presence in the app.
      * Called on app launch, resume, or document reading.
      */
     fun recordAppActivity(context: Context, userId: String? = null) {
         try {
+            recordInstallTimeIfNeeded(context)
             val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
             val lastActive = prefs.getLong(KEY_LAST_ACTIVE, 0L)
             val editor = prefs.edit()
-            // If more than 30 minutes since last activity, preserve previous session time
-            // so WelcomeBackManager can detect long absence when the user returns
             if (lastActive > 0L && (now - lastActive) > 30 * 60 * 1000L) {
                 editor.putLong(KEY_PREVIOUS_SESSION_ACTIVE, lastActive)
             }
@@ -100,23 +190,25 @@ object SmartNotificationManager {
                 NotificationChannel(
                     CHANNEL_STUDY,
                     "Rappels personnalisés",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Rappels stimulants et légers pour accompagner vos révisions."
+                    description = "Rappels de révision et reprises de lecture adaptés à votre rythme."
+                    enableVibration(true)
                 },
                 NotificationChannel(
                     CHANNEL_MOTIVATION,
-                    "Encouragements & Conseils",
+                    "Encouragements & Progression",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Petits mots d'encouragement et conseils méthodologiques."
+                    description = "Suivi de série, défis du compagnon et mots d'encouragement."
                 },
                 NotificationChannel(
                     CHANNEL_RECOMMENDATIONS,
-                    "Suggestions de lecture",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    "Nouveaux documents & Suggestions",
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Fiches et sujets clés recommandés pour votre niveau."
+                    description = "Nouveaux cours, annales et fiches publiés pour votre classe."
+                    enableVibration(true)
                 },
                 NotificationChannel(
                     CHANNEL_COMMUNITY,
@@ -130,7 +222,8 @@ object SmartNotificationManager {
                     "Informations importantes",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Informations scolaires importantes."
+                    description = "Informations scolaires importantes et examens."
+                    enableVibration(true)
                 }
             )
 
@@ -139,9 +232,86 @@ object SmartNotificationManager {
     }
 
     /**
-     * Analyzes student activity and behavior, and triggers an adaptive, psychologically
-     * tailored notification to re-engage students who haven't opened the app,
-     * without being intrusive or causing app uninstalls.
+     * Checks whether the current day & time respect the user's [UserSettingsEntity] preferences:
+     * allowed days, night quiet hours, and enabled Morning / Afternoon / Evening slots.
+     */
+    fun isAllowedByUserSchedule(
+        settings: UserSettingsEntity,
+        now: Calendar
+    ): Pair<Boolean, String?> {
+        val allowedDaysSet = settings.allowedDays
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .toSet()
+
+        if (allowedDaysSet.isNotEmpty()) {
+            val dayIndex = when (now.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> 1
+                Calendar.TUESDAY -> 2
+                Calendar.WEDNESDAY -> 3
+                Calendar.THURSDAY -> 4
+                Calendar.FRIDAY -> 5
+                Calendar.SATURDAY -> 6
+                Calendar.SUNDAY -> 7
+                else -> 1
+            }
+            if (dayIndex !in allowedDaysSet) {
+                return false to "Jour désactivé dans vos préférences de notification."
+            }
+        }
+
+        val currentMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val quietStartMin = parseTimeToMinutes(settings.quietStart, 22 * 60)
+        val quietEndMin = parseTimeToMinutes(settings.quietEnd, 6 * 60)
+
+        if (settings.quietHoursEnabled) {
+            val inQuietHours = if (quietStartMin > quietEndMin) {
+                currentMinutes >= quietStartMin || currentMinutes < quietEndMin
+            } else {
+                currentMinutes in quietStartMin until quietEndMin
+            }
+            if (inQuietHours) {
+                return false to "Période silencieuse nocturne (${settings.quietStart} - ${settings.quietEnd})."
+            }
+        }
+
+        val morningBoundaryEnd = 12 * 60
+        val afternoonBoundaryEnd = 17 * 60 + 30
+        val effectiveStart = minOf(quietEndMin, 7 * 60)
+        val effectiveEveningEnd = if (quietStartMin > afternoonBoundaryEnd) quietStartMin else 22 * 60
+
+        val isMorning = currentMinutes in effectiveStart until morningBoundaryEnd
+        val isAfternoon = currentMinutes in morningBoundaryEnd until afternoonBoundaryEnd
+        val isEvening = currentMinutes in afternoonBoundaryEnd until effectiveEveningEnd
+
+        val inAllowedPeriod = (isMorning && settings.morningEnabled) ||
+            (isAfternoon && settings.afternoonEnabled) ||
+            (isEvening && settings.eveningEnabled) ||
+            (!settings.quietHoursEnabled && !isMorning && !isAfternoon && !isEvening &&
+                (settings.morningEnabled || settings.afternoonEnabled || settings.eveningEnabled))
+
+        if (!inAllowedPeriod) {
+            return false to "Créneau horaire désactivé dans vos préférences."
+        }
+
+        return true to null
+    }
+
+    fun computeDailyCapAndMinInterval(settings: UserSettingsEntity): Pair<Int, Float> {
+        return when (settings.frequencyMode.uppercase(Locale.US)) {
+            "MINIMAL" -> 1 to 12f
+            "LOW" -> 2 to 6f
+            "FREQUENT" -> maxOf(settings.maxNotificationsPerDay, 4).coerceAtMost(6) to 2.5f
+            else -> settings.maxNotificationsPerDay.coerceIn(1, 5) to settings.minIntervalHours.toFloat().coerceAtLeast(2.5f)
+        }
+    }
+
+    /**
+     * Evaluates user context (real reading history, unfinished documents, new cloud docs matching
+     * grade/series/subjects, streak & Poussin milestone, weekly page goals) and delivers a
+     * personalized notification:
+     * - As an In-App Popup when inside the app
+     * - As an Android System Notification when the app is closed or backgrounded
      */
     suspend fun evaluateAndSendSmartNotification(
         context: Context,
@@ -151,6 +321,8 @@ object SmartNotificationManager {
     ): SmartEvalResult = withContext(Dispatchers.IO) {
         try {
             initNotificationChannels(context)
+            recordInstallTimeIfNeeded(context)
+
             val db = BibliobfDatabase.getInstance(context)
             val userDao = db.userDao()
             val settingsDao = db.userSettingsDao()
@@ -158,6 +330,7 @@ object SmartNotificationManager {
             val readingDao = db.readingDao()
             val docDao = db.documentDao()
             val notifDao = db.notificationDao()
+            val dailyActivityDao = db.dailyActivityDao()
 
             val activeStoredId = try {
                 val authPrefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
@@ -169,7 +342,7 @@ object SmartNotificationManager {
 
             val targetUserId = userId ?: activeStoredId ?: return@withContext SmartEvalResult(
                 sent = false,
-                reason = "Aucun utilisateur connecté pour les rappels d'étude."
+                reason = "Aucun utilisateur connecté."
             )
             val user = userDao.getUserDirect(targetUserId) ?: return@withContext SmartEvalResult(
                 sent = false,
@@ -182,7 +355,6 @@ object SmartNotificationManager {
                 settingsDao.saveUserSettings(settings)
             }
 
-            // Verification 1: Master switch
             if (!settings.notificationsEnabled && !forceTest) {
                 return@withContext SmartEvalResult(
                     sent = false,
@@ -190,143 +362,164 @@ object SmartNotificationManager {
                 )
             }
 
-            val now = Calendar.getInstance()
-            val currentHour = now.get(Calendar.HOUR_OF_DAY)
-            val currentMinute = now.get(Calendar.MINUTE)
-            val currentMinutesOfDay = currentHour * 60 + currentMinute
-            val dayOfWeek = now.get(Calendar.DAY_OF_WEEK) // SUNDAY=1, MONDAY=2, ... SATURDAY=7
-
-            // Règle 1 : Protection absolue des heures de cours (Lundi au Samedi de 07h00 à 18h00)
-            val isSchoolDay = dayOfWeek in Calendar.MONDAY..Calendar.SATURDAY
-            val isClassHours = isSchoolDay && (currentMinutesOfDay in (7 * 60)..(18 * 60))
-            if (!forceTest && isClassHours) {
-                return@withContext SmartEvalResult(
-                    sent = false,
-                    reason = "Heures de cours (du lundi au samedi de 07h à 18h) : l'élève est en classe, notification bloquée pour ne pas le perturber."
-                )
-            }
-
-            // Règle 2 : Protection de la nuit et du sommeil (21h30 à 07h00)
-            val isNightHours = currentMinutesOfDay >= 21 * 60 + 30 || currentMinutesOfDay < 7 * 60
-            if (!forceTest && isNightHours) {
-                return@withContext SmartEvalResult(
-                    sent = false,
-                    reason = "Période de repos nocturne (21h30 à 07h00) : notification silencieuse."
-                )
-            }
-
-            // Calculate user absence / inactivity duration
-            val lastActiveTime = getLastActiveTime(context)
-            val inactivityHours = if (lastActiveTime > 0L) {
-                (System.currentTimeMillis() - lastActiveTime) / (1000f * 3600f)
-            } else {
-                36f // Treat as moderately absent if unknown
-            }
-
-            // If user has been in the app less than 2 hours ago, don't interrupt them!
-            if (!forceTest && inactivityHours < 2f) {
-                return@withContext SmartEvalResult(
-                    sent = false,
-                    reason = "L'utilisateur était récemment dans l'application."
-                )
-            }
-
-            // Règle 3 : Strictement 1 seule notification intelligente par jour (jamais au hasard)
-            val maxAllowedToday = 1
-
-            val startOfDay = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-
-            val sentTodayCount = logDao.countSentSince(targetUserId, startOfDay)
-            if (!forceTest && sentTodayCount >= maxAllowedToday) {
-                return@withContext SmartEvalResult(
-                    sent = false,
-                    reason = "Une notification de révision a déjà été envoyée aujourd'hui. Limite de 1/jour respectée."
-                )
-            }
-
-            // Minimum interval check (at least 5 hours between two notifications)
-            val lastLog = logDao.getLastSentLog(targetUserId)
-            if (!forceTest && lastLog != null) {
-                val diffHours = (System.currentTimeMillis() - lastLog.sentAt) / (1000f * 3600f)
-                val requiredInterval = if (inactivityHours > 48f) 5f else 8f
-                if (diffHours < requiredInterval) {
+            // Never fire at install time or right after sign-up / account reconnect
+            if (!forceTest) {
+                if (!hasPassedInstallGrace(context, MIN_POST_INSTALL_HOURS)) {
                     return@withContext SmartEvalResult(
                         sent = false,
-                        reason = "Intervalle de repos respecté (${String.format(java.util.Locale.US, "%.1f", diffHours)}h)."
+                        reason = "Période de grâce après installation active (aucun envoi immédiat)."
+                    )
+                }
+                if (UiOverlayCoordinator.isWithinPostAuthGrace(targetUserId)) {
+                    return@withContext SmartEvalResult(
+                        sent = false,
+                        reason = "Connexion récente : attente avant le prochain rappel."
                     )
                 }
             }
 
-            // Select Psychological Strategy according to user absence
-            val previousApproach = getLastPsychologicalApproach(context)
-            val firstName = user.fullName.trim().split(" ").firstOrNull()?.replaceFirstChar { it.uppercase() } ?: "Élève"
-            val grade = user.gradeLevel.ifBlank { "3e" }
+            val nowCal = Calendar.getInstance()
+            if (!forceTest) {
+                val (scheduleAllowed, scheduleReason) = isAllowedByUserSchedule(settings, nowCal)
+                if (!scheduleAllowed) {
+                    return@withContext SmartEvalResult(
+                        sent = false,
+                        reason = scheduleReason ?: "En dehors des créneaux autorisés."
+                    )
+                }
+            }
 
-            val chosenApproach = forcedCategory ?: pickPsychologicalApproach(inactivityHours, previousApproach)
-            saveLastPsychologicalApproach(context, chosenApproach)
+            val nowMs = System.currentTimeMillis()
+            val installTime = getInstallTime(context)
+            val lastActiveTime = getLastActiveTime(context)
+            val effectiveLastActive = if (lastActiveTime > 0L) lastActiveTime else installTime
+            val inactivityHours = ((nowMs - effectiveLastActive) / (1000f * 3600f)).coerceAtLeast(0f)
 
-            // Generate content for the chosen approach
-            val generatedContent = generatePsychologicalContent(
-                approach = chosenApproach,
-                firstName = firstName,
-                grade = grade,
-                inactivityHours = inactivityHours,
-                currentHour = currentHour,
+            // Discover real newly published documents matching user's grade/subjects
+            val docWatermark = getAndInitDocWatermark(context)
+            val matchingNewDocs = findMatchingNewDocuments(
                 docDao = docDao,
-                lastActiveTime = lastActiveTime
+                user = user,
+                sinceTimestamp = docWatermark
             )
 
-            // Send Android Notification
-            val notifId = (System.currentTimeMillis() % 100000).toInt()
-            val channelId = when (chosenApproach) {
-                "MOTIVATION", "NO_GUILT" -> CHANNEL_MOTIVATION
-                "RECOMMENDATION", "CURIOSITY" -> CHANNEL_RECOMMENDATIONS
-                "COMMUNITY" -> CHANNEL_COMMUNITY
-                else -> CHANNEL_STUDY
+            val (maxPerDay, minIntervalHours) = computeDailyCapAndMinInterval(settings)
+
+            if (!forceTest) {
+                val startOfDay = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+
+                val sentTodayCount = logDao.countSentSince(targetUserId, startOfDay)
+                if (sentTodayCount >= maxPerDay) {
+                    return@withContext SmartEvalResult(
+                        sent = false,
+                        reason = "Quota journalier atteint ($sentTodayCount/$maxPerDay)."
+                    )
+                }
+
+                val lastLog = logDao.getLastSentLog(targetUserId)
+                if (lastLog != null) {
+                    val diffHours = (nowMs - lastLog.sentAt) / (1000f * 3600f)
+                    val requiredInterval = if (matchingNewDocs.isNotEmpty() && settings.recommendationsEnabled) {
+                        minOf(minIntervalHours, 2.0f)
+                    } else {
+                        minIntervalHours
+                    }
+                    if (diffHours < requiredInterval) {
+                        return@withContext SmartEvalResult(
+                            sent = false,
+                            reason = "Intervalle minimum respecté (${String.format(Locale.US, "%.1f", diffHours)}h)."
+                        )
+                    }
+                }
+
+                if (matchingNewDocs.isEmpty() && inactivityHours < 1.5f) {
+                    return@withContext SmartEvalResult(
+                        sent = false,
+                        reason = "L'utilisateur était récemment actif."
+                    )
+                }
             }
 
-            val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("NAVIGATE_DOC_ID", generatedContent.targetDocId)
-                putExtra("NOTIFICATION_CATEGORY", chosenApproach)
+            // Build full personalization context from real local database & progress snapshots
+            val readingHistory = try {
+                readingDao.getUserReadingHistoryDirect(targetUserId)
+            } catch (_: Exception) {
+                emptyList()
             }
-            val pendingIntent = PendingIntent.getActivity(
-                context,
-                notifId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val latestUnfinishedProgress = readingHistory
+                .filter { !it.isCompleted && it.totalPages > 1 && it.lastPageRead < it.totalPages }
+                .maxByOrNull { it.lastReadTimestamp }
+            val unfinishedDoc = latestUnfinishedProgress?.let {
+                try {
+                    docDao.getDocumentByIdDirect(it.docId)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            val statsSnapshot = UserStatsCloudPersistence.getSnapshot(context, targetUserId)
+            val dailyActivities = try {
+                dailyActivityDao.getAllActivityForUserDirect(targetUserId)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val regularityStats = computeRegularityStats(
+                activeStreakDays = statsSnapshot.activeStreakDays,
+                dailyActivities = dailyActivities,
+                accountCreatedAtMillis = user.createdAt
             )
 
-            val notification = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(generatedContent.title)
-                .setContentText(generatedContent.body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(generatedContent.body))
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .setColor(ContextCompat.getColor(context, android.R.color.holo_blue_dark))
-                .build()
+            val streakDaysVal = maxOf(statsSnapshot.activeStreakDays, regularityStats.effectiveEvolutionDays)
+            val daysToNextVal = ((regularityStats.nextMilestone?.minDays ?: regularityStats.currentChallengeTargetDays) - regularityStats.effectiveEvolutionDays).coerceAtLeast(0)
 
-            try {
-                NotificationManagerCompat.from(context).notify(notifId, notification)
-            } catch (e: Throwable) {
-                Log.w("SmartNotification", "Notification non affichée ou permission non accordée: ${e.message}")
+            val previousApproach = getLastPsychologicalApproach(context)
+            val chosenCategory = forcedCategory ?: selectPersonalizedCategory(
+                settings = settings,
+                hasNewDocs = matchingNewDocs.isNotEmpty(),
+                hasUnfinishedDoc = unfinishedDoc != null,
+                streakDays = streakDaysVal,
+                daysToNextMilestone = daysToNextVal,
+                inactivityHours = inactivityHours,
+                previousApproach = previousApproach
+            ) ?: return@withContext SmartEvalResult(
+                sent = false,
+                reason = "Toutes les catégories de notifications sont désactivées."
+            )
+
+            saveLastPsychologicalApproach(context, chosenCategory)
+
+            val generatedContent = buildPersonalizedContent(
+                category = chosenCategory,
+                user = user,
+                currentHour = nowCal.get(Calendar.HOUR_OF_DAY),
+                inactivityHours = inactivityHours,
+                matchingNewDocs = matchingNewDocs,
+                unfinishedDoc = unfinishedDoc,
+                unfinishedProgress = latestUnfinishedProgress,
+                statsSnapshot = statsSnapshot,
+                regularityStats = regularityStats,
+                docDao = docDao
+            )
+
+            if (chosenCategory == "NEW_DOCUMENT" && matchingNewDocs.isNotEmpty()) {
+                val maxDocTs = matchingNewDocs.maxOf { it.publicationDateMillis }
+                updateDocWatermark(context, maxDocTs)
             }
 
-            // Save in-app notification & log
+            val uniqueNotifId = "smart_${chosenCategory.lowercase(Locale.US)}_${nowMs / 60000L}_${UUID.randomUUID().toString().take(6)}"
+
             val inAppNotification = NotificationEntity(
-                id = UUID.randomUUID().toString(),
+                id = uniqueNotifId,
                 userId = targetUserId,
                 title = generatedContent.title,
                 message = generatedContent.body,
-                type = chosenApproach,
-                timestamp = System.currentTimeMillis(),
+                type = mapToUiNotificationType(chosenCategory),
+                timestamp = nowMs,
                 isRead = false,
                 targetDocId = generatedContent.targetDocId
             )
@@ -335,21 +528,35 @@ object SmartNotificationManager {
             val logEntry = SentNotificationLogEntity(
                 id = UUID.randomUUID().toString(),
                 userId = targetUserId,
-                category = chosenApproach,
+                category = chosenCategory,
                 title = generatedContent.title,
                 message = generatedContent.body,
                 targetDocId = generatedContent.targetDocId,
-                sentAt = System.currentTimeMillis(),
+                sentAt = nowMs,
                 wasOpened = false
             )
             logDao.insertLog(logEntry)
+
+            NotificationManagerHelper.deliverNotification(
+                context = context,
+                uniqueId = uniqueNotifId,
+                title = generatedContent.title,
+                message = generatedContent.body,
+                category = chosenCategory,
+                targetDocId = generatedContent.targetDocId,
+                forceSystem = false
+            )
 
             return@withContext SmartEvalResult(
                 sent = true,
                 title = generatedContent.title,
                 body = generatedContent.body,
-                category = chosenApproach,
-                reason = "Notification personnalisée envoyée."
+                category = chosenCategory,
+                reason = if (AppForegroundTracker.isInForeground) {
+                    "Popup in-app affiché."
+                } else {
+                    "Notification système envoyée."
+                }
             )
         } catch (e: Exception) {
             Log.e(TAG, "Erreur notification: ${e.message}", e)
@@ -360,154 +567,261 @@ object SmartNotificationManager {
         }
     }
 
-    /**
-     * Chooses the best psychological angle to re-engage the student based on how long they've been away,
-     * ensuring rotation so the user never gets the same tone back-to-back.
-     */
-    private fun pickPsychologicalApproach(inactivityHours: Float, previousApproach: String?): String {
-        val pool = when {
-            inactivityHours in 1.5f..24f -> listOf("MICRO_STEP", "CURIOSITY", "RECOMMENDATION")
-            inactivityHours in 24f..48f -> listOf("NO_GUILT", "MICRO_STEP", "PEER_MOMENTUM", "AI_HELP")
-            else -> listOf("ABSENCE_REENGAGEMENT", "ABSENCE_REENGAGEMENT", "NO_GUILT", "ASPIRATION", "MICRO_STEP")
+    private suspend fun findMatchingNewDocuments(
+        docDao: com.example.data.local.DocumentDao,
+        user: UserEntity,
+        sinceTimestamp: Long
+    ): List<DocumentEntity> {
+        return try {
+            val grade = user.gradeLevel.trim()
+            val preferredSubjects = user.preferredSubjects
+                .split(",", ";")
+                .map { it.trim().lowercase(Locale.FRENCH) }
+                .filter { it.isNotBlank() }
+
+            docDao.getDocumentsPublishedSinceDirect(sinceTimestamp)
+                .filter { doc ->
+                    !doc.isHidden &&
+                        doc.isVerifiedByAdmin &&
+                        doc.authorId != user.id &&
+                        (
+                            grade.isBlank() ||
+                                doc.gradeLevel.equals(grade, ignoreCase = true) ||
+                                doc.gradeLevel.equals("Tous niveaux", ignoreCase = true)
+                            )
+                }
+                .sortedByDescending { doc ->
+                    val subjectMatch = preferredSubjects.any { pref ->
+                        doc.subject.lowercase(Locale.FRENCH).contains(pref) ||
+                            doc.title.lowercase(Locale.FRENCH).contains(pref)
+                    }
+                    val exactGrade = doc.gradeLevel.equals(grade, ignoreCase = true)
+                    (if (subjectMatch) 10L else 0L) + (if (exactGrade) 5L else 0L) + doc.publicationDateMillis / 1_000_000L
+                }
+        } catch (_: Exception) {
+            emptyList()
         }
-        val candidates = pool.filter { it != previousApproach }.ifEmpty { pool }
-        return candidates.random()
     }
 
-    private suspend fun generatePsychologicalContent(
-        approach: String,
-        firstName: String,
-        grade: String,
+    private fun selectPersonalizedCategory(
+        settings: UserSettingsEntity,
+        hasNewDocs: Boolean,
+        hasUnfinishedDoc: Boolean,
+        streakDays: Int,
+        daysToNextMilestone: Int,
         inactivityHours: Float,
+        previousApproach: String?
+    ): String? {
+        if (hasNewDocs && (settings.recommendationsEnabled || settings.importantEnabled)) {
+            return "NEW_DOCUMENT"
+        }
+
+        val candidates = mutableListOf<String>()
+        if (settings.studyRemindersEnabled) {
+            candidates.add("STUDY_REMINDER")
+            if (hasUnfinishedDoc) candidates.add("STUDY_REMINDER")
+        }
+        if (settings.motivationEnabled) {
+            candidates.add("MOTIVATION")
+            if (daysToNextMilestone in 1..2 || streakDays >= 2) {
+                candidates.add("MOTIVATION")
+            }
+        }
+        if (settings.recommendationsEnabled) {
+            candidates.add("RECOMMENDATION")
+        }
+        if (settings.goalsEnabled) {
+            candidates.add("GOALS")
+        }
+        if (settings.communityEnabled && inactivityHours >= 18f) {
+            candidates.add("COMMUNITY")
+        }
+        if (settings.importantEnabled && inactivityHours >= 36f) {
+            candidates.add("IMPORTANT")
+        }
+
+        if (candidates.isEmpty()) return null
+        val rotated = candidates.filter { it != previousApproach }.ifEmpty { candidates }
+        return rotated.random()
+    }
+
+    private suspend fun buildPersonalizedContent(
+        category: String,
+        user: UserEntity,
         currentHour: Int,
-        docDao: com.example.data.local.DocumentDao,
-        lastActiveTime: Long = 0L
+        inactivityHours: Float,
+        matchingNewDocs: List<DocumentEntity>,
+        unfinishedDoc: DocumentEntity?,
+        unfinishedProgress: ReadingProgressEntity?,
+        statsSnapshot: CloudUserStatsSnapshot,
+        regularityStats: com.example.ui.components.RegularityStats,
+        docDao: com.example.data.local.DocumentDao
     ): GeneratedMessage {
-        val sampleDoc = try {
-            val docs = docDao.getVerifiedDocumentsForGradeDirect(grade)
-            docs.shuffled().firstOrNull()
+        val firstName = user.firstName
+        val grade = user.gradeLevel.ifBlank { "3e" }
+        val greeting = when (currentHour) {
+            in 5..12 -> "Bonjour $firstName"
+            in 13..17 -> "$firstName"
+            else -> "Bonsoir $firstName"
+        }
+
+        val preferredSubjects = user.preferredSubjects
+            .split(",", ";")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        val candidateDocs = try {
+            docDao.getVerifiedDocumentsForGradeDirect(grade)
+                .filter { !it.isHidden }
         } catch (_: Exception) {
-            null
+            emptyList()
         }
 
-        val greeting = if (currentHour in 6..12) "Bonjour $firstName" else if (currentHour in 13..17) "$firstName" else "Bonsoir $firstName"
+        val recommendedDoc = candidateDocs.firstOrNull { doc ->
+            preferredSubjects.any { doc.subject.contains(it, ignoreCase = true) } &&
+                doc.id != unfinishedDoc?.id
+        } ?: candidateDocs.firstOrNull { it.id != unfinishedDoc?.id }
+            ?: candidateDocs.firstOrNull()
 
-        // Handle specific long-absence re-engagement with actual new documents count
-        if (approach == "ABSENCE_REENGAGEMENT" || inactivityHours >= 48f) {
-            val sinceTime = if (lastActiveTime > 0L) lastActiveTime else (System.currentTimeMillis() - (inactivityHours * 3600 * 1000L).toLong())
-            val recentDocs = try {
-                docDao.getDocumentsPublishedSinceDirect(sinceTime).filter { doc ->
-                    doc.gradeLevel.equals(grade, ignoreCase = true) || doc.gradeLevel == "Tous niveaux"
+        return when (category) {
+            "NEW_DOCUMENT" -> {
+                val topDoc = matchingNewDocs.firstOrNull() ?: recommendedDoc
+                val count = matchingNewDocs.size.coerceAtLeast(1)
+                if (count == 1 && topDoc != null) {
+                    GeneratedMessage(
+                        title = "Nouveau ${topDoc.docType.lowercase(Locale.FRENCH)} en ${topDoc.subject}",
+                        body = "$firstName, « ${topDoc.title} » vient d'être ajouté pour la classe de $grade.",
+                        targetDocId = topDoc.id
+                    )
+                } else {
+                    val subjectsText = matchingNewDocs
+                        .map { it.subject }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .take(2)
+                        .joinToString(" et ")
+                    val suffix = if (subjectsText.isNotBlank()) " en $subjectsText" else ""
+                    GeneratedMessage(
+                        title = "$count nouveaux documents en $grade",
+                        body = "$firstName, découvre ${topDoc?.title ?: "les dernières ressources"}$suffix ajoutées pour ta classe.",
+                        targetDocId = topDoc?.id
+                    )
                 }
-            } catch (_: Exception) {
-                emptyList()
             }
 
-            val scannedCount = recentDocs.count { it.imageUrisJson != null || it.id.startsWith("doc_scan_") }
-            val newCount = recentDocs.size
-            val daysAway = (inactivityHours / 24f).toInt().coerceAtLeast(2)
+            "STUDY_REMINDER" -> {
+                if (unfinishedDoc != null && unfinishedProgress != null) {
+                    GeneratedMessage(
+                        title = "$greeting, poursuis ta lecture",
+                        body = "Tu étais à la page ${unfinishedProgress.lastPageRead}/${unfinishedProgress.totalPages} de « ${unfinishedDoc.title} » (${unfinishedDoc.subject}).",
+                        targetDocId = unfinishedDoc.id
+                    )
+                } else if (recommendedDoc != null) {
+                    GeneratedMessage(
+                        title = "$greeting, révise ${recommendedDoc.subject}",
+                        body = "Prends 5 minutes pour consulter « ${recommendedDoc.title} » (${recommendedDoc.gradeLevel}).",
+                        targetDocId = recommendedDoc.id
+                    )
+                } else {
+                    GeneratedMessage(
+                        title = "$greeting, moment de révision",
+                        body = "Un court passage sur tes cours de $grade aujourd'hui consolide ta progression.",
+                        targetDocId = null
+                    )
+                }
+            }
 
-            if (scannedCount > 0) {
-                val topScanned = recentDocs.firstOrNull { it.imageUrisJson != null || it.id.startsWith("doc_scan_") }
-                return GeneratedMessage(
-                    title = "Nouveaux sujets scannés en $grade",
-                    body = "$firstName, $scannedCount nouveau(x) sujet(s) et devoirs scannés sont disponibles pour ta classe. Viens t'exercer !",
-                    targetDocId = topScanned?.id ?: sampleDoc?.id
+            "MOTIVATION" -> {
+                val streak = maxOf(statsSnapshot.activeStreakDays, regularityStats.effectiveEvolutionDays)
+                val daysLeft = ((regularityStats.nextMilestone?.minDays ?: regularityStats.currentChallengeTargetDays) - regularityStats.effectiveEvolutionDays).coerceAtLeast(0)
+                val nextTitle = regularityStats.nextMilestone?.shortTitle
+                val regPct = regularityStats.regularityPercent
+                when {
+                    streak > 0 && nextTitle != null && daysLeft in 1..3 -> {
+                        GeneratedMessage(
+                            title = "Série de $streak jours — Cap sur $nextTitle",
+                            body = "$firstName, plus que $daysLeft jour(s) pour atteindre le palier ${regularityStats.nextMilestone?.badgeLabel ?: ""} ! Régularité actuelle : $regPct%.",
+                            targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
+                        )
+                    }
+                    streak >= 3 -> {
+                        GeneratedMessage(
+                            title = "$streak jours de série active",
+                            body = "Bravo $firstName ! Tu maintiens $regPct% de régularité (${statsSnapshot.totalXp} XP). Une courte lecture aujourd'hui garde ton rythme.",
+                            targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
+                        )
+                    }
+                    else -> {
+                        val subjectHint = preferredSubjects.firstOrNull() ?: "tes matières clés"
+                        GeneratedMessage(
+                            title = "$greeting, garde l'élan",
+                            body = "Commence une nouvelle série aujourd'hui en $subjectHint ($grade). Chaque page lue compte.",
+                            targetDocId = recommendedDoc?.id
+                        )
+                    }
+                }
+            }
+
+            "GOALS" -> {
+                val weeklyGoal = user.readingGoalPagesPerWeek.coerceAtLeast(10)
+                val pagesDone = statsSnapshot.pagesReadCount
+                GeneratedMessage(
+                    title = "Objectif hebdomadaire ($grade)",
+                    body = "$firstName, tu as lu $pagesDone pages au total (objectif : $weeklyGoal pages/semaine). Fais avancer ton compteur aujourd'hui.",
+                    targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
                 )
-            } else if (newCount > 0) {
-                val subjects = recentDocs.map { it.subject }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" et ")
-                val subjectDetail = if (subjects.isNotBlank()) " en $subjects" else ""
-                return GeneratedMessage(
-                    title = "Nouveaux documents pour ta classe",
-                    body = "$firstName, $newCount nouveau(x) document(s)$subjectDetail ont été ajoutés pour le niveau $grade.",
-                    targetDocId = recentDocs.firstOrNull()?.id ?: sampleDoc?.id
+            }
+
+            "COMMUNITY" -> {
+                GeneratedMessage(
+                    title = "Ressources partagées en $grade",
+                    body = "Des élèves et enseignants partagent de nouveaux sujets et corrigés pour ta filière (${user.seriesOrOption}).",
+                    targetDocId = recommendedDoc?.id
                 )
-            } else {
-                return GeneratedMessage(
-                    title = "Reprends tes révisions en $grade",
-                    body = "$firstName, cela fait $daysAway jours ! Prends 5 minutes pour réviser un sujet clé et garder le rythme.",
-                    targetDocId = sampleDoc?.id
+            }
+
+            "IMPORTANT" -> {
+                val targetName = if (grade in listOf("3e", "Terminale", "CAP", "BEP", "BAC")) {
+                    "préparation d'examen ($grade)"
+                } else {
+                    "programme de $grade"
+                }
+                GeneratedMessage(
+                    title = "Cap sur ta réussite en $grade",
+                    body = if (inactivityHours >= 48f) {
+                        "$firstName, tes documents de $targetName t'attendent pour reprendre à ton rythme."
+                    } else {
+                        "Révise une notion essentielle du $targetName dès que tu as 5 minutes."
+                    },
+                    targetDocId = recommendedDoc?.id
                 )
+            }
+
+            else -> { // RECOMMENDATION
+                val subjectFocus = preferredSubjects.firstOrNull() ?: recommendedDoc?.subject ?: grade
+                if (recommendedDoc != null) {
+                    GeneratedMessage(
+                        title = "Sélection pour toi en ${recommendedDoc.subject}",
+                        body = "$firstName, découvre « ${recommendedDoc.title} » adapté à ton profil $grade (${user.seriesOrOption}).",
+                        targetDocId = recommendedDoc.id
+                    )
+                } else {
+                    GeneratedMessage(
+                        title = "Suggestions $subjectFocus ($grade)",
+                        body = "$firstName, consulte les fiches et exercices disponibles pour progresser dans ta classe.",
+                        targetDocId = null
+                    )
+                }
             }
         }
+    }
 
-        return when (approach) {
-            "MICRO_STEP" -> {
-                val microMessages = listOf(
-                    "Même 3 petites minutes de lecture suffisent pour garder l'esprit alerte. Prêt pour une fiche rapide de $grade ?",
-                    "Pas besoin de faire de longues heures. Un coup d'œil à un résumé clé aujourd'hui, et c'est validé !",
-                    "Un seul exercice résolu aujourd'hui te donne une longueur d'avance. Fais un tour rapide !"
-                )
-                GeneratedMessage(
-                    title = "$greeting Un petit pas rapide",
-                    body = microMessages.random(),
-                    targetDocId = sampleDoc?.id
-                )
-            }
-
-            "NO_GUILT" -> {
-                val noGuiltMessages = listOf(
-                    "Pas d'inquiétude si tu étais occupé ces derniers temps. BiblioBF est là dès que tu veux reprendre en douceur.",
-                    "Aucune pression, chacun avance à son rythme. Viens jeter un œil quand tu as un moment libre.",
-                    "La reprise se fait pas à pas. Reviens découvrir une fiche simplifiée pour ta classe de $grade."
-                )
-                GeneratedMessage(
-                    title = "Reprends à ton rythme",
-                    body = noGuiltMessages.random(),
-                    targetDocId = sampleDoc?.id
-                )
-            }
-
-            "CURIOSITY" -> {
-                val docTitle = sampleDoc?.title ?: "Épreuve type de $grade"
-                val curiosityMessages = listOf(
-                    "Savais-tu qu'une astuce clé permet de gagner des points précieux en ${sampleDoc?.subject ?: "examen"} ? Découvre-la dans « $docTitle ».",
-                    "Une nouvelle ressource commentée vient d'être mise en avant pour le niveau $grade.",
-                    "Un exercice souvent posé aux examens vient d'être partagé. Saurais-tu le résoudre ?"
-                )
-                GeneratedMessage(
-                    title = "Le savais-tu ?",
-                    body = curiosityMessages.random(),
-                    targetDocId = sampleDoc?.id
-                )
-            }
-
-            "PEER_MOMENTUM" -> {
-                GeneratedMessage(
-                    title = "Dynamique de classe",
-                    body = "Plusieurs élèves de $grade révisent actuellement leurs annales sur BiblioBF. Rejoins le mouvement !",
-                    targetDocId = sampleDoc?.id
-                )
-            }
-
-            "AI_HELP" -> {
-                GeneratedMessage(
-                    title = "Besoin d'un coup de pouce ?",
-                    body = "Un problème ou un devoir difficile en cours ? Pose ta question à l'assistant pour une explication claire et bienveillante.",
-                    targetDocId = sampleDoc?.id
-                )
-            }
-
-            "ASPIRATION" -> {
-                val aspirationMessages = listOf(
-                    "Chaque notion comprise aujourd'hui construit ta réussite au diplôme. Tu en es capable $firstName !",
-                    "Rappelle-toi tes objectifs pour la fin de l'année. Une petite lecture aujourd'hui fait toute la différence.",
-                    "L'excellence est une habitude qui se construit un jour à la fois. Continue tes progrès !"
-                )
-                GeneratedMessage(
-                    title = "Cap sur tes objectifs",
-                    body = aspirationMessages.random(),
-                    targetDocId = sampleDoc?.id
-                )
-            }
-
-            else -> {
-                GeneratedMessage(
-                    title = "$greeting Prêt pour réviser ?",
-                    body = "Découvre les sujets et résumés préparés pour la classe de $grade.",
-                    targetDocId = sampleDoc?.id
-                )
-            }
+    private fun mapToUiNotificationType(category: String): String {
+        return when (category) {
+            "NEW_DOCUMENT", "RECOMMENDATION" -> "RECOMMENDATION"
+            "MOTIVATION", "GOALS" -> "STREAK"
+            "IMPORTANT" -> "LEVEL_UPDATE"
+            else -> "SYSTEM"
         }
     }
 

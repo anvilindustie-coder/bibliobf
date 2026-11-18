@@ -150,6 +150,49 @@ object NotificationManagerHelper {
     }
 
     /**
+     * Routes a notification cleanly:
+     * - When the user is actively inside the app: displays an in-app floating popup banner.
+     * - When the app is closed or backgrounded (or [forceSystem] is true): displays an Android system notification.
+     */
+    fun deliverNotification(
+        context: Context,
+        uniqueId: String,
+        title: String,
+        message: String,
+        category: String = "SYSTEM",
+        targetDocId: String? = null,
+        forceSystem: Boolean = false
+    ) {
+        if (uniqueId.isNotBlank() && hasNotificationBeenShownOnDevice(context, uniqueId) && !forceSystem) {
+            return
+        }
+
+        if (!forceSystem && AppForegroundTracker.isInForeground) {
+            InAppNotificationPopupManager.enqueueBanner(
+                InAppNotificationBanner(
+                    id = uniqueId.ifBlank { "inapp_${System.currentTimeMillis()}" },
+                    title = title,
+                    message = message,
+                    category = category,
+                    targetDocId = targetDocId
+                )
+            )
+            if (uniqueId.isNotBlank()) {
+                markNotificationAsShownOnDevice(context, uniqueId)
+            }
+        } else {
+            sendSystemNotification(
+                context = context,
+                uniqueId = uniqueId.takeIf { it.isNotBlank() && !forceSystem },
+                title = title,
+                message = message,
+                category = category,
+                targetDocId = targetDocId
+            )
+        }
+    }
+
+    /**
      * Seeds initial study reminders and triggers a welcoming study notification.
      */
     suspend fun setupInitialStudyReminders(

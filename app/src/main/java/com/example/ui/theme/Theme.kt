@@ -132,12 +132,10 @@ fun MyApplicationTheme(
         LocalMinimumInteractiveComponentSize provides minTouchTarget,
         androidx.compose.ui.platform.LocalLayoutDirection provides layoutDirection
     ) {
-        androidx.compose.runtime.key(currentLang) {
-            MaterialTheme(
-                colorScheme = colorScheme,
-                typography = Typography,
-                content = content
-            )
-        }
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
     }
 }

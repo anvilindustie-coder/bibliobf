@@ -1,10 +1,13 @@
 package com.example.ui.screens.admin
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -39,13 +42,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.AiDocClassifier
 import com.example.data.model.AdminBatchPdfItem
 import com.example.data.model.AdminOverviewStats
 import com.example.data.model.AdminUserSummary
+import com.example.data.model.CorrectionJsonHelper
+import com.example.data.model.DocumentCorrectionItem
 import com.example.data.model.DocumentEntity
 import com.example.data.model.EducationTaxonomy
+import com.example.data.model.PendingCorrectionUpload
 import com.example.data.model.SubjectEntity
 import com.example.data.model.UserEntity
 import com.example.data.repository.BibliobfRepository
@@ -55,12 +62,18 @@ import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.StudentAvatar
 import com.example.ui.theme.*
+import com.example.util.DocumentEdgeCropper
 import com.example.util.PdfThumbnailHelper
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
 import java.util.Locale
+import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -3257,16 +3270,21 @@ fun AdminDashboardScreen(
             availableSubjects = availableSubjectNames,
             isDark = isDark,
             isSaving = isSavingDocEdit,
-            onSave = { updatedDoc ->
+            onSave = { updatedDoc, pendingCorrections ->
                 isSavingDocEdit = true
                 coroutineScope.launch {
-                    repository.adminUpdateDocument(updatedDoc)
-                    isSavingDocEdit = false
-                    documentToEdit = null
-                    snackbarHostState.showSnackbar("Document « ${updatedDoc.title} » mis à jour et appliqué pour tous les élèves !")
+                    try {
+                        repository.adminUpdateDocument(updatedDoc, pendingCorrections)
+                        documentToEdit = null
+                        snackbarHostState.showSnackbar("Document « ${updatedDoc.title} » mis à jour et synchronisé sur le cloud !")
+                    } catch (e: Exception) {
+                        snackbarHostState.showSnackbar("Erreur lors de la mise à jour : ${e.message ?: "réessaie"}")
+                    } finally {
+                        isSavingDocEdit = false
+                    }
                 }
             },
-            onDismiss = { documentToEdit = null }
+            onDismiss = { if (!isSavingDocEdit) documentToEdit = null }
         )
     }
 
@@ -3764,6 +3782,26 @@ private fun BatchPdfItemCard(
 // =========================================================================
 // ADMIN EDIT PUBLISHED DOCUMENT DIALOG
 // =========================================================================
+private fun Context.findAdminActivity(): Activity? {
+    var currentContext = this
+    while (currentContext is ContextWrapper) {
+        if (currentContext is Activity) return currentContext
+        currentContext = currentContext.baseContext
+    }
+    return null
+}
+
+private fun createAdminTempCameraUri(ctx: Context): Uri {
+    val tempDir = File(ctx.cacheDir, "camera_temp")
+    if (!tempDir.exists()) tempDir.mkdirs()
+    val tempFile = File(tempDir, "admin_corr_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+    return FileProvider.getUriForFile(
+        ctx,
+        "${ctx.packageName}.fileprovider",
+        tempFile
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminEditDocumentDialog(
@@ -3771,9 +3809,12 @@ fun AdminEditDocumentDialog(
     availableSubjects: List<String>,
     isDark: Boolean,
     isSaving: Boolean,
-    onSave: (DocumentEntity) -> Unit,
+    onSave: (DocumentEntity, List<PendingCorrectionUpload>) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
     var title by remember(doc.id) { mutableStateOf(doc.title) }
     var gradeLevel by remember(doc.id) { mutableStateOf(doc.gradeLevel) }
     var subject by remember(doc.id) { mutableStateOf(doc.subject) }
@@ -3785,14 +3826,178 @@ fun AdminEditDocumentDialog(
     var description by remember(doc.id) { mutableStateOf(doc.description) }
     var isHidden by remember(doc.id) { mutableStateOf(doc.isHidden) }
 
+    val existingCorrections = remember(doc.id) {
+        mutableStateListOf<DocumentCorrectionItem>().apply {
+            addAll(CorrectionJsonHelper.parseCorrections(doc.correctionsJson))
+        }
+    }
+    val pendingCorrections = remember(doc.id) {
+        mutableStateListOf<PendingCorrectionUpload>()
+    }
+    var activeAppendPendingId by remember(doc.id) { mutableStateOf<String?>(null) }
+    var tempCameraUri by remember(doc.id) { mutableStateOf<Uri?>(null) }
+    var correctionStatusHint by remember(doc.id) { mutableStateOf<String?>(null) }
+
+    fun appendOrAddCorrectionImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val appendId = activeAppendPendingId
+        activeAppendPendingId = null
+        if (appendId != null) {
+            val idx = pendingCorrections.indexOfFirst { it.id == appendId }
+            if (idx >= 0) {
+                val existing = pendingCorrections[idx]
+                pendingCorrections[idx] = existing.copy(imageUris = existing.imageUris + uris)
+                correctionStatusHint = "${uris.size} photo(s) ajoutée(s) au corrigé."
+                return
+            }
+        }
+        val nextNum = existingCorrections.size + pendingCorrections.size + 1
+        pendingCorrections.add(
+            PendingCorrectionUpload(
+                id = "admin_corr_${System.currentTimeMillis()}_${(100..999).random()}",
+                title = "Corrigé $nextNum",
+                isPdf = false,
+                imageUris = uris
+            )
+        )
+        correctionStatusHint = "Corrigé ($nextNum) ajouté avec ${uris.size} photo(s)."
+    }
+
+    val correctionPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                var name = "Corrige.pdf"
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex != -1 && cursor.moveToFirst()) {
+                        name = cursor.getString(nameIndex)
+                    }
+                }
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val isValidPdf = bytes != null && bytes.size >= 4 &&
+                    bytes[0] == '%'.code.toByte() &&
+                    bytes[1] == 'P'.code.toByte() &&
+                    bytes[2] == 'D'.code.toByte() &&
+                    bytes[3] == 'F'.code.toByte()
+                if (!isValidPdf || bytes == null) {
+                    withContext(Dispatchers.Main) {
+                        correctionStatusHint = "Le fichier sélectionné n'est pas un PDF valide."
+                    }
+                    return@launch
+                }
+                withContext(Dispatchers.Main) {
+                    val nextNum = existingCorrections.size + pendingCorrections.size + 1
+                    val cleanTitle = name.removeSuffix(".pdf").removeSuffix(".PDF")
+                        .replace("_", " ").replace("-", " ").trim()
+                    pendingCorrections.add(
+                        PendingCorrectionUpload(
+                            id = "admin_corr_${System.currentTimeMillis()}_${(100..999).random()}",
+                            title = cleanTitle.ifBlank { "Corrigé $nextNum" },
+                            isPdf = true,
+                            pdfFileName = name,
+                            pdfBytes = bytes
+                        )
+                    )
+                    correctionStatusHint = "Corrigé PDF « $name » prêt à être enregistré."
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    correctionStatusHint = "Impossible de lire le PDF du corrigé."
+                }
+            }
+        }
+    }
+
+    val correctionMultiImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        appendOrAddCorrectionImages(uris)
+    }
+
+    val correctionCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val camUri = tempCameraUri
+        if (success && camUri != null) {
+            coroutineScope.launch {
+                val cropped = DocumentEdgeCropper.autoDetectAndCrop(context, camUri)
+                appendOrAddCorrectionImages(listOf(cropped))
+            }
+        } else {
+            activeAppendPendingId = null
+        }
+    }
+
+    val scannerOptions = remember {
+        GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(30)
+            .setResultFormats(
+                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+                GmsDocumentScannerOptions.RESULT_FORMAT_PDF
+            )
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+    }
+    val scannerClient = remember { GmsDocumentScanning.getClient(scannerOptions) }
+
+    val correctionScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pages = scanResult?.pages?.map { it.imageUri } ?: emptyList()
+            if (pages.isNotEmpty()) {
+                appendOrAddCorrectionImages(pages)
+            } else {
+                activeAppendPendingId = null
+            }
+        } else {
+            activeAppendPendingId = null
+        }
+    }
+
+    fun launchAdminCorrectionScanner() {
+        val activity = context.findAdminActivity()
+        if (activity != null) {
+            scannerClient.getStartScanIntent(activity)
+                .addOnSuccessListener { intentSender ->
+                    correctionScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }
+                .addOnFailureListener {
+                    val uri = createAdminTempCameraUri(context)
+                    tempCameraUri = uri
+                    correctionCameraLauncher.launch(uri)
+                }
+        } else {
+            val uri = createAdminTempCameraUri(context)
+            tempCameraUri = uri
+            correctionCameraLauncher.launch(uri)
+        }
+    }
+
+    val correctionCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            launchAdminCorrectionScanner()
+        } else {
+            activeAppendPendingId = null
+            correctionStatusHint = "Autorisation caméra requise pour scanner un corrigé."
+        }
+    }
+
     var isGradeExpanded by remember { mutableStateOf(false) }
     var isSubjectExpanded by remember { mutableStateOf(false) }
     var isDocTypeExpanded by remember { mutableStateOf(false) }
     var isCategoryExpanded by remember { mutableStateOf(false) }
 
     val gradeLevels = EducationTaxonomy.GRADE_LEVELS
-    val docTypes = listOf("Sujet", "Corrigé", "Cours", "Exercices", "Devoir", "Fiche", "Examen Blanc", "Livre")
-    val categories = listOf("BEPC", "BAC", "Composition", "Concours", "National", "Général")
+    val docTypes = listOf("Sujet", "Corrigé", "Cours", "Exercices", "Devoir", "Fiche", "Examen Blanc", "Livre", "Roman")
+    val categories = listOf("BEPC", "BAC", "Composition", "Concours", "National", "Général") + EducationTaxonomy.NOVEL_GENRES
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
@@ -3807,7 +4012,7 @@ fun AdminEditDocumentDialog(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 480.dp),
+                    .heightIn(max = 500.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
@@ -3900,7 +4105,7 @@ fun AdminEditDocumentDialog(
                             expanded = isDocTypeExpanded,
                             onDismissRequest = { isDocTypeExpanded = false }
                         ) {
-                            docTypes.forEach { dt ->
+                            docTypes.distinct().forEach { dt ->
                                 DropdownMenuItem(
                                     text = { Text(dt, fontWeight = if (dt == docType) FontWeight.Bold else FontWeight.Normal) },
                                     onClick = {
@@ -3931,7 +4136,7 @@ fun AdminEditDocumentDialog(
                             expanded = isCategoryExpanded,
                             onDismissRequest = { isCategoryExpanded = false }
                         ) {
-                            categories.forEach { cat ->
+                            categories.distinct().forEach { cat ->
                                 DropdownMenuItem(
                                     text = { Text(cat, fontWeight = if (cat == category) FontWeight.Bold else FontWeight.Normal) },
                                     onClick = {
@@ -3991,6 +4196,256 @@ fun AdminEditDocumentDialog(
                     )
                 }
 
+                // Corrigés associés (Gestion Admin complète & Sync Cloud)
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (existingCorrections.isNotEmpty() || pendingCorrections.isNotEmpty()) {
+                            ElectricBluePrimary.copy(alpha = 0.08f)
+                        } else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (existingCorrections.isNotEmpty() || pendingCorrections.isNotEmpty()) {
+                                ElectricBlueGlow.copy(alpha = 0.35f)
+                            } else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.FactCheck,
+                                    contentDescription = null,
+                                    tint = ElectricBlueGlow,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Corrigé(s) du document (${existingCorrections.size + pendingCorrections.size})",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Intégrez ou modifiez un corrigé accessible à tous via le cloud",
+                                        fontSize = 11.sp,
+                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { correctionPdfLauncher.launch("application/pdf") },
+                                    enabled = !isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_admin_add_correction_pdf")
+                                ) {
+                                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("+ PDF", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        activeAppendPendingId = null
+                                        val hasCam = androidx.core.content.ContextCompat.checkSelfPermission(
+                                            context,
+                                            android.Manifest.permission.CAMERA
+                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                        if (hasCam) {
+                                            launchAdminCorrectionScanner()
+                                        } else {
+                                            correctionCameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                        }
+                                    },
+                                    enabled = !isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_admin_add_correction_scanner")
+                                ) {
+                                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("+ Scanner", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        activeAppendPendingId = null
+                                        correctionMultiImageLauncher.launch("image/*")
+                                    },
+                                    enabled = !isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_admin_add_correction_gallery")
+                                ) {
+                                    Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("+ Galerie", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
+
+                            if (!correctionStatusHint.isNullOrBlank()) {
+                                Text(
+                                    text = correctionStatusHint ?: "",
+                                    fontSize = 11.sp,
+                                    color = ElectricBlueGlow,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            existingCorrections.forEachIndexed { idx, corr ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (corr.isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.Collections,
+                                                contentDescription = null,
+                                                tint = if (corr.isPdf) BibliobfRed else AcademicBluePrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            OutlinedTextField(
+                                                value = corr.title,
+                                                onValueChange = { newTitle ->
+                                                    existingCorrections[idx] = corr.copy(title = newTitle)
+                                                },
+                                                label = { Text("Corrigé publié ${idx + 1}", fontSize = 10.sp) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { existingCorrections.removeAt(idx) },
+                                                enabled = !isSaving,
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    contentDescription = "Supprimer le corrigé",
+                                                    tint = BibliobfRed
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = if (corr.isPdf) "PDF en ligne • ${corr.effectivePageCount} page(s)" else "Photos en ligne • ${corr.effectivePageCount} page(s)",
+                                            fontSize = 10.5.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            pendingCorrections.forEachIndexed { idx, item ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, AcademicBluePrimary.copy(alpha = 0.4f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (item.isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.Collections,
+                                                contentDescription = null,
+                                                tint = AcademicBluePrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            OutlinedTextField(
+                                                value = item.title,
+                                                onValueChange = { newTitle ->
+                                                    pendingCorrections[idx] = item.copy(title = newTitle)
+                                                },
+                                                label = { Text("Nouveau corrigé ${idx + 1}", fontSize = 10.sp) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { pendingCorrections.removeAt(idx) },
+                                                enabled = !isSaving,
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    contentDescription = "Retirer le nouveau corrigé",
+                                                    tint = BibliobfRed
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val infoText = if (item.isPdf) {
+                                                val ko = ((item.pdfBytes?.size ?: 0) / 1024).coerceAtLeast(1)
+                                                "Nouveau PDF • $ko Ko (envoi au cloud)"
+                                            } else {
+                                                "${item.imageUris.size} photo(s) prête(s) pour envoi cloud"
+                                            }
+                                            Text(
+                                                text = infoText,
+                                                fontSize = 10.5.sp,
+                                                color = AcademicBluePrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (!item.isPdf) {
+                                                TextButton(
+                                                    onClick = {
+                                                        activeAppendPendingId = item.id
+                                                        correctionMultiImageLauncher.launch("image/*")
+                                                    },
+                                                    enabled = !isSaving
+                                                ) {
+                                                    Text("+ Photos", fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Masquage / Visibilité
                 item {
                     Surface(
@@ -4031,6 +4486,11 @@ fun AdminEditDocumentDialog(
             Button(
                 onClick = {
                     val parsedYear = yearText.trim().toIntOrNull() ?: doc.year
+                    val serializedExisting = if (existingCorrections.isEmpty()) {
+                        null
+                    } else {
+                        CorrectionJsonHelper.serializeCorrections(existingCorrections)
+                    }
                     val updated = doc.copy(
                         title = title.trim(),
                         gradeLevel = gradeLevel,
@@ -4042,16 +4502,19 @@ fun AdminEditDocumentDialog(
                         authorName = authorName.trim(),
                         description = description.trim(),
                         isHidden = isHidden,
+                        correctionsJson = serializedExisting,
                         contentKeywords = "${title.trim()} $subject $gradeLevel $category $docType ${authorName.trim()}"
                     )
-                    onSave(updated)
+                    onSave(updated, pendingCorrections.toList())
                 },
                 enabled = !isSaving && title.isNotBlank()
             ) {
                 if (isSaving) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Enregistrement...", fontWeight = FontWeight.Bold)
                 } else {
-                    Text("Enregistrer les modifications", fontWeight = FontWeight.Bold)
+                    Text("Enregistrer et publier", fontWeight = FontWeight.Bold)
                 }
             }
         },

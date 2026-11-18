@@ -98,6 +98,11 @@ fun BibliobfNavGraph(
         currentRoute == Screen.Auth.route ||
         currentRoute.startsWith("auth") ||
         currentRoute == Screen.ProfileSetup.route
+
+    LaunchedEffect(isAuthOrOnboardingRoute) {
+        com.example.util.AppForegroundTracker.setRouteEligibleForPopup(!isAuthOrOnboardingRoute)
+    }
+
     val canShowBadgeCelebration = newlyUnlockedBadge != null &&
         !isHomePopupActive &&
         sharedUris.isEmpty() &&
@@ -696,6 +701,22 @@ fun BibliobfNavGraph(
                     )
                 }
             }
+
+            com.example.ui.components.InAppNotificationBannerOverlay(
+                visibleOnCurrentRoute = !isAuthOrOnboardingRoute && !isHomePopupActive && sharedUris.isEmpty(),
+                onOpenNotification = { banner ->
+                    val docId = banner.targetDocId
+                    if (!docId.isNullOrBlank()) {
+                        navController.navigate(Screen.DocumentDetail.createRoute(docId)) {
+                            launchSingleTop = true
+                        }
+                    } else {
+                        navController.navigate(Screen.Notifications.route) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            )
         }
     }
 

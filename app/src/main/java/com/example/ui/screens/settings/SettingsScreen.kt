@@ -81,36 +81,47 @@ fun SettingsScreen(
     val userSettingsFlow = remember(userId) { repository.getUserSettings(userId) }
     val currentSettings by userSettingsFlow.collectAsStateWithLifecycle(initialValue = null)
 
-    // Local mutable state copy for settings
-    var settingsState by remember {
-        mutableStateOf(UserSettingsEntity(userId = userId))
+    // Local mutable state copy for settings — aligned with LanguageState.currentLanguage
+    var settingsState by remember(userId) {
+        mutableStateOf(
+            UserSettingsEntity(
+                userId = userId,
+                language = LanguageState.currentLanguage
+            )
+        )
     }
 
-    LaunchedEffect(currentSettings) {
-        currentSettings?.let {
-            settingsState = it
-            // Sync accessibility and language, but preserve user's active themeMode unless explicitly changed in Appearance settings
-            ThemeState.applyTextSize(it.textSize)
-            ThemeState.highContrast = it.highContrast
-            ThemeState.reduceAnimations = it.reduceAnimations
-            ThemeState.largeTouchTargets = it.largeTouchTargets
-            ThemeState.ttsSpeed = it.ttsVoiceSpeed
+    LaunchedEffect(currentSettings, userId) {
+        val loaded = currentSettings
+        if (loaded != null) {
+            settingsState = loaded
+            ThemeState.applyTextSize(loaded.textSize)
+            ThemeState.highContrast = loaded.highContrast
+            ThemeState.reduceAnimations = loaded.reduceAnimations
+            ThemeState.largeTouchTargets = loaded.largeTouchTargets
+            ThemeState.ttsSpeed = loaded.ttsVoiceSpeed
             ThemeState.ttsEnabled = true
-            LanguageState.setLanguage(it.language, context)
+            if (loaded.language != LanguageState.currentLanguage) {
+                LanguageState.setLanguage(loaded.language, context, explicit = true, userId = userId)
+            }
+        } else {
+            val activeLang = LanguageState.getPersistedLanguageForUser(context, userId)
+            settingsState = settingsState.copy(userId = userId, language = activeLang)
         }
     }
 
     fun saveSettings(newSettings: UserSettingsEntity) {
-        settingsState = newSettings
-        LanguageState.setLanguage(newSettings.language, context)
-        ThemeState.applyThemeMode(newSettings.themeMode, systemInDark)
-        ThemeState.applyTextSize(newSettings.textSize)
-        ThemeState.highContrast = newSettings.highContrast
-        ThemeState.reduceAnimations = newSettings.reduceAnimations
-        ThemeState.largeTouchTargets = newSettings.largeTouchTargets
-        ThemeState.ttsSpeed = newSettings.ttsVoiceSpeed
-        coroutineScope.launch {
-            repository.saveUserSettings(newSettings)
+        val normalized = newSettings.copy(userId = userId)
+        settingsState = normalized
+        LanguageState.setLanguage(normalized.language, context, explicit = true, userId = userId)
+        ThemeState.applyThemeMode(normalized.themeMode, systemInDark)
+        ThemeState.applyTextSize(normalized.textSize)
+        ThemeState.highContrast = normalized.highContrast
+        ThemeState.reduceAnimations = normalized.reduceAnimations
+        ThemeState.largeTouchTargets = normalized.largeTouchTargets
+        ThemeState.ttsSpeed = normalized.ttsVoiceSpeed
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            repository.saveUserSettings(normalized)
         }
     }
 
@@ -645,7 +656,7 @@ fun SettingsScreen(
     // LANGUAGE DIALOG
     if (showLanguageDialog) {
         LanguageSettingsDialog(
-            currentLang = settingsState.language,
+            currentLang = LanguageState.currentLanguage,
             isDark = isDark,
             onSelectLang = { lang ->
                 val updated = settingsState.copy(language = lang)
@@ -1410,12 +1421,12 @@ fun SmartNotificationsSettingsDialog(
                         Text("Catégories autorisées :", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ElectricBlueGlow)
                         Spacer(modifier = Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SettingCheckboxRow("📚 Rappels d'étude (selon vos cours)", studyReminders) { studyReminders = it }
-                            SettingCheckboxRow("💪 Motivation & Encouragements", motivation) { motivation = it }
-                            SettingCheckboxRow("📖 Recommandations personnalisées", recommendations) { recommendations = it }
-                            SettingCheckboxRow("🎯 Rappel d'objectifs hebdomadaires", goals) { goals = it }
-                            SettingCheckboxRow("👥 Activités & Communauté", community) { community = it }
-                            SettingCheckboxRow("📢 Informations importantes & examens", important) { important = it }
+                            SettingCheckboxRow("Rappels d'étude (selon vos cours)", studyReminders, Icons.Filled.MenuBook) { studyReminders = it }
+                            SettingCheckboxRow("Motivation & Encouragements", motivation, Icons.Filled.TrendingUp) { motivation = it }
+                            SettingCheckboxRow("Recommandations personnalisées", recommendations, Icons.Filled.AutoStories) { recommendations = it }
+                            SettingCheckboxRow("Rappel d'objectifs hebdomadaires", goals, Icons.Filled.Flag) { goals = it }
+                            SettingCheckboxRow("Activités & Communauté", community, Icons.Filled.Groups) { community = it }
+                            SettingCheckboxRow("Informations importantes & examens", important, Icons.Filled.Campaign) { important = it }
                         }
                     }
 
@@ -1567,6 +1578,7 @@ fun SmartNotificationsSettingsDialog(
 fun SettingCheckboxRow(
     title: String,
     checked: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -1578,6 +1590,15 @@ fun SettingCheckboxRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        if (icon != null) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ElectricBlueGlow,
+                modifier = Modifier.size(16.dp)
+            )
+        }
         Spacer(modifier = Modifier.width(6.dp))
         Text(text = title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
     }
@@ -2601,7 +2622,7 @@ fun LanguageSettingsDialog(
     onSelectLang: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selected by remember { mutableStateOf(currentLang) }
+    var selected by remember(currentLang) { mutableStateOf(LanguageState.normalizeSupportedCode(currentLang)) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {

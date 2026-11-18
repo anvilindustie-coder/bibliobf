@@ -325,7 +325,7 @@ fun AuthScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Aucune connexion Internet",
+                                text = "Hors-ligne ou signal très faible",
                                 color = Color(0xFFEF4444),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold
@@ -333,9 +333,9 @@ fun AuthScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isSignUp)
-                                    "La création de compte est impossible hors-ligne. Une connexion Internet est requise pour s'inscrire."
+                                    "Une connexion Internet (même faible) est nécessaire pour créer un nouveau compte scolaire."
                                 else
-                                    "La connexion est impossible hors-ligne. Une connexion Internet est requise pour continuer.",
+                                    "Connexion absente ou instable. Un compte déjà enregistré sur cet appareil reste accessible hors-ligne.",
                                 color = if (isDark) Color(0xFFFCA5A5) else Color(0xFF991B1B),
                                 fontSize = 11.5.sp,
                                 lineHeight = 16.sp

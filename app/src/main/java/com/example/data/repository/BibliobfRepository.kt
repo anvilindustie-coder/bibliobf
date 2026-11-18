@@ -12,6 +12,7 @@ import com.example.util.NotificationManagerHelper
 import com.example.util.OcrScannerHelper
 import com.example.util.PdfStorageManager
 import com.example.util.PdfThumbnailHelper
+import com.example.util.SmartNotificationManager
 import com.example.util.UserStatsCloudPersistence
 import java.io.File
 import java.io.FileOutputStream
@@ -44,7 +45,8 @@ class BibliobfRepository(
     private val studyStatsDao: StudyStatsDao? = null,
     private val astuceDao: AstuceDao? = null,
     private val context: Context? = null,
-    private val dailyActivityDao: DailyActivityDao? = null
+    private val dailyActivityDao: DailyActivityDao? = null,
+    private val firebaseService: com.example.data.firebase.FirebaseService? = null
 ) {
     companion object {
         private const val TAG = "BibliobfRepository"
@@ -156,6 +158,7 @@ class BibliobfRepository(
 
     suspend fun saveUserSettings(settings: UserSettingsEntity) = withContext(Dispatchers.IO) {
         userSettingsDao?.saveUserSettings(settings)
+        com.example.ui.i18n.LanguageState.saveUserLanguageBackup(context, settings.userId, settings.language)
     }
 
     suspend fun setNotificationsEnabled(userId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -179,7 +182,14 @@ class BibliobfRepository(
     }
 
     suspend fun setLanguage(userId: String, language: String) = withContext(Dispatchers.IO) {
-        userSettingsDao?.setLanguage(userId, language)
+        val cleanLang = com.example.ui.i18n.LanguageState.normalizeSupportedCode(language)
+        val existing = userSettingsDao?.getUserSettingsDirect(userId)
+        if (existing == null) {
+            userSettingsDao?.saveUserSettings(UserSettingsEntity(userId = userId, language = cleanLang))
+        } else {
+            userSettingsDao?.setLanguage(userId, cleanLang)
+        }
+        com.example.ui.i18n.LanguageState.saveUserLanguageBackup(context, userId, cleanLang)
     }
 
     fun getNotificationLogs(userId: String): Flow<List<SentNotificationLogEntity>> {
@@ -315,25 +325,72 @@ class BibliobfRepository(
                 return@withContext lastSyncedCount
             }
             try {
-                Log.d(TAG, "Triggering cloud synchronization from Supabase...")
-                // Purge legacy seed/mock/test documents from Room local DB
+                Log.d(TAG, "Triggering dual-cloud synchronization (Supabase + Firestore)...")
                 documentDao.deleteTestAndJunkDocuments()
                 com.example.data.seed.DatabaseSeeder.purgeSeededNovels(documentDao)
 
-                val cloudDocs = supabaseService?.fetchAndClassifyCloudDocuments() ?: emptyList()
-                val downloads = interactionDao.getAllDownloadsDirect()
-                val downloadedIds = downloads.mapTo(HashSet()) { it.docId }
-                val cloudIds = cloudDocs.mapTo(HashSet()) { it.id }
-
-                // Reconcile: remove local documents that are no longer in cloud AND not downloaded by user
-                val localDocIds = documentDao.getAllDocumentIds()
-                for (localId in localDocIds) {
-                    if (localId !in cloudIds && localId !in downloadedIds) {
-                        documentDao.deleteDocumentById(localId)
-                    }
+                val supaDocs = try {
+                    supabaseService?.fetchAndClassifyCloudDocuments() ?: emptyList()
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val fireDocs = try {
+                    firebaseService?.fetchCloudDocuments() ?: emptyList()
+                } catch (_: Throwable) {
+                    emptyList()
                 }
 
+                // Merge documents from Supabase and Firestore preferring richer corrigés/images/URLs
+                val mergedCloudMap = linkedMapOf<String, DocumentEntity>()
+                for (d in supaDocs) {
+                    mergedCloudMap[d.id] = d
+                }
+                for (fd in fireDocs) {
+                    val existing = mergedCloudMap[fd.id]
+                    if (existing == null) {
+                        mergedCloudMap[fd.id] = fd
+                    } else {
+                        val existingHasCorr = !existing.correctionsJson.isNullOrBlank()
+                        val fireHasCorr = !fd.correctionsJson.isNullOrBlank()
+                        val bestCorr = when {
+                            fireHasCorr && !existingHasCorr -> fd.correctionsJson
+                            existingHasCorr -> existing.correctionsJson
+                            else -> fd.correctionsJson
+                        }
+                        val bestImages = if (!existing.imageUrisJson.isNullOrBlank()) existing.imageUrisJson else fd.imageUrisJson
+                        val bestPdf = if (!existing.pdfUrl.isNullOrBlank()) existing.pdfUrl else fd.pdfUrl
+                        val bestCover = if (!existing.coverUrl.isNullOrBlank()) existing.coverUrl else fd.coverUrl
+                        mergedCloudMap[fd.id] = existing.copy(
+                            title = existing.title.ifBlank { fd.title },
+                            description = existing.description.ifBlank { fd.description },
+                            subject = existing.subject.ifBlank { fd.subject },
+                            gradeLevel = existing.gradeLevel.ifBlank { fd.gradeLevel },
+                            docType = existing.docType.ifBlank { fd.docType },
+                            category = existing.category.ifBlank { fd.category },
+                            downloadCount = maxOf(existing.downloadCount, fd.downloadCount),
+                            readCount = maxOf(existing.readCount, fd.readCount),
+                            pdfUrl = bestPdf,
+                            coverUrl = bestCover,
+                            imageUrisJson = bestImages,
+                            correctionsJson = bestCorr
+                        )
+                    }
+                }
+                val cloudDocs = mergedCloudMap.values.toList()
+
                 if (cloudDocs.isNotEmpty()) {
+                    val downloads = interactionDao.getAllDownloadsDirect()
+                    val downloadedIds = downloads.mapTo(HashSet()) { it.docId }
+                    val cloudIds = cloudDocs.mapTo(HashSet()) { it.id }
+
+                    // Reconcile local docs only when we actually received authoritative cloud catalog
+                    val localDocIds = documentDao.getAllDocumentIds()
+                    for (localId in localDocIds) {
+                        if (localId !in cloudIds && localId !in downloadedIds) {
+                            documentDao.deleteDocumentById(localId)
+                        }
+                    }
+
                     val mergedDocs = cloudDocs.map { cloudDoc ->
                         val localDownloadsCount = interactionDao.getDownloadsCountForDocDirect(cloudDoc.id)
                         val localRatingAvg = interactionDao.getAverageRating(cloudDoc.id)
@@ -353,14 +410,14 @@ class BibliobfRepository(
                     }
                     documentDao.insertDocuments(mergedDocs)
                     reconcilePendingRequestsWithDocuments(mergedDocs)
-                    Log.d(TAG, "Successfully upserted ${mergedDocs.size} documents from Supabase to Room cache.")
+                    Log.d(TAG, "Successfully upserted ${mergedDocs.size} documents from dual-cloud to Room cache.")
                 }
                 _networkErrorState.value = null
                 lastCloudSyncAtMs = System.currentTimeMillis()
                 lastSyncedCount = cloudDocs.size
                 cloudDocs.size
             } catch (e: Exception) {
-                val err = "Aucune connexion Internet. Mode hors-ligne actif."
+                val err = "Connexion lente ou hors-ligne."
                 Log.w(TAG, "Cloud sync failed or offline: ${e.message}")
                 _networkErrorState.value = err
                 0
@@ -638,6 +695,14 @@ class BibliobfRepository(
             updatedAt = System.currentTimeMillis()
         )
         dao.insertOrUpdate(entry)
+        val ctx = context
+        if (ctx != null) {
+            UserStatsCloudPersistence.mergeDailyActivityMap(ctx, userId, mapOf(dayKey to computedMinutes))
+        }
+    }
+
+    fun getAllDailyActivitiesForUser(userId: String): Flow<List<DailyActivityEntity>> {
+        return dailyActivityDao?.observeAllActivityForUser(userId) ?: flowOf(emptyList())
     }
 
     // -------------------------------------------------------------
@@ -711,10 +776,11 @@ class BibliobfRepository(
 
     private suspend fun syncFavoritesToCloud(userId: String) = withContext(Dispatchers.IO) {
         try {
-            val user = userDao.getUserDirect(userId) ?: return@withContext
             val favs = interactionDao.getUserFavoriteDocIdsDirect(userId)
-            val notes = if (user.password.isNotBlank()) "pwd:${user.password}|favs:${favs.joinToString(",")}" else "favs:${favs.joinToString(",")}"
-            supabaseService?.syncProfile(user, extraNotes = notes)
+            if (context != null) {
+                UserStatsCloudPersistence.saveFavoriteDocIds(context, userId, favs)
+            }
+            persistAndSyncUserStatsSnapshot(userId)
         } catch (e: Exception) {
             Log.w(TAG, "Sync favorites to cloud failed: ${e.message}")
         }
@@ -801,13 +867,14 @@ class BibliobfRepository(
     private suspend fun processPendingCorrections(
         appContext: Context?,
         docId: String,
-        corrections: List<PendingCorrectionUpload>
+        corrections: List<PendingCorrectionUpload>,
+        startIndex: Int = 0
     ): String? {
         if (corrections.isEmpty()) return null
         val processedItems = mutableListOf<DocumentCorrectionItem>()
         corrections.forEachIndexed { idx, pending ->
-            val corrIndex = idx + 1
-            val corrId = "${docId}_corr_$corrIndex"
+            val corrIndex = startIndex + idx + 1
+            val corrId = "${docId}_corr_${System.currentTimeMillis().toString().takeLast(5)}_$corrIndex"
             val corrTitle = pending.title.trim().ifBlank { "Corrigé $corrIndex" }
             if (pending.isPdf) {
                 val pdfBytes = pending.pdfBytes
@@ -1016,9 +1083,12 @@ class BibliobfRepository(
         syncAndRefreshBadges(userId)
         persistAndSyncUserStatsSnapshot(userId)
 
-        // Synchronise avec Supabase DB (table documents)
+        // Synchronise avec Supabase DB et Firestore
         try {
             supabaseService?.syncDocument(doc)
+        } catch (_: Exception) {}
+        try {
+            firebaseService?.syncDocumentToFirestore(doc)
         } catch (_: Exception) {}
 
         doc
@@ -1026,8 +1096,8 @@ class BibliobfRepository(
 
     /**
      * Publishes a document composed strictly of images (no PDF generation).
-     * The first image is stored as the cover page.
-     * All page file paths are saved locally and synced in imageUrisJson for multi-page viewing, zooming, and downloading.
+     * Each compressed page is uploaded to Supabase Storage and synced to Supabase + Firestore
+     * so all devices can consult the document and any attached corrigés.
      */
     suspend fun publishScannedImageDocument(
         userId: String,
@@ -1045,9 +1115,27 @@ class BibliobfRepository(
     ): DocumentEntity = withContext(Dispatchers.IO) {
         val randomSuffix = (1000..9999).random()
         val docId = "doc_scan_${System.currentTimeMillis()}_$randomSuffix"
-        val firstPage = imageFilePaths.firstOrNull() ?: ""
 
-        val jsonArray = imageFilePaths.joinToString(prefix = "[\"", separator = "\",\"", postfix = "\"]") {
+        val syncedImageRefs = mutableListOf<String>()
+        imageFilePaths.forEachIndexed { pageIdx, localPath ->
+            var finalRef = localPath
+            if (supabaseService != null) {
+                try {
+                    val f = File(localPath)
+                    if (f.exists() && f.length() > 0) {
+                        val uploadedUrl = supabaseService.uploadDocumentImage("${docId}_p${pageIdx + 1}", f.readBytes()).getOrNull()
+                        if (!uploadedUrl.isNullOrBlank()) {
+                            finalRef = uploadedUrl
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            syncedImageRefs.add(finalRef)
+        }
+
+        val effectiveFirstPage = syncedImageRefs.firstOrNull() ?: imageFilePaths.firstOrNull() ?: ""
+        val effectiveRefs = if (syncedImageRefs.isNotEmpty()) syncedImageRefs else imageFilePaths
+        val jsonArray = effectiveRefs.joinToString(prefix = "[\"", separator = "\",\"", postfix = "\"]") {
             it.replace("\"", "\\\"")
         }
 
@@ -1086,7 +1174,7 @@ class BibliobfRepository(
             contentKeywords = "$title $subject $gradeLevel $category $docType $authorName $extractedOcrText",
             pdfSamplePagesJson = extractedOcrText,
             pdfUrl = null,
-            coverUrl = firstPage,
+            coverUrl = effectiveFirstPage,
             imageUrisJson = jsonArray,
             correctionsJson = correctionsJson
         )
@@ -1097,6 +1185,9 @@ class BibliobfRepository(
 
         try {
             supabaseService?.syncDocument(doc)
+        } catch (_: Exception) {}
+        try {
+            firebaseService?.syncDocumentToFirestore(doc)
         } catch (_: Exception) {}
 
         doc
@@ -1156,11 +1247,12 @@ class BibliobfRepository(
 
         documentDao.updateRating(docId, newDocRating)
 
-        // Sync en arrière-plan avec Supabase si disponible
+        // Sync en arrière-plan avec Supabase & Firestore si disponibles
         try {
             val updatedDoc = documentDao.getDocumentByIdDirect(docId)
             if (updatedDoc != null) {
                 supabaseService?.syncDocument(updatedDoc)
+                firebaseService?.syncDocumentToFirestore(updatedDoc)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Sync note cloud ignorée: ${e.message}")
@@ -1329,12 +1421,197 @@ class BibliobfRepository(
             )
 
             UserStatsCloudPersistence.mergeAndSaveSnapshot(context, userId, snapshot)
+
+            // Snapshot favorites, reading progress, and daily activity locally before pushing to both clouds
+            val currentFavs = try {
+                interactionDao.getUserFavoriteDocIdsDirect(userId)
+            } catch (_: Exception) { emptyList() }
+            if (currentFavs.isNotEmpty()) {
+                UserStatsCloudPersistence.mergeFavoriteDocIds(context, userId, currentFavs)
+            }
+
+            val historyList = try {
+                readingDao.getUserReadingHistoryDirect(userId)
+                    .filter { !it.docId.startsWith("app_study_session_") }
+                    .take(60)
+                    .map {
+                        com.example.util.CloudReadingProgressRecord(
+                            docId = it.docId,
+                            lastPageRead = it.lastPageRead,
+                            totalPages = it.totalPages,
+                            isCompleted = it.isCompleted,
+                            readingTimeSeconds = it.readingTimeSeconds,
+                            lastReadTimestamp = it.lastReadTimestamp
+                        )
+                    }
+            } catch (_: Exception) { emptyList() }
+            if (historyList.isNotEmpty()) {
+                UserStatsCloudPersistence.mergeReadingProgressList(context, userId, historyList)
+            }
+
+            val dailyList = try {
+                dailyActivityDao?.getAllActivityForUserDirect(userId).orEmpty()
+                    .filter { it.dayKey.isNotBlank() && it.minutesSpent > 0 }
+                    .associate { it.dayKey to it.minutesSpent }
+            } catch (_: Exception) { emptyMap() }
+            if (dailyList.isNotEmpty()) {
+                UserStatsCloudPersistence.mergeDailyActivityMap(context, userId, dailyList)
+            }
+
             val user = userDao.getUserDirect(userId)
             if (user != null) {
-                supabaseService?.syncProfile(user)
+                try {
+                    supabaseService?.syncProfile(user)
+                } catch (_: Exception) {}
+                try {
+                    firebaseService?.syncUserToFirestore(
+                        user = user,
+                        explicitStats = snapshot,
+                        explicitFavorites = UserStatsCloudPersistence.getFavoriteDocIds(context, userId),
+                        explicitProgress = UserStatsCloudPersistence.getReadingProgressList(context, userId),
+                        explicitDailyActivity = UserStatsCloudPersistence.getDailyActivityMap(context, userId)
+                    )
+                } catch (_: Exception) {}
             }
         } catch (e: Exception) {
             Log.w(TAG, "persistAndSyncUserStatsSnapshot error: ${e.message}")
+        }
+    }
+
+    /**
+     * Restores full account state (classes, XP, Coris, reading progress, daily activity & favorites)
+     * from BOTH Supabase and Firebase Firestore into local Room DB upon login/startup/reconnect.
+     */
+    suspend fun restoreCloudUserStateToRoom(userId: String) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        try {
+            // 1. Pull remote profile + notes metadata (auto-merges into UserStatsCloudPersistence)
+            val supaUser = try { supabaseService?.fetchProfile(userId) } catch (_: Throwable) { null }
+            val fireUser = try { firebaseService?.fetchUserFromFirestore(userId) } catch (_: Throwable) { null }
+
+            val localUser = userDao.getUserDirect(userId)
+            if (localUser != null) {
+                val merged: UserEntity = listOfNotNull(supaUser, fireUser).fold(localUser) { acc, remote ->
+                    acc.copy(
+                        gradeLevel = acc.gradeLevel.ifBlank { remote.gradeLevel }.ifBlank { "3e" },
+                        schoolName = acc.schoolName.ifBlank { remote.schoolName },
+                        city = acc.city.ifBlank { remote.city }.ifBlank { "Ouagadougou" },
+                        seriesOrOption = acc.seriesOrOption.ifBlank { remote.seriesOrOption }.ifBlank { "Enseignement Général" },
+                        preferredSubjects = acc.preferredSubjects.ifBlank { remote.preferredSubjects },
+                        readingGoalPagesPerWeek = maxOf(acc.readingGoalPagesPerWeek, remote.readingGoalPagesPerWeek),
+                        secretQuestion = acc.secretQuestion.ifBlank { remote.secretQuestion },
+                        secretAnswerHash = acc.secretAnswerHash.ifBlank { remote.secretAnswerHash },
+                        profilePhotoUri = acc.profilePhotoUri ?: remote.profilePhotoUri,
+                        isProfileCompleted = acc.isProfileCompleted || remote.isProfileCompleted
+                    )
+                }
+                if (merged != localUser) {
+                    userDao.insertUser(merged)
+                }
+            }
+
+            // 2. Restore favorite document IDs into Room
+            val cloudFavIds = UserStatsCloudPersistence.getFavoriteDocIds(context, userId)
+            if (cloudFavIds.isNotEmpty()) {
+                val existingFavIds = interactionDao.getUserFavoriteDocIdsDirect(userId).toSet()
+                val missing = cloudFavIds.filter { it !in existingFavIds }
+                if (missing.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    interactionDao.insertFavorites(
+                        missing.map { docId ->
+                            FavoriteEntity(
+                                id = "${userId}_$docId",
+                                userId = userId,
+                                docId = docId,
+                                timestamp = now
+                            )
+                        }
+                    )
+                }
+            }
+
+            // 3. Restore reading progress into Room
+            val cloudProgress = UserStatsCloudPersistence.getReadingProgressList(context, userId)
+            for (rec in cloudProgress) {
+                val existing = readingDao.getProgressDirect(userId, rec.docId)
+                val mergedTime = maxOf(existing?.readingTimeSeconds ?: 0, rec.readingTimeSeconds)
+                val mergedPage = maxOf(existing?.lastPageRead ?: 1, rec.lastPageRead)
+                val mergedTotal = maxOf(existing?.totalPages ?: 1, rec.totalPages)
+                val mergedDone = (existing?.isCompleted == true) || rec.isCompleted || mergedPage >= mergedTotal
+                if (existing == null || mergedTime > existing.readingTimeSeconds || mergedPage > existing.lastPageRead || (mergedDone && !existing.isCompleted)) {
+                    readingDao.saveReadingProgress(
+                        ReadingProgressEntity(
+                            id = "${userId}_${rec.docId}",
+                            userId = userId,
+                            docId = rec.docId,
+                            lastPageRead = mergedPage,
+                            totalPages = mergedTotal,
+                            isCompleted = mergedDone,
+                            lastReadTimestamp = maxOf(existing?.lastReadTimestamp ?: 0L, rec.lastReadTimestamp),
+                            readingTimeSeconds = mergedTime
+                        )
+                    )
+                }
+            }
+
+            // 4. Restore daily activity into Room
+            val dailyMap = UserStatsCloudPersistence.getDailyActivityMap(context, userId)
+            val dailyDao = dailyActivityDao
+            if (dailyDao != null && dailyMap.isNotEmpty()) {
+                for ((dayKey, mins) in dailyMap) {
+                    if (dayKey.isBlank() || mins <= 0) continue
+                    val existing = dailyDao.getActivityForDay(userId, dayKey)
+                    if (existing == null || mins > existing.minutesSpent) {
+                        dailyDao.insertOrUpdate(
+                            DailyActivityEntity(
+                                id = "${userId}_$dayKey",
+                                userId = userId,
+                                dayKey = dayKey,
+                                minutesSpent = maxOf(existing?.minutesSpent ?: 0, mins),
+                                docsReadCount = existing?.docsReadCount ?: 0,
+                                quizzesCompleted = existing?.quizzesCompleted ?: 0,
+                                flashcardsReviewed = existing?.flashcardsReviewed ?: 0,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 5. Restore StudyStats (quizzes, flashcards, streak)
+            val snap = UserStatsCloudPersistence.getSnapshot(context, userId)
+            if (snap.hasAnyProgress()) {
+                val statsDao = studyStatsDao
+                if (statsDao != null) {
+                    val localStats = statsDao.getStatsForUserDirect(userId)
+                    val mergedStats = StudyStatsEntity(
+                        userId = userId,
+                        flashcardsMastered = maxOf(localStats?.flashcardsMastered ?: 0, snap.flashcardsMastered),
+                        quizzesCompleted = maxOf(localStats?.quizzesCompleted ?: 0, snap.quizzesCompleted),
+                        totalQuestionsAnswered = localStats?.totalQuestionsAnswered ?: (snap.quizzesCompleted * 5),
+                        correctAnswersCount = localStats?.correctAnswersCount ?: (snap.quizzesCompleted * 4),
+                        studyStreakDays = maxOf(localStats?.studyStreakDays ?: 0, snap.activeStreakDays, 1),
+                        lastStudyDateMillis = localStats?.lastStudyDateMillis ?: System.currentTimeMillis()
+                    )
+                    statsDao.insertOrUpdateStats(mergedStats)
+                }
+            }
+
+            // 6. Ensure user_settings row preserves persisted language across app updates & reconnects
+            val existingSettings = userSettingsDao?.getUserSettingsDirect(userId)
+            val persistedLang = com.example.ui.i18n.LanguageState.getPersistedLanguageForUser(context, userId)
+            if (existingSettings == null) {
+                userSettingsDao?.saveUserSettings(
+                    UserSettingsEntity(
+                        userId = userId,
+                        language = persistedLang
+                    )
+                )
+            }
+
+            syncAndRefreshBadges(userId, emitCelebration = false)
+        } catch (e: Exception) {
+            Log.w(TAG, "restoreCloudUserStateToRoom error: ${e.message}")
         }
     }
 
@@ -1902,6 +2179,7 @@ class BibliobfRepository(
                         val targetDocId = item.optString("target_doc_id").takeIf { it.isNotBlank() }
                         val createdAt = item.optLong("created_at", System.currentTimeMillis())
 
+                        val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(context, createdAt)
                         val entity = NotificationEntity(
                             id = notifId,
                             userId = targetUserId,
@@ -1910,21 +2188,25 @@ class BibliobfRepository(
                             timestamp = createdAt,
                             type = category,
                             targetDocId = targetDocId,
-                            isRead = false
+                            isRead = isPreInstall
                         )
                         notificationDao.insertNotification(entity)
-                        newCount++
 
-                        val alreadyShownOnDevice = NotificationManagerHelper.hasNotificationBeenShownOnDevice(context, notifId)
-                        if (!alreadyShownOnDevice) {
-                            NotificationManagerHelper.sendSystemNotification(
-                                context = context,
-                                uniqueId = notifId,
-                                title = title,
-                                message = message,
-                                category = category,
-                                targetDocId = targetDocId
-                            )
+                        if (isPreInstall) {
+                            NotificationManagerHelper.markNotificationAsShownOnDevice(context, notifId)
+                        } else {
+                            newCount++
+                            val alreadyShownOnDevice = NotificationManagerHelper.hasNotificationBeenShownOnDevice(context, notifId)
+                            if (!alreadyShownOnDevice) {
+                                NotificationManagerHelper.deliverNotification(
+                                    context = context,
+                                    uniqueId = notifId,
+                                    title = title,
+                                    message = message,
+                                    category = category,
+                                    targetDocId = targetDocId
+                                )
+                            }
                         }
                     }
                 }
@@ -1946,6 +2228,7 @@ class BibliobfRepository(
             }
         }
         supabaseService?.deleteDocument(docId)
+        firebaseService?.deleteDocumentFromFirestore(docId)
         documentDao.deleteDocumentById(docId)
     }
 
@@ -1956,19 +2239,42 @@ class BibliobfRepository(
         documentDao.insertDocument(doc)
         reconcilePendingRequestsWithDocuments(listOf(doc))
         supabaseService?.syncDocument(doc)
+        firebaseService?.syncDocumentToFirestore(doc)
     }
 
     suspend fun adminToggleHide(docId: String, hide: Boolean) = withContext(Dispatchers.IO) {
         documentDao.toggleHideDocument(docId, hide)
         val doc = documentDao.getDocumentByIdDirect(docId)
         if (doc != null) {
-            supabaseService?.syncDocument(doc.copy(isHidden = hide))
+            val hiddenDoc = doc.copy(isHidden = hide)
+            supabaseService?.syncDocument(hiddenDoc)
+            firebaseService?.syncDocumentToFirestore(hiddenDoc)
         }
     }
 
-    suspend fun adminUpdateDocument(doc: DocumentEntity) = withContext(Dispatchers.IO) {
-        documentDao.updateDocument(doc)
-        supabaseService?.syncDocument(doc)
+    suspend fun adminUpdateDocument(
+        doc: DocumentEntity,
+        pendingCorrections: List<PendingCorrectionUpload> = emptyList()
+    ) = withContext(Dispatchers.IO) {
+        val finalDoc = if (pendingCorrections.isNotEmpty()) {
+            val existingItems = CorrectionJsonHelper.parseCorrections(doc.correctionsJson)
+            val newJson = processPendingCorrections(
+                appContext = context,
+                docId = doc.id,
+                corrections = pendingCorrections,
+                startIndex = existingItems.size
+            )
+            val newlyParsed = CorrectionJsonHelper.parseCorrections(newJson)
+            val combined = existingItems + newlyParsed
+            doc.copy(
+                correctionsJson = if (combined.isEmpty()) null else CorrectionJsonHelper.serializeCorrections(combined)
+            )
+        } else {
+            doc
+        }
+        documentDao.updateDocument(finalDoc)
+        supabaseService?.syncDocument(finalDoc)
+        firebaseService?.syncDocumentToFirestore(finalDoc)
     }
 
     suspend fun adminVerifyAndReclassify(docId: String, grade: String, subject: String, docType: String, title: String) = withContext(Dispatchers.IO) {
@@ -1976,6 +2282,7 @@ class BibliobfRepository(
         val updated = documentDao.getDocumentByIdDirect(docId)
         if (updated != null) {
             supabaseService?.syncDocument(updated)
+            firebaseService?.syncDocumentToFirestore(updated)
         }
     }
 
@@ -1987,6 +2294,7 @@ class BibliobfRepository(
         interactionDao.updateReportStatus(reportId, "RESOLVED")
         if (deleteDoc) {
             supabaseService?.deleteDocument(docId)
+            firebaseService?.deleteDocumentFromFirestore(docId)
             documentDao.deleteDocumentById(docId)
         }
     }
@@ -2007,6 +2315,7 @@ class BibliobfRepository(
     suspend fun adminUpdateStudent(user: UserEntity) = withContext(Dispatchers.IO) {
         userDao.updateUser(user)
         supabaseService?.syncProfile(user)
+        firebaseService?.syncUserToFirestore(user)
     }
 
     suspend fun checkDuplicate(title: String): DocumentEntity? {
@@ -2017,6 +2326,7 @@ class BibliobfRepository(
         documentDao.insertDocuments(documents)
         for (doc in documents) {
             supabaseService?.syncDocument(doc)
+            firebaseService?.syncDocumentToFirestore(doc)
         }
     }
 
@@ -2124,6 +2434,7 @@ class BibliobfRepository(
 
                 documentDao.insertDocument(doc)
                 supabaseService?.syncDocument(doc)
+                firebaseService?.syncDocumentToFirestore(doc)
                 successCount++
             } catch (e: Exception) {
                 Log.e(TAG, "Erreur import massif pour ${item.title}: ${e.message}")
@@ -2241,6 +2552,7 @@ class BibliobfRepository(
 
                 documentDao.insertDocument(doc)
                 supabaseService?.syncDocument(doc)
+                firebaseService?.syncDocumentToFirestore(doc)
                 successCount++
             } catch (e: Exception) {
                 Log.e(TAG, "Erreur importation document externe pour ${item.title}: ${e.message}")

@@ -263,6 +263,9 @@ interface ReadingDao {
     @Query("SELECT * FROM reading_progress WHERE userId = :userId ORDER BY lastReadTimestamp DESC")
     fun getUserReadingHistory(userId: String): Flow<List<ReadingProgressEntity>>
 
+    @Query("SELECT * FROM reading_progress WHERE userId = :userId ORDER BY lastReadTimestamp DESC")
+    suspend fun getUserReadingHistoryDirect(userId: String): List<ReadingProgressEntity>
+
     @Query("SELECT * FROM reading_progress WHERE userId = :userId AND docId = :docId LIMIT 1")
     fun getProgressForDocument(userId: String, docId: String): Flow<ReadingProgressEntity?>
 
@@ -855,6 +858,12 @@ interface AstuceDao {
 interface DailyActivityDao {
     @Query("SELECT * FROM daily_activity WHERE userId = :userId AND dayKey >= :minDayKey ORDER BY dayKey ASC")
     fun observeActivitySince(userId: String, minDayKey: String): Flow<List<DailyActivityEntity>>
+
+    @Query("SELECT * FROM daily_activity WHERE userId = :userId ORDER BY dayKey ASC")
+    fun observeAllActivityForUser(userId: String): Flow<List<DailyActivityEntity>>
+
+    @Query("SELECT * FROM daily_activity WHERE userId = :userId ORDER BY dayKey ASC")
+    suspend fun getAllActivityForUserDirect(userId: String): List<DailyActivityEntity>
 
     @Query("SELECT * FROM daily_activity WHERE userId = :userId AND dayKey = :dayKey LIMIT 1")
     suspend fun getActivityForDay(userId: String, dayKey: String): DailyActivityEntity?

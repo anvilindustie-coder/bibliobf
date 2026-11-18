@@ -292,6 +292,53 @@ object OcrScannerHelper {
     }
 
     /**
+     * Extracts readable text via on-device ML Kit OCR from specific page indices of an open PDF file.
+     * Useful when generating quizzes or flashcards from scanned or text PDFs in the reader.
+     */
+    suspend fun extractTextFromPdfPages(
+        pdfFile: File,
+        pageIndices: List<Int>,
+        maxPages: Int = 5
+    ): String = withContext(Dispatchers.IO) {
+        if (!pdfFile.exists() || pageIndices.isEmpty()) return@withContext ""
+        val pagesText = mutableListOf<String>()
+        var totalChars = 0
+        var safeRenderer: SafePdfRenderer? = null
+        try {
+            safeRenderer = SafePdfRenderer.open(pdfFile)
+            val renderer = safeRenderer ?: return@withContext ""
+            val validIndices = pageIndices
+                .filter { it in 0 until renderer.pageCount }
+                .distinct()
+                .take(maxPages.coerceIn(1, 8))
+            for (p in validIndices) {
+                val bmp = renderer.renderPage(p, targetDensityWidth = 900)
+                if (bmp != null) {
+                    try {
+                        val inputImage = InputImage.fromBitmap(bmp, 0)
+                        val visionText = recognizer.process(inputImage).await()
+                        val cleaned = cleanExtractedText(visionText.text)
+                        if (cleaned.isNotBlank()) {
+                            pagesText.add(cleaned)
+                            totalChars += cleaned.length
+                            if (totalChars >= 2400 && pagesText.size >= 2) break
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "OCR PDF page $p error: ${e.message}")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "extractTextFromPdfPages error: ${e.message}")
+        } finally {
+            try {
+                safeRenderer?.close()
+            } catch (_: Exception) {}
+        }
+        pagesText.joinToString("\n\n")
+    }
+
+    /**
      * Intelligent text cleanup: rejoins hyphenated broken words across lines,
      * corrects common OCR scan errors in French educational vocabulary, and cleans noise.
      */

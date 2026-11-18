@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +45,7 @@ import coil.request.ImageRequest
 import com.example.data.model.UserStats
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
+import com.example.ui.components.CowrieShellIcon
 import com.example.ui.screens.notifications.NotificationsTrayModal
 import com.example.util.HapticHelper
 import kotlinx.coroutines.launch
@@ -265,12 +268,17 @@ private fun LearnHubMainContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Streak 🔥
+                // 1. Streak
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(text = "🔥", fontSize = 18.sp)
+                    Icon(
+                        imageVector = Icons.Filled.LocalFireDepartment,
+                        contentDescription = "Série active",
+                        tint = Color(0xFFFF7A00),
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(
                         text = "${userStats.activeStreakDays.coerceAtLeast(1)}",
                         fontWeight = FontWeight.Bold,
@@ -279,12 +287,16 @@ private fun LearnHubMainContent(
                     )
                 }
 
-                // 2. Cowrie Points 🐚
+                // 2. Cowrie Points (Coris)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(text = "🐚", fontSize = 18.sp)
+                    CowrieShellIcon(
+                        modifier = Modifier.size(18.dp),
+                        shellColor = Color(0xFFFDE68A),
+                        rimColor = Color(0xFFD97706)
+                    )
                     Text(
                         text = "${userStats.corisBalance.coerceAtLeast(10)}",
                         fontWeight = FontWeight.Bold,
@@ -330,7 +342,7 @@ private fun LearnHubMainContent(
                     Icon(
                         imageVector = Icons.Filled.Notifications,
                         contentDescription = "Notifications",
-                        tint = Color.White,
+                        tint = titleColor,
                         modifier = Modifier.size(22.dp)
                     )
                     if (unreadNotifsCount > 0) {
@@ -447,15 +459,15 @@ private fun LearnHubMainContent(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Circular Progress Ring
+                // Left: Circular Progress Ring (72.dp so percentage & XP sit centered with clear margin)
                 Box(
-                    modifier = Modifier.size(50.dp),
+                    modifier = Modifier.size(72.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokeWidth = 5.dp.toPx()
-                        val arcRadius = (size.minDimension - strokeWidth) / 2
-                        val center = Offset(size.width / 2, size.height / 2)
+                        val strokeWidth = 5.5.dp.toPx()
+                        val arcRadius = (size.minDimension - strokeWidth) / 2f
+                        val center = Offset(size.width / 2f, size.height / 2f)
 
                         // Inactive track ring
                         drawCircle(
@@ -465,39 +477,52 @@ private fun LearnHubMainContent(
                             style = Stroke(width = strokeWidth)
                         )
 
-                        // Active arc or dot
-                        val sweepAngle = (xpPercentage * 3.6f).coerceAtLeast(15f)
-                        drawArc(
-                            color = Color(0xFFFBBF24),
-                            startAngle = -90f,
-                            sweepAngle = sweepAngle,
-                            useCenter = false,
-                            topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
-                            size = Size(arcRadius * 2, arcRadius * 2),
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                        )
+                        // Active arc
+                        val sweepAngle = if (xpPercentage <= 0) 0f else (xpPercentage * 3.6f).coerceIn(10f, 360f)
+                        if (sweepAngle > 0f) {
+                            drawArc(
+                                color = Color(0xFFFBBF24),
+                                startAngle = -90f,
+                                sweepAngle = sweepAngle,
+                                useCenter = false,
+                                topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
+                                size = Size(arcRadius * 2f, arcRadius * 2f),
+                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                            )
+                        }
                     }
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     ) {
                         Text(
                             text = "$xpPercentage%",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            fontSize = if (xpPercentage >= 100) 12.5.sp else 14.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            )
                         )
                         Text(
                             text = "XP",
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFC7D2FE)
+                            color = Color(0xFFC7D2FE),
+                            maxLines = 1,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            )
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(18.dp))
+                Spacer(modifier = Modifier.width(16.dp))
 
                 // Right: Details (OBJECTIF DU JOUR, 0 / 300 XP, 5 segments, remaining)
                 Column(modifier = Modifier.weight(1f)) {
@@ -564,7 +589,7 @@ private fun LearnHubMainContent(
 
                     val remainingXp = (dailyGoalTargetXp - todayEarnedXp).coerceAtLeast(0)
                     Text(
-                        text = if (remainingXp == 0) "Objectif du jour complété ! Bravo 🎉" else "$remainingXp XP à gagner aujourd'hui",
+                        text = if (remainingXp == 0) "Objectif du jour complété ! Bravo" else "$remainingXp XP à gagner aujourd'hui",
                         fontSize = 12.sp,
                         color = Color(0xFFC7D2FE)
                     )

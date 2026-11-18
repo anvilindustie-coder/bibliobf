@@ -57,6 +57,7 @@ import com.example.ui.theme.*
 import com.example.util.ExternalPdfLauncher
 import com.example.util.PdfStorageManager
 import com.example.util.RobustPdfRenderer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -64,6 +65,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.abs
 
@@ -213,26 +215,97 @@ fun PdfReaderScreen(
         ExternalPdfLauncher.launchChooser(context, file, document?.title)
     }
 
-    fun startQuizForDoc() {
+    val isQuizEligible = remember(document?.docType, document?.title) {
+        com.example.util.QuizEligibilityHelper.isDocumentEligibleForQuiz(document)
+    }
+
+    fun startQuizForDoc(focusPageIndex: Int = 0) {
         val doc = document ?: return
+        if (!com.example.util.QuizEligibilityHelper.isDocumentEligibleForQuiz(doc)) return
+        if (isGeneratingQuiz) return
         coroutineScope.launch {
             isGeneratingQuiz = true
             com.example.util.HapticHelper.performClick(context)
             try {
+                val ready = readerState as? PdfReaderUiState.Ready
+                val totalCount = (ready?.pageCount ?: doc.pageCount).coerceAtLeast(1)
+                val file = localFile ?: ready?.file ?: PdfStorageManager.getLocalFile(context, doc.id)
+
+                val extractedBodyText = withContext(Dispatchers.IO) {
+                    var bodyText = ""
+
+                    if (file != null && file.exists()) {
+                        val lastIdx = (totalCount - 1).coerceAtLeast(0)
+                        // Prioritise interior lesson pages rather than page 0 (often cover metadata)
+                        val rawCandidates = if (totalCount > 1) {
+                            listOf(
+                                focusPageIndex.takeIf { it > 0 } ?: 1,
+                                1.coerceAtMost(lastIdx),
+                                2.coerceAtMost(lastIdx),
+                                (totalCount / 2).coerceIn(1, lastIdx),
+                                lastIdx,
+                                0
+                            )
+                        } else {
+                            listOf(0)
+                        }
+                        val candidatePages = rawCandidates.map { it.coerceIn(0, lastIdx) }.distinct()
+                        val ocrText = withTimeoutOrNull(14_000L) {
+                            com.example.util.OcrScannerHelper.extractTextFromPdfPages(
+                                pdfFile = file,
+                                pageIndices = candidatePages,
+                                maxPages = 5
+                            )
+                        }.orEmpty().trim()
+                        if (ocrText.isNotBlank()) {
+                            bodyText = ocrText
+                        }
+                    }
+
+                    // Fallback only to genuine lesson body stored in pdfSamplePagesJson (never title/description/keywords)
+                    if (bodyText.length < 120) {
+                        val sampleBody = com.example.util.QuizEligibilityHelper.extractCleanSampleBodyText(
+                            pdfSamplePagesJson = doc.pdfSamplePagesJson,
+                            description = doc.description
+                        )
+                        if (sampleBody.isNotBlank()) {
+                            bodyText = listOf(bodyText, sampleBody).filter { it.isNotBlank() }.joinToString("\n\n")
+                        }
+                    }
+
+                    bodyText.trim().take(3500)
+                }
+
+                val wordCount = extractedBodyText.split(Regex("\\s+")).count { it.length >= 2 }
+                if (extractedBodyText.length < 80 || wordCount < 15) {
+                    snackbarHostState.showSnackbar("Contenu textuel insuffisant dans ce document pour créer un quiz.")
+                    return@launch
+                }
+
                 val tutor = com.example.data.ai.AiEducationalTutor()
                 val (quiz, questions) = tutor.generateQuiz(
                     sourceId = doc.id,
                     sourceType = "PDF",
                     title = doc.title,
-                    contentOrSummary = doc.description.ifBlank { doc.title },
+                    contentOrSummary = extractedBodyText,
                     grade = doc.gradeLevel,
                     subject = doc.subject
                 )
-                repository.saveQuizWithQuestions(quiz, questions)
-                activeQuiz = quiz
-                activeQuestions = questions
-            } catch (_: Exception) {
-                snackbarHostState.showSnackbar("Erreur lors de la préparation du quiz.")
+                try {
+                    repository.saveQuizWithQuestions(quiz, questions)
+                } catch (_: Throwable) {
+                    // Ne jamais bloquer l'affichage du quiz si l'enregistrement local échoue
+                }
+                if (questions.isNotEmpty()) {
+                    activeQuiz = quiz
+                    activeQuestions = questions
+                } else {
+                    snackbarHostState.showSnackbar("Impossible de générer des questions pour ce document.")
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                snackbarHostState.showSnackbar("Erreur lors de la préparation du quiz : ${t.message ?: "réessayez"}")
             } finally {
                 isGeneratingQuiz = false
             }
@@ -751,7 +824,11 @@ fun PdfReaderScreen(
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = "Évaluez votre compréhension ou posez une question à l'assistant.",
+                                            text = if (isQuizEligible) {
+                                                "Évaluez votre compréhension du cours ou posez une question à l'assistant."
+                                            } else {
+                                                "Posez une question à l'assistant IA pour obtenir des explications sur ce document."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                                             textAlign = TextAlign.Center
@@ -761,21 +838,31 @@ fun PdfReaderScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Button(
-                                                onClick = { startQuizForDoc() },
-                                                enabled = !isGeneratingQuiz,
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("btn_end_reading_quiz")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Psychology,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(if (isGeneratingQuiz) "Génération..." else "Faire le Quiz")
+                                            if (isQuizEligible) {
+                                                Button(
+                                                    onClick = { startQuizForDoc(currentPageIndex) },
+                                                    enabled = !isGeneratingQuiz,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("btn_end_reading_quiz")
+                                                ) {
+                                                    if (isGeneratingQuiz) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = MaterialTheme.colorScheme.onPrimary
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Psychology,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(if (isGeneratingQuiz) "Génération..." else "Faire le Quiz")
+                                                }
                                             }
                                             document?.let { doc ->
                                                 OutlinedButton(
@@ -939,26 +1026,28 @@ fun PdfReaderScreen(
                         }
                     }
 
-                    // Bouton Quiz
-                    IconButton(
-                        onClick = { startQuizForDoc() },
-                        enabled = !isGeneratingQuiz && document != null,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("btn_reader_quiz")
-                    ) {
-                        if (isGeneratingQuiz) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Psychology,
-                                contentDescription = "Quiz sur ce document",
-                                tint = Color.White
-                            )
+                    // Bouton Quiz (uniquement pour les cours/fiches/livres, jamais sujets/devoirs/examens)
+                    if (isQuizEligible) {
+                        IconButton(
+                            onClick = { startQuizForDoc(currentPageIndex) },
+                            enabled = !isGeneratingQuiz && document != null,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("btn_reader_quiz")
+                        ) {
+                            if (isGeneratingQuiz) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Psychology,
+                                    contentDescription = "Quiz sur ce document",
+                                    tint = Color.White
+                                )
+                            }
                         }
                     }
 

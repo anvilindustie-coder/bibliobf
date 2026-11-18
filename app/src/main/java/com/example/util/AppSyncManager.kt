@@ -119,13 +119,17 @@ object AppSyncManager {
                 _accountStatusEvents.tryEmit(AccountStatusEvent.NewNotificationReceived(newNotifsCount))
             }
 
-            // 3. Mise à jour incrémentale du catalogue (toutes les 10 minutes maximum)
+            // 3. Synchronisation bidirectionnelle XP, Coris, progressions, classes et favoris (Supabase + Firestore)
+            repository.restoreCloudUserStateToRoom(user.id)
+            repository.persistAndSyncUserStatsSnapshot(user.id)
+
+            // 4. Mise à jour incrémentale du catalogue (toutes les 10 minutes maximum)
             if (now - lastCatalogSyncTime > CATALOG_SYNC_INTERVAL_MS) {
                 lastCatalogSyncTime = now
                 repository.syncFromCloud()
             }
 
-            // 4. Synchronisation de la photo de profil si elle a été importée hors-ligne
+            // 5. Synchronisation de la photo de profil si elle a été importée hors-ligne
             val localAvatar = ProfilePhotoManager.getLocalAvatarFile(context, user.id)
             if (localAvatar != null && localAvatar.exists()) {
                 ProfilePhotoManager.syncAvatarToCloud(context, user, localAvatar)

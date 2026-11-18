@@ -764,9 +764,16 @@ suspend fun saveImageToPhoneGallery(
 ): Boolean = withContext(Dispatchers.IO) {
     try {
         val file = File(imagePath)
-        val bitmap = if (file.exists()) {
-            BitmapFactory.decodeFile(file.absolutePath)
-        } else null
+        val bitmap = when {
+            file.exists() -> BitmapFactory.decodeFile(file.absolutePath)
+            imagePath.startsWith("http://", ignoreCase = true) ||
+                imagePath.startsWith("https://", ignoreCase = true) -> {
+                java.net.URL(imagePath).openStream().use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }
+            else -> null
+        }
 
         if (bitmap == null) return@withContext false
 

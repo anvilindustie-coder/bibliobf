@@ -24,20 +24,24 @@ class SmartNotificationWorker(
 
         fun schedulePeriodicCheck(context: Context) {
             try {
-                val constraints = Constraints.Builder()
-                    .setRequiresBatteryNotLow(true)
-                    .build()
+                SmartNotificationManager.recordInstallTimeIfNeeded(context)
 
-                val workRequest = PeriodicWorkRequestBuilder<SmartNotificationWorker>(1, TimeUnit.HOURS)
+                // No battery-not-low restriction so background study reminders still arrive reliably;
+                // 30-minute initial delay prevents triggering at installation time.
+                val constraints = Constraints.Builder().build()
+
+                val workRequest = PeriodicWorkRequestBuilder<SmartNotificationWorker>(30, TimeUnit.MINUTES)
+                    .setInitialDelay(30, TimeUnit.MINUTES)
                     .setConstraints(constraints)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                     .build()
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.UPDATE,
+                    ExistingPeriodicWorkPolicy.KEEP,
                     workRequest
                 )
+                NotificationAlarmScheduler.scheduleNextAlarm(context)
                 Log.d(TAG, "Planification périodique des notifications intelligentes configurée.")
             } catch (e: Throwable) {
                 Log.w(TAG, "WorkManager non disponible pour SmartNotificationWorker : ${e.message}")
@@ -47,8 +51,8 @@ class SmartNotificationWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            val result = SmartNotificationManager.evaluateAndSendSmartNotification(applicationContext)
-            Log.d(TAG, "Résultat évaluation notifications intelligentes: envoyé=${result.sent}, motif='${result.reason}'")
+            BackgroundNotificationSyncHelper.syncAndEvaluate(applicationContext)
+            NotificationAlarmScheduler.scheduleNextAlarm(applicationContext)
             Result.success()
         } catch (e: Exception) {
             Log.w(TAG, "Erreur dans SmartNotificationWorker: ${e.message}")

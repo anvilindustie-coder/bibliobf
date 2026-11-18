@@ -112,8 +112,12 @@ class AiEducationalTutor {
         }
 
         internal fun detectResponseLanguage(question: String, defaultLanguageCode: String): String {
+            val fallbackLang = when (defaultLanguageCode.trim().lowercase()) {
+                "en", "ar", "de", "fr" -> defaultLanguageCode.trim().lowercase()
+                else -> "fr"
+            }
             val q = question.trim().lowercase()
-            if (q.isBlank()) return defaultLanguageCode.lowercase()
+            if (q.isBlank()) return fallbackLang
 
             if (Regex("""\p{InArabic}""").containsMatchIn(q)) return "ar"
 
@@ -125,17 +129,19 @@ class AiEducationalTutor {
                 .toSet()
 
             val frenchMarkers = setOf(
-                "le", "la", "les", "du", "des", "de", "un", "une", "est", "sont",
-                "qui", "quoi", "quel", "quelle", "comment", "pourquoi", "quand",
-                "montre", "mon5re", "moi", "mo8", "affiche", "donne", "cherche", "trouve",
-                "image", "limage", "photo", "president", "pres8dent", "pays", "capitale",
-                "merci", "bonjour", "salut", "bonsoir", "burkina", "ivoire", "divoit", "divoire",
-                "explique", "calcul", "exercice", "cours", "classe", "svp", "s'il", "plait"
+                "le", "la", "les", "du", "des", "de", "un", "une", "est", "sont", "cest", "ce", "cette", "ces",
+                "qui", "quoi", "quel", "quelle", "quels", "quelles", "comment", "pourquoi", "quand", "combien",
+                "pour", "avec", "dans", "sur", "sans", "pas", "plus", "mon", "ma", "mes", "ton", "ta", "tes",
+                "je", "tu", "il", "elle", "nous", "vous", "ils", "elles", "oui", "non", "fais", "peux", "veux",
+                "montre", "mon5re", "moi", "mo8", "affiche", "donne", "cherche", "trouve", "dis", "aide",
+                "image", "limage", "photo", "president", "pres8dent", "pays", "capitale", "exercice", "corrige",
+                "merci", "bonjour", "salut", "bonsoir", "burkina", "ivoire", "divoit", "divoire", "resume", "sujet",
+                "explique", "calcul", "cours", "classe", "svp", "plait", "definir", "definition", "exemple"
             )
             val englishMarkers = setOf(
                 "the", "is", "are", "what", "who", "how", "why", "when", "where",
                 "show", "picture", "please", "thank", "thanks", "explain", "find",
-                "hello", "hi", "can", "you", "give", "president", "country"
+                "hello", "hi", "can", "you", "give", "president", "country", "write", "solve"
             )
             val germanMarkers = setOf(
                 "der", "die", "das", "wie", "was", "wer", "warum", "bitte", "danke", "hallo", "zeige"
@@ -147,15 +153,15 @@ class AiEducationalTutor {
 
             return when {
                 frScore > enScore && frScore > deScore && frScore >= 1 -> "fr"
-                enScore > frScore && enScore > deScore && enScore >= 2 -> "en"
-                deScore > frScore && deScore > enScore && deScore >= 2 -> "de"
+                enScore > frScore && enScore > deScore && enScore >= 2 && frScore == 0 -> "en"
+                deScore > frScore && deScore > enScore && deScore >= 2 && frScore == 0 -> "de"
                 hasFrenchAccents -> "fr"
-                else -> defaultLanguageCode.lowercase()
+                else -> fallbackLang
             }
         }
         private const val STATIC_BIBLIOBF_SYSTEM_INSTRUCTION = """Tu es l'assistant pédagogique de BiblioBF au Burkina Faso (élèves du primaire au supérieur et enseignants).
 Règles essentielles :
-- Réponds TOUJOURS dans la même langue que le dernier message de l'utilisateur (ex. 100 % en français si la question est en français).
+- LANGUE OBLIGATOIRE : Utilise la langue active de l'application indiquée dans le contexte ([LANGUE OBLIGATOIRE: ...]), par défaut le FRANÇAIS. Ne réponds en anglais (ou une autre langue) QUE si l'élève rédige une question entière dans cette autre langue. Ne bascule jamais vers l'anglais pour une formule, un mot isolé, un acronyme, un terme technique ou une photo.
 - Va droit au but sans saluer à chaque message (salue uniquement si l'utilisateur ne fait que te saluer).
 - Analyse fidèlement les photos d'exercices transmises et résous-les étape par étape.
 - Utilise des balises vectorielles si pertinent : [DIAGRAM:thales:Théorème de Thalès], [DIAGRAM:pythagoras:Théorème de Pythagore], [DIAGRAM:technical_drawing:Dessin Technique - Cartouche A4], [DIAGRAM:electric_circuit:Circuit Électrique Série], [DIAGRAM:optics:Lentille Convergente], [DIAGRAM:cartesian_grid:Repère Orthonormé].
@@ -213,13 +219,35 @@ Règles essentielles :
 
         private val quizAiModel by lazy {
             Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
+                modelName = "gemini-3.5-flash-lite",
                 generationConfig = generationConfig {
-                    temperature = 0.4f
+                    temperature = 0.35f
+                    maxOutputTokens = 1400
                     responseMimeType = "application/json"
                     responseSchema = quizSchema
                 }
             )
+        }
+
+        private fun extractJsonObjectString(raw: String): String {
+            var cleaned = raw.trim()
+            if (cleaned.startsWith("```")) {
+                cleaned = cleaned
+                    .removePrefix("```json")
+                    .removePrefix("```JSON")
+                    .removePrefix("```")
+                    .trim()
+                if (cleaned.endsWith("```")) {
+                    cleaned = cleaned.removeSuffix("```").trim()
+                }
+            }
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            return if (start >= 0 && end > start) {
+                cleaned.substring(start, end + 1)
+            } else {
+                cleaned
+            }
         }
     }
 
@@ -259,16 +287,25 @@ Règles essentielles :
         availableDocumentsContext: String?,
         availableAstucesContext: String?
     ): String {
-        val defaultLangLabel = when (languageCode.lowercase()) {
+        val detectedTarget = detectResponseLanguage(question, languageCode)
+        val targetLangLabel = when (detectedTarget) {
+            "en" -> "English"
+            "ar" -> "العربية"
+            "de" -> "Deutsch"
+            else -> "français"
+        }
+        val appLangLabel = when (languageCode.lowercase()) {
             "en" -> "English"
             "ar" -> "العربية"
             "de" -> "Deutsch"
             else -> "français"
         }
         val sb = StringBuilder()
+        sb.append("[LANGUE OBLIGATOIRE DE RÉPONSE: ").append(targetLangLabel)
+            .append(" (Langue active de l'app: ").append(appLangLabel)
+            .append("). Rédige toute ta réponse en ").append(targetLangLabel).append(".]\n")
         sb.append("[Élève: ").append(userName)
             .append(" | Classe: ").append(userGrade)
-            .append(" | Langue par défaut: ").append(defaultLangLabel)
         if (!activeSubject.isNullOrBlank()) sb.append(" | Matière: ").append(activeSubject)
         if (!activeDocTitle.isNullOrBlank()) sb.append(" | Doc: ").append(activeDocTitle)
         sb.append("]\n")
@@ -367,7 +404,12 @@ Règles essentielles :
         availableAstucesContext: String? = null
     ): Flow<String> = flow {
         val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
-            "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
+            when (languageCode.lowercase()) {
+                "en" -> "Carefully analyze this photo of an exercise or lesson. Transcribe the statement faithfully and solve it step by step clearly."
+                "ar" -> "حلل هذه الصورة بدقة، واكتب نص التمرين، ثم اشرح الحل خطوة بخطوة بوضوح."
+                "de" -> "Analysiere dieses Foto sorgfältig, übertrage die Aufgabe und löse sie klar Schritt für Schritt."
+                else -> "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
+            }
         } else {
             question
         }
@@ -569,7 +611,12 @@ Règles essentielles :
         availableAstucesContext: String? = null
     ): String = withContext(Dispatchers.IO) {
         val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
-            "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
+            when (languageCode.lowercase()) {
+                "en" -> "Carefully analyze this photo of an exercise or lesson. Transcribe the statement faithfully and solve it step by step clearly."
+                "ar" -> "حلل هذه الصورة بدقة، واكتب نص التمرين، ثم اشرح الحل خطوة بخطوة بوضوح."
+                "de" -> "Analysiere dieses Foto sorgfältig, übertrage die Aufgabe und löse sie klar Schritt für Schritt."
+                else -> "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
+            }
         } else {
             question
         }
@@ -667,7 +714,8 @@ Règles essentielles :
             "Classe de l'élève : $userGrade"
         }
 
-        val defaultLangLabel = when (languageCode.lowercase()) {
+        val detectedTarget = detectResponseLanguage(question, languageCode)
+        val defaultLangLabel = when (detectedTarget) {
             "en" -> "English"
             "ar" -> "العربية"
             "de" -> "Deutsch"
@@ -675,8 +723,8 @@ Règles essentielles :
         }
         val langRequirement = """
             RÈGLE ABSOLUE DE LANGUE :
-            - Réponds TOUJOURS dans la même langue que celle du dernier message de l'utilisateur (si l'utilisateur écrit en français — même à propos d'un nom anglais comme NVIDIA ou d'un terme technique — tu DOIS répondre à 100 % en français !).
-            - Si le message est ambigu ou très court, utilise la langue par défaut de l'application ($defaultLangLabel).
+            - Tu DOIS répondre à 100 % en $defaultLangLabel (langue active de l'application / de la question).
+            - Ne bascule vers l'anglais que si la question entière est clairement rédigée en anglais. Pour une équation, une photo, un mot court ou un nom propre anglais (ex: NVIDIA, CPU), réponds impérativement en $defaultLangLabel.
         """.trimIndent()
 
         val systemInstruction = """
@@ -1607,6 +1655,12 @@ Règles essentielles :
         subject: String
     ): Pair<com.example.data.model.QuizEntity, List<com.example.data.model.QuizQuestionEntity>> = withContext(Dispatchers.IO) {
         val quizId = "quiz_${System.currentTimeMillis()}"
+        val cleanContent = contentOrSummary.trim()
+        val wordCount = cleanContent.split(Regex("\\s+")).count { it.length >= 2 }
+        if (cleanContent.length < 80 || wordCount < 15) {
+            throw IllegalArgumentException("Contenu textuel du document insuffisant pour générer un quiz.")
+        }
+
         val quizEntity = com.example.data.model.QuizEntity(
             id = quizId,
             sourceId = sourceId,
@@ -1614,88 +1668,74 @@ Règles essentielles :
             title = "Quiz : $title",
             gradeLevel = grade,
             subject = subject,
-            totalQuestions = 3
+            totalQuestions = 4
         )
 
-        // Try Firebase AI Logic generation first
-        try {
-            val prompt = """
-                Génère exactement 3 questions à choix multiple (QCM) en français pour un élève burkinabè de classe de $grade en $subject sur le sujet : « $title ».
-                Contenu ou résumé source :
-                ${contentOrSummary.take(1500)}
-            """.trimIndent()
+        val prompt = """
+            Tu es un professeur rigoureux (niveau $grade, matière : $subject).
+            Génère exactement 4 questions à choix multiple (QCM) en français pour évaluer la compréhension précise du CONTENU réel du cours ci-dessous.
 
-            val response = withTimeout(45_000L) {
+            RÈGLES STRICTES :
+            1. Toutes les questions, propositions (a, b, c, d) et explications doivent porter EXCLUSIVEMENT sur les notions, définitions, théorèmes, formules, raisonnements, événements ou exemples concrets présents dans le texte extrait ci-dessous.
+            2. NE POSE JAMAIS de question sur le titre du document, son auteur, la classe, la matière en général, le nombre de pages ou des conseils généraux de méthode d'étude.
+            3. Chaque question doit contenir 4 options plausibles et distinctes dont exactement 1 bonne réponse (correctIndex entre 0 et 3).
+
+            EXTRAIT DU CONTENU DU DOCUMENT :
+            ${cleanContent.take(3200)}
+        """.trimIndent()
+
+        try {
+            val response = withTimeout(30_000L) {
                 quizAiModel.generateContent(prompt)
             }
             val jsonString = response.text
-            if (!jsonString.isNullOrBlank()) {
-                val rootObj = JSONObject(jsonString)
-                val jsonArray = rootObj.getJSONArray("questions")
-                val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.getJSONObject(i)
-                    questions.add(
-                        com.example.data.model.QuizQuestionEntity(
-                            id = "q_${quizId}_$i",
-                            quizId = quizId,
-                            questionText = obj.getString("question"),
-                            optionA = obj.getString("a"),
-                            optionB = obj.getString("b"),
-                            optionC = obj.getString("c"),
-                            optionD = obj.getString("d"),
-                            correctOptionIndex = obj.getInt("correctIndex").coerceIn(0, 3),
-                            explanation = obj.optString("explanation", "Explication détaillée de la bonne réponse.")
-                        )
+                ?: throw IllegalStateException("Réponse vide du service IA.")
+
+            val rootObj = JSONObject(extractJsonObjectString(jsonString))
+            val jsonArray = rootObj.optJSONArray("questions")
+                ?: throw IllegalStateException("Format de quiz invalide reçu de l'IA.")
+
+            val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                val qText = obj.optString("question", "").trim()
+                val optA = obj.optString("a", "").trim()
+                val optB = obj.optString("b", "").trim()
+                val optC = obj.optString("c", "").trim()
+                val optD = obj.optString("d", "").trim()
+                if (qText.isBlank() || optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
+                    continue
+                }
+                questions.add(
+                    com.example.data.model.QuizQuestionEntity(
+                        id = "q_${quizId}_$i",
+                        quizId = quizId,
+                        questionText = qText,
+                        optionA = optA,
+                        optionB = optB,
+                        optionC = optC,
+                        optionD = optD,
+                        correctOptionIndex = obj.optInt("correctIndex", 0).coerceIn(0, 3),
+                        explanation = obj.optString("explanation", "Référez-vous au passage correspondant du cours.")
+                            .ifBlank { "Référez-vous au passage correspondant du cours." }
                     )
-                }
-                if (questions.isNotEmpty()) {
-                    return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
-                }
+                )
             }
+
+            if (questions.isEmpty()) {
+                throw IllegalStateException("Aucune question exploitable générée à partir du contenu.")
+            }
+
+            return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("AiEducationalTutor", "Quiz Firebase AI gen failed: ${e.message}")
+        } catch (e: TimeoutCancellationException) {
+            Log.e("AiEducationalTutor", "Quiz generation timed out", e)
+            throw IllegalStateException("Délai dépassé pour la génération du quiz. Réessayez avec une connexion plus stable.", e)
+        } catch (t: Throwable) {
+            Log.e("AiEducationalTutor", "Quiz Firebase AI gen failed: ${t.message}", t)
+            throw IllegalStateException("Impossible de générer le quiz depuis le contenu pour le moment.", t)
         }
-
-        // Robust offline fallback based on title, subject, and grade
-        val fallbackQuestions = listOf(
-            com.example.data.model.QuizQuestionEntity(
-                id = "q_${quizId}_1",
-                quizId = quizId,
-                questionText = "Quel est l'objectif ou concept principal étudié dans « $title » ?",
-                optionA = "Mémoriser et appliquer les règles fondamentales du programme de $grade en $subject",
-                optionB = "Ignorer les définitions officielles du cours",
-                optionC = "Ne faire que des approximations sans vérification",
-                optionD = "Remplacer la méthode par du hasard",
-                correctOptionIndex = 0,
-                explanation = "La maîtrise des concepts fondamentaux et de la méthode est essentielle pour réussir les évaluations en $grade."
-            ),
-            com.example.data.model.QuizQuestionEntity(
-                id = "q_${quizId}_2",
-                quizId = quizId,
-                questionText = "En $subject ($grade), quelle démarche assure la meilleure rigueur ?",
-                optionA = "Écrire directement le résultat final sans justification",
-                optionB = "Poser clairement les hypothèses, formules et étapes de résolution",
-                optionC = "Changer les unités de mesure au hasard",
-                optionD = "Sauter la relecture et la vérification des calculs",
-                correctOptionIndex = 1,
-                explanation = "L'explicitation des formules et des étapes intermédiaires garantit l'intégralité des points au barème officiel."
-            ),
-            com.example.data.model.QuizQuestionEntity(
-                id = "q_${quizId}_3",
-                quizId = quizId,
-                questionText = "Quelle bonne pratique appliquer après avoir étudié « $title » ?",
-                optionA = "Fermer le cahier et ne plus réviser avant l'examen",
-                optionB = "Faire des fiches mémo et s'entraîner sur des devoirs types",
-                optionC = "Apprendre uniquement les titres sans les exemples",
-                optionD = "Supprimer les notes de cours",
-                correctOptionIndex = 1,
-                explanation = "La répétition espacée et l'entraînement sur des exercices d'application ancrent durablement les connaissances."
-            )
-        )
-        quizEntity.copy(totalQuestions = 3) to fallbackQuestions
     }
 
     /**
