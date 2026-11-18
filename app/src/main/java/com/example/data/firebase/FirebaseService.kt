@@ -328,7 +328,7 @@ class FirebaseService(private val context: Context) {
             }
             true
         } catch (e: Exception) {
-            Log.e("FirebaseService", "Error syncing user to Firestore", e)
+            Log.d("FirebaseService", "Firestore sync skipped or permission restricted: ${e.message}")
             false
         }
     }
