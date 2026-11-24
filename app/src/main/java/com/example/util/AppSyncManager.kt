@@ -21,16 +21,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object AppSyncManager {
     private const val TAG = "AppSyncManager"
-    private const val BASE_POLL_INTERVAL_MS = 60_000L // 60 secondes en premier plan
+    private const val BASE_POLL_INTERVAL_MS = 180_000L // 3 minutes en premier plan
     private const val MAX_BACKOFF_MS = 300_000L // 5 minutes
     private const val CATALOG_SYNC_INTERVAL_MS = 10 * 60 * 1000L // Catalogue complet rafraîchi max toutes les 10 minutes
     private const val ACCOUNT_CHECK_INTERVAL_MS = 15 * 60 * 1000L // Vérification compte max toutes les 15 minutes
+    private const val USER_STATE_RESTORE_INTERVAL_MS = 10 * 60 * 1000L // Restauration stats max toutes les 10 minutes
 
     private var syncJob: Job? = null
     private val isSyncRunning = AtomicBoolean(false)
     private var currentBackoffMs = BASE_POLL_INTERVAL_MS
     private var lastCatalogSyncTime = 0L
     private var lastAccountCheckTime = 0L
+    private var lastUserRestoreTime = 0L
 
     // Flow pour notifier l'UI si l'élève a été supprimé par l'administrateur
     private val _accountStatusEvents = MutableSharedFlow<AccountStatusEvent>(extraBufferCapacity = 5)
@@ -124,9 +126,14 @@ object AppSyncManager {
                 _accountStatusEvents.tryEmit(AccountStatusEvent.NewNotificationReceived(newNotifsCount))
             }
 
-            // 3. Synchronisation bidirectionnelle XP, Coris, progressions, classes et favoris (Firebase Firestore)
-            repository.restoreCloudUserStateToRoom(user.id)
-            repository.persistAndSyncUserStatsSnapshot(user.id)
+            // 3. Synchronisation bidirectionnelle XP, Coris, progressions, classes et favoris (espacée + file d'attente)
+            if (now - lastUserRestoreTime > USER_STATE_RESTORE_INTERVAL_MS &&
+                !UserStatsCloudPersistence.hasPendingCloudUserSync(context, user.id)
+            ) {
+                lastUserRestoreTime = now
+                repository.restoreCloudUserStateToRoom(user.id)
+            }
+            repository.persistAndSyncUserStatsSnapshot(user.id, forceCloudSync = false)
 
             // 4. Mise à jour incrémentale du catalogue (toutes les 10 minutes maximum)
             if (now - lastCatalogSyncTime > CATALOG_SYNC_INTERVAL_MS) {

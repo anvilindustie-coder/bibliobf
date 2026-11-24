@@ -147,15 +147,8 @@ class MainActivity : ComponentActivity() {
                 val activeUsers = database.userDao().getAllUsersDirect()
                 val currentUsr = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
                 if (currentUsr != null) {
-                    if (firebaseService.currentFirebaseUser == null && currentUsr.email.isNotBlank()) {
-                        try {
-                            firebaseService.ensureFirebaseAuthSession(currentUsr.email, currentUsr.password)
-                        } catch (_: Throwable) {}
-                    }
-                    try {
-                        firebaseService.syncUserToFirestore(currentUsr)
-                    } catch (_: Throwable) {}
                     repository.restoreCloudUserStateToRoom(currentUsr.id)
+                    repository.persistAndSyncUserStatsSnapshot(currentUsr.id, forceCloudSync = false)
                     repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
                     val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)
                     val explicitPrefsSet = com.example.ui.i18n.LanguageState.hasExplicitUserPreference(applicationContext)

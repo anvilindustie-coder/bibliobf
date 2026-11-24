@@ -391,7 +391,7 @@ class AuthRepository(
         secretQuestion: String = "",
         secretAnswer: String = ""
     ): Result<UserEntity> = withContext(Dispatchers.IO) {
-        val cleanName = fullName.trim()
+        val cleanName = fullName.trim().replace(Regex("\\s+"), " ")
         val cleanGrade = gradeLevel.trim().ifBlank { "3e" }
         val cleanSchool = schoolName.trim()
         val cleanPass = password.trim()
@@ -422,46 +422,55 @@ class AuthRepository(
         }
 
         // 1. Check if user with this name already exists in local DB
-        val existingLocal = userDao.getUserByName(cleanName)
-        if (existingLocal != null) {
-            val hashed = hashPassword(cleanPass)
-            // If the password matches or user had no password, sign them in directly (tolerate slow link)
-            if (existingLocal.password.isBlank() || existingLocal.password == hashed || existingLocal.password == cleanPass) {
-                val updatedUser = existingLocal.copy(
-                    gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else existingLocal.gradeLevel,
-                    schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingLocal.schoolName,
-                    city = if (cleanCity.isNotBlank()) cleanCity else existingLocal.city
-                )
-                userDao.insertUser(updatedUser)
-                restoreRestoredStudyStatsIfNeeded(updatedUser.id)
-                setCurrentUserId(updatedUser.id)
-                recordFreshAuthSession(updatedUser.id, isNewUser = false)
+        val existingLocal = userDao.getUsersByNameDirect(cleanName)
+        val hashed = hashPassword(cleanPass)
+        val matchedLocal = existingLocal.firstOrNull {
+            it.password.isBlank() || it.password == hashed || it.password == cleanPass
+        }
+        if (matchedLocal != null) {
+            val updatedUser = matchedLocal.copy(
+                gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else matchedLocal.gradeLevel,
+                schoolName = if (cleanSchool.isNotBlank()) cleanSchool else matchedLocal.schoolName,
+                city = if (cleanCity.isNotBlank()) cleanCity else matchedLocal.city
+            )
+            userDao.insertUser(updatedUser)
+            restoreRestoredStudyStatsIfNeeded(updatedUser.id)
+            setCurrentUserId(updatedUser.id)
+            recordFreshAuthSession(updatedUser.id, isNewUser = false)
+            if (updatedUser != matchedLocal) {
                 syncToBothCloudsBestEffort(updatedUser)
-                return@withContext Result.success(updatedUser)
             }
+            return@withContext Result.success(updatedUser)
         }
 
-        // 2. Check if user exists in Firestore Cloud
-        val existingCloud = try {
-            firebaseService.fetchUserFromFirestore(cleanName)
-        } catch (_: Throwable) {
-            null
+        // 2. Check if user exists in Firestore Cloud (checking all homonyms, with REST fallback)
+        val cloudCandidatesRes = try {
+            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName)
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+        val existingCloud = cloudCandidatesRes.getOrNull()?.firstOrNull {
+            it.password.isBlank() || it.password == hashed || it.password == cleanPass
         }
         if (existingCloud != null) {
-            val hashed = hashPassword(cleanPass)
-            if (existingCloud.password.isBlank() || existingCloud.password == hashed || existingCloud.password == cleanPass) {
-                val userToSave = existingCloud.copy(
-                    gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else existingCloud.gradeLevel,
-                    schoolName = if (cleanSchool.isNotBlank()) cleanSchool else existingCloud.schoolName,
-                    city = if (cleanCity.isNotBlank()) cleanCity else existingCloud.city
-                )
-                userDao.insertUser(userToSave)
-                restoreRestoredStudyStatsIfNeeded(userToSave.id)
-                setCurrentUserId(userToSave.id)
-                recordFreshAuthSession(userToSave.id, isNewUser = false)
-                syncToBothCloudsBestEffort(userToSave)
-                return@withContext Result.success(userToSave)
+            val hydrated = try {
+                firebaseService.fetchUserFromFirestore(existingCloud.id) ?: existingCloud
+            } catch (_: Throwable) {
+                existingCloud
             }
+            val userToSave = hydrated.copy(
+                gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else hydrated.gradeLevel,
+                schoolName = if (cleanSchool.isNotBlank()) cleanSchool else hydrated.schoolName,
+                city = if (cleanCity.isNotBlank()) cleanCity else hydrated.city
+            )
+            userDao.insertUser(userToSave)
+            restoreRestoredStudyStatsIfNeeded(userToSave.id)
+            setCurrentUserId(userToSave.id)
+            recordFreshAuthSession(userToSave.id, isNewUser = false)
+            if (userToSave != hydrated) {
+                syncToBothCloudsBestEffort(userToSave)
+            }
+            return@withContext Result.success(userToSave)
         }
 
         // If a homonym exists with a different password, we still allow registration with a unique account ID
@@ -495,7 +504,7 @@ class AuthRepository(
             id = uid,
             email = cleanEmail,
             fullName = cleanName,
-            password = hashPassword(cleanPass),
+            password = hashed,
             gradeLevel = cleanGrade,
             schoolName = cleanSchool,
             city = cleanCity,
@@ -508,18 +517,32 @@ class AuthRepository(
             secretAnswerHash = if (cleanQuestion.isNotBlank() && cleanAnswer.isNotBlank()) hashSecretAnswer(cleanAnswer) else ""
         )
 
-        // Establish FirebaseAuth session best-effort and sync profile to Firestore Cloud
-        try {
-            firebaseService.ensureFirebaseAuthSession(cleanEmail, cleanPass)
-        } catch (_: Throwable) {}
-        val syncSuccess = syncToBothCloudsBestEffort(newUser)
+        val syncResult = try {
+            firebaseService.syncUserToFirestoreDetailed(newUser)
+        } catch (e: Throwable) {
+            com.example.data.firebase.FirestoreSyncResult(succeeded = false, errorMessage = e.message)
+        }
 
-        if (!syncSuccess) {
+        if (!syncResult.succeeded) {
+            if (syncResult.isQuotaExceeded) {
+                // Daily Firestore write quota temporarily reached: allow immediate access locally and queue automatic cloud sync
+                com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, true)
+                userDao.insertUser(newUser)
+                setCurrentUserId(uid)
+                recordFreshAuthSession(uid, isNewUser = true)
+                return@withContext Result.success(newUser)
+            }
+            if (syncResult.isPermissionDenied) {
+                return@withContext Result.failure(
+                    Exception("Accès au serveur temporairement refusé. Veuillez réessayer dans quelques instants.")
+                )
+            }
             return@withContext Result.failure(
-                Exception("Connexion trop faible ou interrompue. Veuillez vérifier votre réseau et réessayer.")
+                Exception("Connexion trop faible ou interrompue. Veuillez vérifier votre réseau (ou désactiver le VPN) et réessayer.")
             )
         }
 
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, false)
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
         recordFreshAuthSession(uid, isNewUser = true)
@@ -534,7 +557,7 @@ class AuthRepository(
         fullName: String,
         password: String
     ): Result<UserEntity> = withContext(Dispatchers.IO) {
-        val cleanName = fullName.trim()
+        val cleanName = fullName.trim().replace(Regex("\\s+"), " ")
         val cleanPass = password.trim()
         val hashed = hashPassword(cleanPass)
 
@@ -560,19 +583,16 @@ class AuthRepository(
             return@withContext Result.success(adminUser)
         }
 
-        // 1. Check local database first (works even offline or on very weak 2G/3G networks!)
-        val localUser = userDao.getUserByName(cleanName)
-        if (localUser != null) {
-            if (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass) {
+        // 1. Check local database first (supports homonyms and works even offline or on weak 2G/3G networks)
+        val localMatches = userDao.getUsersByNameDirect(cleanName)
+        if (localMatches.isNotEmpty()) {
+            val localUser = localMatches.firstOrNull {
+                it.password.isBlank() || it.password == hashed || it.password == cleanPass
+            }
+            if (localUser != null) {
                 val online = NetworkHelper.isOnline(context)
-                if (online && localUser.email.contains("@")) {
-                    try {
-                        firebaseService.ensureFirebaseAuthSession(localUser.email, cleanPass)
-                    } catch (_: Throwable) {}
-                }
                 val remoteFire = if (online) try {
                     firebaseService.fetchUserFromFirestore(localUser.id)
-                        ?: firebaseService.fetchUserFromFirestore(cleanName)
                 } catch (_: Throwable) { null } else null
 
                 val updatedUser = mergeCloudUserAcademicFields(
@@ -583,11 +603,13 @@ class AuthRepository(
                 restoreRestoredStudyStatsIfNeeded(updatedUser.id)
                 setCurrentUserId(updatedUser.id)
                 recordFreshAuthSession(updatedUser.id, isNewUser = false)
-                if (online) {
-                    syncToBothCloudsBestEffort(updatedUser)
+                if (online && (updatedUser != localUser || com.example.util.UserStatsCloudPersistence.hasPendingCloudUserSync(context, updatedUser.id))) {
+                    if (syncToBothCloudsBestEffort(updatedUser)) {
+                        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, false)
+                    }
                 }
                 return@withContext Result.success(updatedUser)
-            } else {
+            } else if (!NetworkHelper.isOnline(context)) {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
         }
@@ -598,12 +620,23 @@ class AuthRepository(
             )
         }
 
-        // 2. Query Firestore Cloud by name (e.g. connecting from another phone or after reinstall)
-        val cloudCandidates = try {
-            firebaseService.fetchUsersByNameFromFirestore(cleanName)
-        } catch (_: Throwable) {
-            emptyList()
+        // 2. Query Firestore Cloud by name (e.g. connecting from another phone, after reinstall, or homonym in cloud)
+        val cloudResult = try {
+            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName)
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
+
+        if (cloudResult.isFailure) {
+            if (localMatches.isNotEmpty()) {
+                return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
+            }
+            return@withContext Result.failure(
+                Exception("Connexion au serveur trop lente ou interrompue. Vérifiez votre réseau (ou désactivez votre VPN) et réessayez.")
+            )
+        }
+
+        val cloudCandidates = cloudResult.getOrDefault(emptyList())
 
         if (cloudCandidates.isNotEmpty()) {
             val matchedCloudUser = cloudCandidates.firstOrNull { candidate ->
@@ -631,11 +664,17 @@ class AuthRepository(
                 restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
                 recordFreshAuthSession(userToSave.id, isNewUser = false)
-                syncToBothCloudsBestEffort(userToSave)
+                if (hydratedCloud.password.isBlank() || !hydratedCloud.isProfileCompleted) {
+                    syncToBothCloudsBestEffort(userToSave)
+                }
                 return@withContext Result.success(userToSave)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
+        }
+
+        if (localMatches.isNotEmpty()) {
+            return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
         }
 
         Result.failure(Exception("Aucun compte trouvé au nom de '$cleanName'. Veuillez créer votre compte."))

@@ -127,6 +127,46 @@ object UserStatsCloudPersistence {
     }
 
     // -------------------------------------------------------------
+    // CLOUD SYNC THROTTLING & PENDING USER REGISTRATION QUEUE
+    // -------------------------------------------------------------
+    fun markPendingCloudUserSync(context: Context?, userId: String, pending: Boolean) {
+        if (context == null || userId.isBlank()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("${userId}_pending_cloud_sync", pending)
+            .apply()
+    }
+
+    fun hasPendingCloudUserSync(context: Context?, userId: String): Boolean {
+        if (context == null || userId.isBlank()) return false
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("${userId}_pending_cloud_sync", false)
+    }
+
+    fun getLastSyncedFingerprint(context: Context?, userId: String): String {
+        if (context == null || userId.isBlank()) return ""
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("${userId}_last_sync_fp", "")
+            .orEmpty()
+    }
+
+    fun getLastSyncedTimestamp(context: Context?, userId: String): Long {
+        if (context == null || userId.isBlank()) return 0L
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong("${userId}_last_sync_ts", 0L)
+    }
+
+    fun recordCloudUserSynced(context: Context?, userId: String, fingerprint: String) {
+        if (context == null || userId.isBlank()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("${userId}_pending_cloud_sync", false)
+            .putString("${userId}_last_sync_fp", fingerprint)
+            .putLong("${userId}_last_sync_ts", System.currentTimeMillis())
+            .apply()
+    }
+
+    // -------------------------------------------------------------
     // FAVORITES PERSISTENCE
     // -------------------------------------------------------------
     fun getFavoriteDocIds(context: Context?, userId: String): List<String> {

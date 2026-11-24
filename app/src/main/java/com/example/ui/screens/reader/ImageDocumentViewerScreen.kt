@@ -92,12 +92,6 @@ fun ImageDocumentViewerScreen(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (repository != null) {
-            repository.recordReadingSession(userId, document.id, pagerState.currentPage + 1, pageCount, durationSeconds = 5)
-        }
-    }
-
     var isSavingToGallery by remember { mutableStateOf(false) }
     var showOcrSheet by remember { mutableStateOf(false) }
     var showDocInfoSheet by remember { mutableStateOf(false) }

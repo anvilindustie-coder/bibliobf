@@ -59,7 +59,10 @@ class BibliobfRepository(
         private const val PREF_SYNC_META = "bibliobf_firestore_sync_meta"
         private const val KEY_LAST_DOC_UPDATED_AT = "last_doc_updated_at"
         private const val KEY_LAST_FULL_RECONCILE_AT = "last_full_reconcile_at"
+        private const val USER_CLOUD_SYNC_INTERVAL_MS = 10 * 60 * 1000L
+        private const val READING_SESSION_CLOUD_INTERVAL_MS = 3 * 60 * 1000L
         private val inMemoryDailySeconds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        private val lastReadingSessionCloudSyncMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private val syncMutex = Mutex()
         @Volatile
         private var lastCloudSyncAtMs: Long = 0L
@@ -666,14 +669,21 @@ class BibliobfRepository(
         readingDao.saveReadingProgress(progress)
         documentDao.incrementReadCount(docId)
 
-        // Sync reading session to Firestore in background
-        resolvedFirebaseService?.recordReadingSession(
-            userId = userId,
-            docId = docId,
-            pageNumber = pageNumber,
-            totalPages = totalPages,
-            durationSeconds = durationSeconds
-        )
+        // Sync reading session to Firestore at a controlled cadence to protect daily quota
+        val nowMs = System.currentTimeMillis()
+        val sessionKey = "${userId}_${docId}"
+        val newlyCompleted = isDone && existing?.isCompleted != true
+        val lastSessionSync = lastReadingSessionCloudSyncMs[sessionKey] ?: 0L
+        if (newlyCompleted || (nowMs - lastSessionSync) >= READING_SESSION_CLOUD_INTERVAL_MS) {
+            lastReadingSessionCloudSyncMs[sessionKey] = nowMs
+            resolvedFirebaseService?.recordReadingSession(
+                userId = userId,
+                docId = docId,
+                pageNumber = pageNumber,
+                totalPages = totalPages,
+                durationSeconds = durationSeconds
+            )
+        }
 
         recordDailyStudyActivity(
             userId = userId,
@@ -681,9 +691,9 @@ class BibliobfRepository(
             docsReadDelta = if (existing == null) 1 else 0
         )
 
-        // Check & update badges + persist cloud XP/streak snapshot
+        // Check & update badges + persist cloud XP/streak snapshot (syncs to Firestore on completion or >=10m interval)
         checkBadgesForUser(userId)
-        persistAndSyncUserStatsSnapshot(userId)
+        persistAndSyncUserStatsSnapshot(userId, forceCloudSync = newlyCompleted)
     }
 
     private suspend fun recordDailyStudyActivity(
@@ -1372,7 +1382,7 @@ class BibliobfRepository(
         }
     }
 
-    suspend fun persistAndSyncUserStatsSnapshot(userId: String) = withContext(Dispatchers.IO) {
+    suspend fun persistAndSyncUserStatsSnapshot(userId: String, forceCloudSync: Boolean = false) = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext
         try {
             val reads = readingDao.getReadDocumentsCount(userId).firstOrNull() ?: 0
@@ -1424,7 +1434,7 @@ class BibliobfRepository(
 
             UserStatsCloudPersistence.mergeAndSaveSnapshot(context, userId, snapshot)
 
-            // Snapshot favorites, reading progress, and daily activity locally before pushing to both clouds
+            // Snapshot favorites, reading progress, and daily activity locally before pushing to cloud
             val currentFavs = try {
                 interactionDao.getUserFavoriteDocIdsDirect(userId)
             } catch (_: Exception) { emptyList() }
@@ -1462,15 +1472,55 @@ class BibliobfRepository(
 
             val user = userDao.getUserDirect(userId)
             if (user != null) {
-                try {
-                    resolvedFirebaseService?.syncUserToFirestore(
-                        user = user,
-                        explicitStats = snapshot,
-                        explicitFavorites = UserStatsCloudPersistence.getFavoriteDocIds(context, userId),
-                        explicitProgress = UserStatsCloudPersistence.getReadingProgressList(context, userId),
-                        explicitDailyActivity = UserStatsCloudPersistence.getDailyActivityMap(context, userId)
-                    )
-                } catch (_: Exception) {}
+                val favs = UserStatsCloudPersistence.getFavoriteDocIds(context, userId)
+                val progressList = UserStatsCloudPersistence.getReadingProgressList(context, userId)
+                val dailyMap = UserStatsCloudPersistence.getDailyActivityMap(context, userId)
+
+                val fingerprint = buildString {
+                    append(user.fullName).append('|')
+                    append(user.gradeLevel).append('|')
+                    append(user.schoolName).append('|')
+                    append(user.city).append('|')
+                    append(user.seriesOrOption).append('|')
+                    append(user.profilePhotoUri.orEmpty()).append('|')
+                    append(snapshot.totalXp).append('|')
+                    append(snapshot.currentLevel).append('|')
+                    append(snapshot.activeStreakDays).append('|')
+                    append(snapshot.readingTimeMinutes).append('|')
+                    append(snapshot.documentsReadCount).append('|')
+                    append(snapshot.documentsDownloadedCount).append('|')
+                    append(snapshot.documentsPublishedCount).append('|')
+                    append(snapshot.pagesReadCount).append('|')
+                    append(snapshot.quizzesCompleted).append('|')
+                    append(snapshot.flashcardsMastered).append('|')
+                    append(snapshot.sharesCount).append('|')
+                    append(snapshot.corisBalance).append('|')
+                    append(favs.size).append('|')
+                    append(progressList.size).append('|')
+                    append(dailyMap.size).append(':').append(dailyMap.values.sum())
+                }
+
+                val isPending = UserStatsCloudPersistence.hasPendingCloudUserSync(context, userId)
+                val lastFp = UserStatsCloudPersistence.getLastSyncedFingerprint(context, userId)
+                val lastTs = UserStatsCloudPersistence.getLastSyncedTimestamp(context, userId)
+                val elapsed = System.currentTimeMillis() - lastTs
+                val shouldWriteToCloud = isPending ||
+                    (fingerprint != lastFp && (forceCloudSync || elapsed >= USER_CLOUD_SYNC_INTERVAL_MS))
+
+                if (shouldWriteToCloud) {
+                    try {
+                        val ok = resolvedFirebaseService?.syncUserToFirestore(
+                            user = user,
+                            explicitStats = snapshot,
+                            explicitFavorites = favs,
+                            explicitProgress = progressList,
+                            explicitDailyActivity = dailyMap
+                        ) == true
+                        if (ok) {
+                            UserStatsCloudPersistence.recordCloudUserSynced(context, userId, fingerprint)
+                        }
+                    } catch (_: Exception) {}
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "persistAndSyncUserStatsSnapshot error: ${e.message}")
@@ -1890,7 +1940,7 @@ class BibliobfRepository(
             readingDao.saveReadingProgress(newProgress)
         }
         syncAndRefreshBadges(userId, emitCelebration = false)
-        persistAndSyncUserStatsSnapshot(userId)
+        persistAndSyncUserStatsSnapshot(userId, forceCloudSync = false)
     }
 
     fun get7DaysReadingActivity(userId: String): Flow<List<DayActivityStats>> {
