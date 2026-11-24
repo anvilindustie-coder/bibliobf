@@ -334,7 +334,7 @@ fun BookCoverCard(
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = document.title,
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -344,7 +344,7 @@ fun BookCoverCard(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "${document.gradeLevel} • ${document.subject}",
+                    text = "${com.example.util.GradeMatcher.formatCompactGradeBadge(document.gradeLevel)} • ${document.subject}",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (isDark) SkyBlueLight else AcademicBluePrimary,
@@ -529,7 +529,7 @@ fun CompactBookRowItem(
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = document.title,
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -537,7 +537,7 @@ fun CompactBookRowItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${document.gradeLevel} • ${document.subject}",
+                    text = "${com.example.util.GradeMatcher.formatCompactGradeBadge(document.gradeLevel)} • ${document.subject}",
                     fontSize = 9.5.sp,
                     color = if (isDark) SkyBlueLight else AcademicBluePrimary,
                     fontWeight = FontWeight.SemiBold,

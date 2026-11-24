@@ -2,10 +2,10 @@ package com.example.data.download
 
 import android.content.Context
 import android.util.Log
+import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.DocumentEntity
 import com.example.data.model.DownloadEntity
-import com.example.data.supabase.SupabaseService
 import com.example.util.PdfStorageManager
 import com.example.util.PdfThumbnailHelper
 import kotlinx.coroutines.*
@@ -160,10 +160,6 @@ object AppDownloadManager {
                         existingBytes = if (partialFile.exists()) partialFile.length() else 0L
 
                         val reqBuilder = Request.Builder().url(candidateUrl)
-                        if (candidateUrl.contains("supabase.co", ignoreCase = true)) {
-                            reqBuilder.addHeader("apikey", SupabaseService.SUPABASE_ANON_KEY)
-                            reqBuilder.addHeader("Authorization", "Bearer ${SupabaseService.SUPABASE_ANON_KEY}")
-                        }
                         reqBuilder.addHeader("User-Agent", "BiblioBF-Downloader/2.0")
 
                         if (existingBytes > 0) {
@@ -274,6 +270,38 @@ object AppDownloadManager {
                     }
                 }
 
+                // Fallback Firestore chunked download (plan gratuit Spark) if HTTP URL download didn't succeed
+                if (!success && isActive) {
+                    try {
+                        val firebase = FirebaseService(context)
+                        val rawUrl = doc.pdfUrl?.trim().orEmpty()
+                        val storagePaths = buildList {
+                            if (rawUrl.isNotBlank() && !rawUrl.startsWith("http", ignoreCase = true)) {
+                                add(rawUrl)
+                            }
+                            add("pdf_$cleanDocId")
+                            val rawDocId = doc.id.trim().removeSuffix(".pdf")
+                            if (rawDocId.isNotBlank()) add("pdf_$rawDocId")
+                        }.distinct()
+
+                        for (storagePath in storagePaths) {
+                            val fbBytes = firebase.downloadStorageBytes(storagePath)
+                            if (fbBytes != null && fbBytes.size > 50) {
+                                val saved = PdfStorageManager.saveLocalPdfBytes(context, doc.id, fbBytes)
+                                if (PdfStorageManager.isPdfValid(saved)) {
+                                    if (saved.canonicalPath != targetFile.canonicalPath) {
+                                        saved.copyTo(targetFile, overwrite = true)
+                                    }
+                                    success = true
+                                    break
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Firestore chunked download fallback failed: ${e.message}")
+                    }
+                }
+
                 // Si le téléchargement réseau n'a pas abouti, marquer comme échoué sans générer de faux document
                 if (!success || !targetFile.exists() || !PdfStorageManager.isPdfValid(targetFile)) {
                     updateStatus(
@@ -306,12 +334,11 @@ object AppDownloadManager {
                     )
                     db.documentDao().incrementDownloadCount(doc.id)
 
-                    // Synchroniser immédiatement les statistiques de téléchargement
+                    // Synchroniser immédiatement les statistiques de téléchargement vers Firestore
                     try {
                         val updated = db.documentDao().getDocumentByIdDirect(doc.id)
                         if (updated != null) {
-                            val supabase = SupabaseService(context)
-                            supabase.syncDocument(updated)
+                            FirebaseService(context).syncDocumentToFirestore(updated)
                         }
                     } catch (_: Exception) {}
 

@@ -78,17 +78,13 @@ class MainActivity : ComponentActivity() {
             android.util.Log.e("MainActivity", "Database init caught: ${e.message}")
         }
 
-        val supabaseService = try {
-            com.example.data.supabase.SupabaseService(applicationContext)
-        } catch (e: Throwable) {
-            android.util.Log.e("MainActivity", "SupabaseService init caught: ${e.message}")
-            com.example.data.supabase.SupabaseService(applicationContext)
-        }
+        val firebaseService = com.example.data.firebase.FirebaseService(applicationContext)
 
         authRepository = AuthRepository(
             userDao = database.userDao(),
             context = applicationContext,
-            supabaseService = supabaseService
+            firebaseService = firebaseService,
+            supabaseService = null
         )
         repository = BibliobfRepository(
             documentDao = database.documentDao(),
@@ -100,7 +96,7 @@ class MainActivity : ComponentActivity() {
             chatMessageDao = database.chatMessageDao(),
             userSettingsDao = database.userSettingsDao(),
             sentNotificationLogDao = database.sentNotificationLogDao(),
-            supabaseService = supabaseService,
+            supabaseService = null,
             subjectDao = database.subjectDao(),
             documentRequestDao = database.documentRequestDao(),
             documentCommentDao = database.documentCommentDao(),
@@ -111,7 +107,7 @@ class MainActivity : ComponentActivity() {
             astuceDao = database.astuceDao(),
             context = applicationContext,
             dailyActivityDao = database.dailyActivityDao(),
-            firebaseService = authRepository.firebaseService
+            firebaseService = firebaseService
         )
 
         // Background initializations deferred off main thread to prevent startup freezes
@@ -151,6 +147,14 @@ class MainActivity : ComponentActivity() {
                 val activeUsers = database.userDao().getAllUsersDirect()
                 val currentUsr = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
                 if (currentUsr != null) {
+                    if (firebaseService.currentFirebaseUser == null && currentUsr.email.isNotBlank()) {
+                        try {
+                            firebaseService.ensureFirebaseAuthSession(currentUsr.email, currentUsr.password)
+                        } catch (_: Throwable) {}
+                    }
+                    try {
+                        firebaseService.syncUserToFirestore(currentUsr)
+                    } catch (_: Throwable) {}
                     repository.restoreCloudUserStateToRoom(currentUsr.id)
                     repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
                     val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)

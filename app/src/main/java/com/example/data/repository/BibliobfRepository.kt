@@ -48,9 +48,17 @@ class BibliobfRepository(
     private val dailyActivityDao: DailyActivityDao? = null,
     private val firebaseService: com.example.data.firebase.FirebaseService? = null
 ) {
+    private val resolvedFirebaseService: com.example.data.firebase.FirebaseService? by lazy {
+        firebaseService ?: context?.let { com.example.data.firebase.FirebaseService(it.applicationContext) }
+    }
+
     companion object {
         private const val TAG = "BibliobfRepository"
-        private const val SYNC_COOLDOWN_MS = 45_000L
+        private const val SYNC_COOLDOWN_MS = 180_000L
+        private const val FULL_RECONCILE_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val PREF_SYNC_META = "bibliobf_firestore_sync_meta"
+        private const val KEY_LAST_DOC_UPDATED_AT = "last_doc_updated_at"
+        private const val KEY_LAST_FULL_RECONCILE_AT = "last_full_reconcile_at"
         private val inMemoryDailySeconds = java.util.concurrent.ConcurrentHashMap<String, Int>()
         private val syncMutex = Mutex()
         @Volatile
@@ -325,69 +333,82 @@ class BibliobfRepository(
                 return@withContext lastSyncedCount
             }
             try {
-                Log.d(TAG, "Triggering dual-cloud synchronization (Supabase + Firestore)...")
+                Log.d(TAG, "Triggering Firebase Firestore synchronization...")
                 documentDao.deleteTestAndJunkDocuments()
                 com.example.data.seed.DatabaseSeeder.purgeSeededNovels(documentDao)
 
-                val supaDocs = try {
-                    supabaseService?.fetchAndClassifyCloudDocuments() ?: emptyList()
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-                val fireDocs = try {
-                    firebaseService?.fetchCloudDocuments() ?: emptyList()
-                } catch (_: Throwable) {
-                    emptyList()
-                }
+                val syncPrefs = context?.applicationContext?.getSharedPreferences(PREF_SYNC_META, Context.MODE_PRIVATE)
+                val lastDocUpdatedAt = syncPrefs?.getLong(KEY_LAST_DOC_UPDATED_AT, 0L) ?: 0L
+                val lastFullReconcileAt = syncPrefs?.getLong(KEY_LAST_FULL_RECONCILE_AT, 0L) ?: 0L
+                val localDocIds = documentDao.getAllDocumentIds()
+                val needsFullSync = localDocIds.size < 100 ||
+                    lastDocUpdatedAt <= 0L ||
+                    (System.currentTimeMillis() - lastFullReconcileAt) > FULL_RECONCILE_INTERVAL_MS
 
-                // Merge documents from Supabase and Firestore preferring richer corrigés/images/URLs
-                val mergedCloudMap = linkedMapOf<String, DocumentEntity>()
-                for (d in supaDocs) {
-                    mergedCloudMap[d.id] = d
-                }
-                for (fd in fireDocs) {
-                    val existing = mergedCloudMap[fd.id]
-                    if (existing == null) {
-                        mergedCloudMap[fd.id] = fd
-                    } else {
-                        val existingHasCorr = !existing.correctionsJson.isNullOrBlank()
-                        val fireHasCorr = !fd.correctionsJson.isNullOrBlank()
-                        val bestCorr = when {
-                            fireHasCorr && !existingHasCorr -> fd.correctionsJson
-                            existingHasCorr -> existing.correctionsJson
-                            else -> fd.correctionsJson
+                var fireDocs: List<DocumentEntity> = emptyList()
+                var hiddenIds: List<String> = emptyList()
+                var usedDelta = false
+
+                if (!needsFullSync && resolvedFirebaseService != null) {
+                    val delta = resolvedFirebaseService!!.fetchCloudDocumentsDelta(lastDocUpdatedAt)
+                    if (delta.succeeded) {
+                        usedDelta = true
+                        fireDocs = delta.activeDocs
+                        hiddenIds = delta.hiddenDocIds
+                        if (delta.maxUpdatedAt > lastDocUpdatedAt) {
+                            syncPrefs?.edit()?.putLong(KEY_LAST_DOC_UPDATED_AT, delta.maxUpdatedAt)?.apply()
                         }
-                        val bestImages = if (!existing.imageUrisJson.isNullOrBlank()) existing.imageUrisJson else fd.imageUrisJson
-                        val bestPdf = if (!existing.pdfUrl.isNullOrBlank()) existing.pdfUrl else fd.pdfUrl
-                        val bestCover = if (!existing.coverUrl.isNullOrBlank()) existing.coverUrl else fd.coverUrl
-                        mergedCloudMap[fd.id] = existing.copy(
-                            title = existing.title.ifBlank { fd.title },
-                            description = existing.description.ifBlank { fd.description },
-                            subject = existing.subject.ifBlank { fd.subject },
-                            gradeLevel = existing.gradeLevel.ifBlank { fd.gradeLevel },
-                            docType = existing.docType.ifBlank { fd.docType },
-                            category = existing.category.ifBlank { fd.category },
-                            downloadCount = maxOf(existing.downloadCount, fd.downloadCount),
-                            readCount = maxOf(existing.readCount, fd.readCount),
-                            pdfUrl = bestPdf,
-                            coverUrl = bestCover,
-                            imageUrisJson = bestImages,
-                            correctionsJson = bestCorr
-                        )
                     }
                 }
-                val cloudDocs = mergedCloudMap.values.toList()
+
+                if (!usedDelta && resolvedFirebaseService != null) {
+                    val full = resolvedFirebaseService!!.fetchCloudDocumentsWithMeta()
+                    if (full.succeeded) {
+                        fireDocs = full.activeDocs
+                        hiddenIds = full.hiddenDocIds
+                        val maxTs = maxOf(full.maxUpdatedAt, System.currentTimeMillis())
+                        syncPrefs?.edit()
+                            ?.putLong(KEY_LAST_DOC_UPDATED_AT, maxTs)
+                            ?.putLong(KEY_LAST_FULL_RECONCILE_AT, System.currentTimeMillis())
+                            ?.apply()
+                    }
+                }
+
+                if (hiddenIds.isNotEmpty()) {
+                    for (hid in hiddenIds) {
+                        documentDao.deleteDocumentById(hid)
+                    }
+                }
+
+                // Transition safety net only during full sync if Firestore somehow holds < 100 docs
+                val cloudDocs = if (!usedDelta && fireDocs.size < 100 && context != null) {
+                    val legacyDocs = try {
+                        SupabaseService(context).fetchAndClassifyCloudDocuments()
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    if (legacyDocs.isEmpty()) {
+                        fireDocs
+                    } else {
+                        val byId = LinkedHashMap<String, DocumentEntity>(fireDocs.size + legacyDocs.size)
+                        legacyDocs.forEach { byId[it.id] = it }
+                        fireDocs.forEach { byId[it.id] = it }
+                        byId.values.toList()
+                    }
+                } else {
+                    fireDocs
+                }
 
                 if (cloudDocs.isNotEmpty()) {
                     val downloads = interactionDao.getAllDownloadsDirect()
                     val downloadedIds = downloads.mapTo(HashSet()) { it.docId }
-                    val cloudIds = cloudDocs.mapTo(HashSet()) { it.id }
 
-                    // Reconcile local docs only when we actually received authoritative cloud catalog
-                    val localDocIds = documentDao.getAllDocumentIds()
-                    for (localId in localDocIds) {
-                        if (localId !in cloudIds && localId !in downloadedIds) {
-                            documentDao.deleteDocumentById(localId)
+                    if (!usedDelta && cloudDocs.size >= 50) {
+                        val cloudIds = cloudDocs.mapTo(HashSet()) { it.id }
+                        for (localId in localDocIds) {
+                            if (localId !in cloudIds && localId !in downloadedIds) {
+                                documentDao.deleteDocumentById(localId)
+                            }
                         }
                     }
 
@@ -410,12 +431,14 @@ class BibliobfRepository(
                     }
                     documentDao.insertDocuments(mergedDocs)
                     reconcilePendingRequestsWithDocuments(mergedDocs)
-                    Log.d(TAG, "Successfully upserted ${mergedDocs.size} documents from dual-cloud to Room cache.")
+                    Log.d(TAG, "Successfully synced ${mergedDocs.size} documents (delta=$usedDelta) to Room cache.")
+                } else {
+                    Log.d(TAG, "Sync complete (delta=$usedDelta, no new updates).")
                 }
                 _networkErrorState.value = null
                 lastCloudSyncAtMs = System.currentTimeMillis()
-                lastSyncedCount = cloudDocs.size
-                cloudDocs.size
+                lastSyncedCount = if (usedDelta) documentDao.getAllDocumentIds().size else cloudDocs.size
+                lastSyncedCount
             } catch (e: Exception) {
                 val err = "Connexion lente ou hors-ligne."
                 Log.w(TAG, "Cloud sync failed or offline: ${e.message}")
@@ -643,8 +666,8 @@ class BibliobfRepository(
         readingDao.saveReadingProgress(progress)
         documentDao.incrementReadCount(docId)
 
-        // Sync reading session to Supabase in background
-        supabaseService?.recordReadingSession(
+        // Sync reading session to Firestore in background
+        resolvedFirebaseService?.recordReadingSession(
             userId = userId,
             docId = docId,
             pageNumber = pageNumber,
@@ -838,7 +861,7 @@ class BibliobfRepository(
                 try {
                     val updated = documentDao.getDocumentByIdDirect(doc.id)
                     if (updated != null) {
-                        supabaseService?.syncDocument(updated)
+                        resolvedFirebaseService?.syncDocumentToFirestore(updated)
                     }
                 } catch (_: Exception) {}
                 Result.success(Unit)
@@ -888,13 +911,10 @@ class BibliobfRepository(
                         } catch (_: Exception) {}
                     }
                     var remoteUrl: String? = null
-                    if (supabaseService != null) {
+                    if (resolvedFirebaseService != null) {
                         try {
-                            remoteUrl = supabaseService.uploadDocumentPdf(corrId, pdfBytes).getOrNull()
+                            remoteUrl = resolvedFirebaseService?.uploadDocumentPdf(corrId, pdfBytes)?.getOrNull()
                         } catch (_: Exception) {}
-                        if (remoteUrl == null) {
-                            remoteUrl = supabaseService.getPublicStorageUrl("documents", "$corrId.pdf")
-                        }
                     }
                     processedItems.add(
                         DocumentCorrectionItem(
@@ -918,17 +938,13 @@ class BibliobfRepository(
                     val resolvedPaths = mutableListOf<String>()
                     savedPaths.forEachIndexed { pageIdx, localPath ->
                         var finalPath = localPath
-                        if (supabaseService != null) {
+                        if (resolvedFirebaseService != null) {
                             try {
                                 val file = File(localPath)
                                 if (file.exists() && file.length() > 0) {
                                     val bytes = file.readBytes()
-                                    val uploaded = supabaseService.uploadDocumentImage("${corrId}_p${pageIdx + 1}", bytes).getOrNull()
+                                    val uploaded = resolvedFirebaseService?.uploadDocumentImage("${corrId}_p${pageIdx + 1}", bytes)?.getOrNull()
                                     if (!uploaded.isNullOrBlank()) {
-                                        // Keep local path when offline, but prefer remote URL only as backup:
-                                        // We store local path if available OR remote URL; wait: localPath works immediately offline,
-                                        // while remoteUrl works after reinstall/cloud sync! Store remoteUrl if local works? No, PdfReader/ImageViewer handles both URL & local path!
-                                        // Even better: if local exists on this device it's instant, and for cross-device sync upload remote too:
                                         finalPath = uploaded
                                     }
                                 }
@@ -992,31 +1008,24 @@ class BibliobfRepository(
 
         if (context != null && fileBytes != null) {
             val thumbBytes = PdfThumbnailHelper.extractFirstPageWebp(context, docId, fileBytes)
-            if (thumbBytes != null && thumbBytes.isNotEmpty() && supabaseService != null) {
-                val thumbResult = supabaseService.uploadThumbnailImage(docId, thumbBytes)
-                if (thumbResult.isSuccess) {
+            if (thumbBytes != null && thumbBytes.isNotEmpty() && resolvedFirebaseService != null) {
+                val thumbResult = resolvedFirebaseService?.uploadThumbnailImage(docId, thumbBytes)
+                if (thumbResult?.isSuccess == true) {
                     coverUrl = thumbResult.getOrNull()
                 }
             }
 
-            // 3. Upload du PDF principal vers Supabase Storage
-            if (supabaseService != null) {
+            // 3. Upload du PDF principal vers Firebase Storage
+            if (resolvedFirebaseService != null) {
                 try {
-                    val uploadResult = supabaseService.uploadDocumentPdf(docId, fileBytes)
-                    if (uploadResult.isSuccess) {
+                    val uploadResult = resolvedFirebaseService?.uploadDocumentPdf(docId, fileBytes)
+                    if (uploadResult?.isSuccess == true) {
                         remotePdfUrl = uploadResult.getOrNull()
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Erreur upload PDF: ${e.message}")
+                    Log.e(TAG, "Erreur upload PDF Firebase Storage: ${e.message}")
                 }
             }
-        }
-
-        if (remotePdfUrl == null && supabaseService != null) {
-            remotePdfUrl = supabaseService.getPublicStorageUrl("documents", "$docId.pdf")
-        }
-        if (coverUrl == null && supabaseService != null) {
-            coverUrl = supabaseService.getPublicStorageUrl("documents", "thumb_$docId.webp")
         }
 
         val effectiveCtx = context ?: this@BibliobfRepository.context
@@ -1083,12 +1092,9 @@ class BibliobfRepository(
         syncAndRefreshBadges(userId)
         persistAndSyncUserStatsSnapshot(userId)
 
-        // Synchronise avec Supabase DB et Firestore
+        // Synchronise avec Firestore
         try {
-            supabaseService?.syncDocument(doc)
-        } catch (_: Exception) {}
-        try {
-            firebaseService?.syncDocumentToFirestore(doc)
+            resolvedFirebaseService?.syncDocumentToFirestore(doc)
         } catch (_: Exception) {}
 
         doc
@@ -1096,7 +1102,7 @@ class BibliobfRepository(
 
     /**
      * Publishes a document composed strictly of images (no PDF generation).
-     * Each compressed page is uploaded to Supabase Storage and synced to Supabase + Firestore
+     * Each compressed page is uploaded to Firebase Storage and synced to Firestore
      * so all devices can consult the document and any attached corrigés.
      */
     suspend fun publishScannedImageDocument(
@@ -1119,11 +1125,11 @@ class BibliobfRepository(
         val syncedImageRefs = mutableListOf<String>()
         imageFilePaths.forEachIndexed { pageIdx, localPath ->
             var finalRef = localPath
-            if (supabaseService != null) {
+            if (resolvedFirebaseService != null) {
                 try {
                     val f = File(localPath)
                     if (f.exists() && f.length() > 0) {
-                        val uploadedUrl = supabaseService.uploadDocumentImage("${docId}_p${pageIdx + 1}", f.readBytes()).getOrNull()
+                        val uploadedUrl = resolvedFirebaseService?.uploadDocumentImage("${docId}_p${pageIdx + 1}", f.readBytes())?.getOrNull()
                         if (!uploadedUrl.isNullOrBlank()) {
                             finalRef = uploadedUrl
                         }
@@ -1184,10 +1190,7 @@ class BibliobfRepository(
         persistAndSyncUserStatsSnapshot(userId)
 
         try {
-            supabaseService?.syncDocument(doc)
-        } catch (_: Exception) {}
-        try {
-            firebaseService?.syncDocumentToFirestore(doc)
+            resolvedFirebaseService?.syncDocumentToFirestore(doc)
         } catch (_: Exception) {}
 
         doc
@@ -1247,12 +1250,11 @@ class BibliobfRepository(
 
         documentDao.updateRating(docId, newDocRating)
 
-        // Sync en arrière-plan avec Supabase & Firestore si disponibles
+        // Sync en arrière-plan avec Firestore si disponible
         try {
             val updatedDoc = documentDao.getDocumentByIdDirect(docId)
             if (updatedDoc != null) {
-                supabaseService?.syncDocument(updatedDoc)
-                firebaseService?.syncDocumentToFirestore(updatedDoc)
+                resolvedFirebaseService?.syncDocumentToFirestore(updatedDoc)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Sync note cloud ignorée: ${e.message}")
@@ -1461,10 +1463,7 @@ class BibliobfRepository(
             val user = userDao.getUserDirect(userId)
             if (user != null) {
                 try {
-                    supabaseService?.syncProfile(user)
-                } catch (_: Exception) {}
-                try {
-                    firebaseService?.syncUserToFirestore(
+                    resolvedFirebaseService?.syncUserToFirestore(
                         user = user,
                         explicitStats = snapshot,
                         explicitFavorites = UserStatsCloudPersistence.getFavoriteDocIds(context, userId),
@@ -1480,18 +1479,17 @@ class BibliobfRepository(
 
     /**
      * Restores full account state (classes, XP, Coris, reading progress, daily activity & favorites)
-     * from BOTH Supabase and Firebase Firestore into local Room DB upon login/startup/reconnect.
+     * from Firebase Firestore into local Room DB upon login/startup/reconnect.
      */
     suspend fun restoreCloudUserStateToRoom(userId: String) = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext
         try {
             // 1. Pull remote profile + notes metadata (auto-merges into UserStatsCloudPersistence)
-            val supaUser = try { supabaseService?.fetchProfile(userId) } catch (_: Throwable) { null }
-            val fireUser = try { firebaseService?.fetchUserFromFirestore(userId) } catch (_: Throwable) { null }
+            val fireUser = try { resolvedFirebaseService?.fetchUserFromFirestore(userId) } catch (_: Throwable) { null }
 
             val localUser = userDao.getUserDirect(userId)
             if (localUser != null) {
-                val merged: UserEntity = listOfNotNull(supaUser, fireUser).fold(localUser) { acc, remote ->
+                val merged: UserEntity = listOfNotNull(fireUser).fold(localUser) { acc, remote ->
                     acc.copy(
                         gradeLevel = acc.gradeLevel.ifBlank { remote.gradeLevel }.ifBlank { "3e" },
                         schoolName = acc.schoolName.ifBlank { remote.schoolName },
@@ -1652,9 +1650,9 @@ class BibliobfRepository(
             } catch (_: Exception) {}
         }
 
-        // Synchronise les vrais profils d'élèves enregistrés sur Supabase
+        // Synchronise les vrais profils d'élèves enregistrés sur Firestore
         try {
-            val cloudProfiles = supabaseService?.fetchAllProfiles() ?: emptyList()
+            val cloudProfiles = resolvedFirebaseService?.fetchAllUsersFromFirestore() ?: emptyList()
             if (cloudProfiles.isNotEmpty()) {
                 val realCloudProfiles = cloudProfiles.filter { !fakeIds.contains(it.id) }
                 userDao.insertUsers(realCloudProfiles)
@@ -2092,9 +2090,9 @@ class BibliobfRepository(
                 else -> allUsers
             }
 
-            // Sync with Supabase cloud instantly so all remote devices receive it right away
+            // Sync with Firestore instantly so all remote devices receive it right away
             try {
-                supabaseService?.broadcastNotification(
+                resolvedFirebaseService?.broadcastNotification(
                     targetType = targetType.uppercase(),
                     targetGrade = targetGrade,
                     targetUserId = targetUserId,
@@ -2104,7 +2102,7 @@ class BibliobfRepository(
                     targetDocId = targetDocId
                 )
             } catch (e: Exception) {
-                Log.w(TAG, "Supabase broadcast notification sync warning: ${e.message}")
+                Log.w(TAG, "Firestore broadcast notification sync warning: ${e.message}")
             }
 
             // Determine if the current device user should receive/display this notification
@@ -2163,7 +2161,7 @@ class BibliobfRepository(
         try {
             val userGrade = user?.gradeLevel
             val userId = user?.id
-            val cloudNotifs = supabaseService?.fetchBroadcastNotifications(userGrade, userId) ?: emptyList()
+            val cloudNotifs = resolvedFirebaseService?.fetchBroadcastNotifications(userGrade, userId) ?: emptyList()
             var newCount = 0
 
             for (item in cloudNotifs) {
@@ -2227,8 +2225,7 @@ class BibliobfRepository(
                 Log.e(TAG, "Error cleaning files for doc $docId", e)
             }
         }
-        supabaseService?.deleteDocument(docId)
-        firebaseService?.deleteDocumentFromFirestore(docId)
+        resolvedFirebaseService?.deleteDocumentFromFirestore(docId)
         documentDao.deleteDocumentById(docId)
     }
 
@@ -2238,8 +2235,7 @@ class BibliobfRepository(
         }
         documentDao.insertDocument(doc)
         reconcilePendingRequestsWithDocuments(listOf(doc))
-        supabaseService?.syncDocument(doc)
-        firebaseService?.syncDocumentToFirestore(doc)
+        resolvedFirebaseService?.syncDocumentToFirestore(doc)
     }
 
     suspend fun adminToggleHide(docId: String, hide: Boolean) = withContext(Dispatchers.IO) {
@@ -2247,8 +2243,7 @@ class BibliobfRepository(
         val doc = documentDao.getDocumentByIdDirect(docId)
         if (doc != null) {
             val hiddenDoc = doc.copy(isHidden = hide)
-            supabaseService?.syncDocument(hiddenDoc)
-            firebaseService?.syncDocumentToFirestore(hiddenDoc)
+            resolvedFirebaseService?.syncDocumentToFirestore(hiddenDoc)
         }
     }
 
@@ -2273,16 +2268,14 @@ class BibliobfRepository(
             doc
         }
         documentDao.updateDocument(finalDoc)
-        supabaseService?.syncDocument(finalDoc)
-        firebaseService?.syncDocumentToFirestore(finalDoc)
+        resolvedFirebaseService?.syncDocumentToFirestore(finalDoc)
     }
 
     suspend fun adminVerifyAndReclassify(docId: String, grade: String, subject: String, docType: String, title: String) = withContext(Dispatchers.IO) {
         documentDao.verifyAndReclassifyDocument(docId, grade, subject, docType, title)
         val updated = documentDao.getDocumentByIdDirect(docId)
         if (updated != null) {
-            supabaseService?.syncDocument(updated)
-            firebaseService?.syncDocumentToFirestore(updated)
+            resolvedFirebaseService?.syncDocumentToFirestore(updated)
         }
     }
 
@@ -2293,14 +2286,13 @@ class BibliobfRepository(
     suspend fun adminResolveReport(reportId: String, docId: String, deleteDoc: Boolean) = withContext(Dispatchers.IO) {
         interactionDao.updateReportStatus(reportId, "RESOLVED")
         if (deleteDoc) {
-            supabaseService?.deleteDocument(docId)
-            firebaseService?.deleteDocumentFromFirestore(docId)
+            resolvedFirebaseService?.deleteDocumentFromFirestore(docId)
             documentDao.deleteDocumentById(docId)
         }
     }
 
     suspend fun syncUsersFromCloud(): List<UserEntity> = withContext(Dispatchers.IO) {
-        val cloudProfiles: List<UserEntity> = supabaseService?.fetchAllProfiles() ?: emptyList()
+        val cloudProfiles: List<UserEntity> = resolvedFirebaseService?.fetchAllUsersFromFirestore() ?: emptyList()
         if (cloudProfiles.isNotEmpty()) {
             userDao.insertUsers(cloudProfiles)
         }
@@ -2309,13 +2301,12 @@ class BibliobfRepository(
 
     suspend fun adminDeleteUser(userId: String) = withContext(Dispatchers.IO) {
         userDao.deleteUserById(userId)
-        supabaseService?.deleteProfile(userId)
+        resolvedFirebaseService?.deleteUserFromFirestore(userId)
     }
 
     suspend fun adminUpdateStudent(user: UserEntity) = withContext(Dispatchers.IO) {
         userDao.updateUser(user)
-        supabaseService?.syncProfile(user)
-        firebaseService?.syncUserToFirestore(user)
+        resolvedFirebaseService?.syncUserToFirestore(user)
     }
 
     suspend fun checkDuplicate(title: String): DocumentEntity? {
@@ -2325,8 +2316,7 @@ class BibliobfRepository(
     suspend fun adminMassImport(documents: List<DocumentEntity>) = withContext(Dispatchers.IO) {
         documentDao.insertDocuments(documents)
         for (doc in documents) {
-            supabaseService?.syncDocument(doc)
-            firebaseService?.syncDocumentToFirestore(doc)
+            resolvedFirebaseService?.syncDocumentToFirestore(doc)
         }
     }
 
@@ -2367,18 +2357,18 @@ class BibliobfRepository(
 
                 if (fileBytes.isNotEmpty()) {
                     val thumbBytes = PdfThumbnailHelper.extractFirstPageWebp(context, docId, fileBytes)
-                    if (thumbBytes != null && thumbBytes.isNotEmpty() && supabaseService != null) {
-                        val thumbResult = supabaseService.uploadThumbnailImage(docId, thumbBytes)
-                        if (thumbResult.isSuccess) {
+                    if (thumbBytes != null && thumbBytes.isNotEmpty() && resolvedFirebaseService != null) {
+                        val thumbResult = resolvedFirebaseService?.uploadThumbnailImage(docId, thumbBytes)
+                        if (thumbResult?.isSuccess == true) {
                             coverUrl = thumbResult.getOrNull()
                         }
                     }
 
-                    // 3. Upload raw PDF to Supabase Storage
-                    if (supabaseService != null) {
+                    // 3. Upload raw PDF to Firebase Storage
+                    if (resolvedFirebaseService != null) {
                         try {
-                            val uploadResult = supabaseService.uploadDocumentPdf(docId, fileBytes)
-                            if (uploadResult.isSuccess) {
+                            val uploadResult = resolvedFirebaseService?.uploadDocumentPdf(docId, fileBytes)
+                            if (uploadResult?.isSuccess == true) {
                                 remotePdfUrl = uploadResult.getOrNull()
                             }
                         } catch (e: Exception) {
@@ -2388,13 +2378,6 @@ class BibliobfRepository(
 
                     // 4. Save local PDF file to app storage
                     PdfStorageManager.saveLocalPdfBytes(context, docId, fileBytes)
-                }
-
-                if (remotePdfUrl == null && supabaseService != null) {
-                    remotePdfUrl = supabaseService.getPublicStorageUrl("documents", "$docId.pdf")
-                }
-                if (coverUrl == null && supabaseService != null) {
-                    coverUrl = supabaseService.getPublicStorageUrl("documents", "thumb_$docId.webp")
                 }
 
                 val doc = DocumentEntity(
@@ -2433,8 +2416,7 @@ class BibliobfRepository(
                 )
 
                 documentDao.insertDocument(doc)
-                supabaseService?.syncDocument(doc)
-                firebaseService?.syncDocumentToFirestore(doc)
+                resolvedFirebaseService?.syncDocumentToFirestore(doc)
                 successCount++
             } catch (e: Exception) {
                 Log.e(TAG, "Erreur import massif pour ${item.title}: ${e.message}")
@@ -2481,17 +2463,17 @@ class BibliobfRepository(
 
                 if (fileBytes.isNotEmpty()) {
                     val thumbBytes = PdfThumbnailHelper.extractFirstPageWebp(context, docId, fileBytes)
-                    if (thumbBytes != null && thumbBytes.isNotEmpty() && supabaseService != null) {
-                        val thumbResult = supabaseService.uploadThumbnailImage(docId, thumbBytes)
-                        if (thumbResult.isSuccess) {
+                    if (thumbBytes != null && thumbBytes.isNotEmpty() && resolvedFirebaseService != null) {
+                        val thumbResult = resolvedFirebaseService?.uploadThumbnailImage(docId, thumbBytes)
+                        if (thumbResult?.isSuccess == true) {
                             coverUrl = thumbResult.getOrNull()
                         }
                     }
 
-                    if (supabaseService != null) {
+                    if (resolvedFirebaseService != null) {
                         try {
-                            val uploadResult = supabaseService.uploadDocumentPdf(docId, fileBytes)
-                            if (uploadResult.isSuccess) {
+                            val uploadResult = resolvedFirebaseService?.uploadDocumentPdf(docId, fileBytes)
+                            if (uploadResult?.isSuccess == true) {
                                 remotePdfUrl = uploadResult.getOrNull()
                             }
                         } catch (e: Exception) {
@@ -2500,13 +2482,6 @@ class BibliobfRepository(
                     }
 
                     PdfStorageManager.saveLocalPdfBytes(context, docId, fileBytes)
-                }
-
-                if (remotePdfUrl == null && supabaseService != null) {
-                    remotePdfUrl = supabaseService.getPublicStorageUrl("documents", "$docId.pdf")
-                }
-                if (coverUrl == null && supabaseService != null) {
-                    coverUrl = supabaseService.getPublicStorageUrl("documents", "thumb_$docId.webp")
                 }
 
                 val isNovel = item.docType.equals("Roman", ignoreCase = true) || item.category.contains("Roman", ignoreCase = true)
@@ -2551,8 +2526,7 @@ class BibliobfRepository(
                 )
 
                 documentDao.insertDocument(doc)
-                supabaseService?.syncDocument(doc)
-                firebaseService?.syncDocumentToFirestore(doc)
+                resolvedFirebaseService?.syncDocumentToFirestore(doc)
                 successCount++
             } catch (e: Exception) {
                 Log.e(TAG, "Erreur importation document externe pour ${item.title}: ${e.message}")
@@ -2776,7 +2750,7 @@ class BibliobfRepository(
 
     suspend fun syncCommentsFromCloud(docId: String) = withContext(Dispatchers.IO) {
         try {
-            val remoteComments = supabaseService?.fetchDocumentComments(docId) ?: emptyList()
+            val remoteComments = resolvedFirebaseService?.fetchDocumentComments(docId) ?: emptyList()
             if (remoteComments.isNotEmpty()) {
                 documentCommentDao?.insertComments(remoteComments)
             }
@@ -2810,12 +2784,12 @@ class BibliobfRepository(
         )
         documentCommentDao?.insertComment(comment)
 
-        // Sync to Supabase in background coroutine
+        // Sync to Firestore in background coroutine
         launch {
             try {
-                supabaseService?.postDocumentComment(comment)
+                resolvedFirebaseService?.postDocumentComment(comment)
             } catch (e: Exception) {
-                Log.w(TAG, "Error syncing comment to Supabase: ${e.message}")
+                Log.w(TAG, "Error syncing comment to Firestore: ${e.message}")
             }
         }
 
@@ -2857,9 +2831,9 @@ class BibliobfRepository(
         documentCommentDao?.deleteComment(commentId)
         launch {
             try {
-                supabaseService?.deleteDocumentComment(commentId)
+                resolvedFirebaseService?.deleteDocumentComment(commentId)
             } catch (e: Exception) {
-                Log.w(TAG, "Error deleting comment from Supabase: ${e.message}")
+                Log.w(TAG, "Error deleting comment from Firestore: ${e.message}")
             }
         }
     }

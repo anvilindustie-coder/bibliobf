@@ -212,7 +212,7 @@ fun PdfReaderScreen(
     var isGeneratingQuiz by remember { mutableStateOf(false) }
 
     fun launchExternalChooser(file: File) {
-        ExternalPdfLauncher.launchChooser(context, file, document?.title)
+        ExternalPdfLauncher.launchChooser(context, file, document?.title, document)
     }
 
     val isQuizEligible = remember(document?.docType, document?.title) {
@@ -550,7 +550,7 @@ fun PdfReaderScreen(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = document?.title ?: "Document PDF",
+                        text = com.example.util.PdfStorageManager.formatDisplayTitle(document?.title),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = if (isDark) DarkTextPrimary else LightTextPrimary,
                         textAlign = TextAlign.Center
@@ -952,7 +952,7 @@ fun PdfReaderScreen(
                             .padding(horizontal = 6.dp)
                     ) {
                         Text(
-                            text = document?.title ?: "Document PDF",
+                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document?.title),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.Bold,
@@ -967,7 +967,7 @@ fun PdfReaderScreen(
                                     append("Page ${currentPageIndex + 1} / $totalPages")
                                 }
                                 val meta = listOfNotNull(
-                                    document?.gradeLevel?.takeIf { it.isNotBlank() },
+                                    document?.gradeLevel?.takeIf { it.isNotBlank() }?.let { com.example.util.GradeMatcher.formatCompactGradeBadge(it) },
                                     document?.subject?.takeIf { it.isNotBlank() }
                                 ).joinToString(" • ")
                                 if (meta.isNotBlank()) {

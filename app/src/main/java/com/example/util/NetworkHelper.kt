@@ -119,12 +119,11 @@ object NetworkHelper {
         if (!isOnline(context)) return@withContext false
 
         try {
-            val url = URL("https://eeurpptvecyyjbtodrwl.supabase.co/rest/v1/")
+            val url = URL("https://firestore.googleapis.com/")
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 8000
                 requestMethod = "HEAD"
-                setRequestProperty("apikey", com.example.data.supabase.SupabaseService.SUPABASE_ANON_KEY)
                 instanceFollowRedirects = false
             }
             connection.connect()

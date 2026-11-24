@@ -58,7 +58,7 @@ data class CloudReadingProgressRecord(
 /**
  * Persists and merges student XP, level, streak, quizzes, flashcards, reading minutes, Cauris,
  * favorites, per-document reading progress, and daily activity regularity
- * locally and across BOTH Supabase and Firebase Firestore so nothing is ever lost on reconnect.
+ * locally and across Firebase Firestore so nothing is ever lost on reconnect.
  */
 object UserStatsCloudPersistence {
     private const val PREFS_NAME = "bibliobf_user_stats_snapshot"

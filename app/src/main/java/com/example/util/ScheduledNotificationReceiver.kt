@@ -9,7 +9,6 @@ import android.os.Build
 import android.util.Log
 import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
-import com.example.data.supabase.SupabaseService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,24 +29,17 @@ object BackgroundNotificationSyncHelper {
         try {
             SmartNotificationManager.recordInstallTimeIfNeeded(appContext)
             val db = BibliobfDatabase.getInstance(appContext)
-            val supabase = SupabaseService(appContext)
             val firebase = FirebaseService(appContext)
 
-            // Fetch newly published documents from Supabase & Firestore quietly
-            val supaDocs = try {
-                supabase.fetchAndClassifyCloudDocuments()
-            } catch (_: Throwable) {
-                emptyList()
-            }
+            // Fetch newly published documents from Firestore quietly
             val fireDocs = try {
-                firebase.fetchCloudDocuments()
+                firebase.fetchAndClassifyCloudDocuments()
             } catch (_: Throwable) {
                 emptyList()
             }
-            val combined = (supaDocs + fireDocs).distinctBy { it.id }
-            if (combined.isNotEmpty()) {
+            if (fireDocs.isNotEmpty()) {
                 try {
-                    db.documentDao().insertDocuments(combined)
+                    db.documentDao().insertDocuments(fireDocs)
                 } catch (_: Throwable) {}
             }
 

@@ -709,22 +709,46 @@ fun ZoomablePageImage(imagePath: String?) {
         contentAlignment = Alignment.Center
     ) {
         if (imagePath != null) {
-            val file = remember(imagePath) { File(imagePath) }
-            val model = if (file.exists()) file else imagePath
-
-            AsyncImage(
-                model = model,
-                contentDescription = "Page du sujet scanné",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offsetX,
-                        translationY = offsetY
+            val pageContext = LocalContext.current
+            var resolvedFile by remember(imagePath) {
+                mutableStateOf(File(imagePath).takeIf { it.exists() && it.length() > 50 })
+            }
+            var isLoadingRemote by remember(imagePath) {
+                mutableStateOf(
+                    resolvedFile == null && (
+                        imagePath.startsWith("firestore://", ignoreCase = true) ||
+                        imagePath.startsWith("data:image", ignoreCase = true)
                     )
-            )
+                )
+            }
+            LaunchedEffect(imagePath) {
+                if (resolvedFile == null) {
+                    val fetched = com.example.util.PdfThumbnailHelper.resolveRemoteMediaToFile(pageContext, imagePath)
+                    if (fetched != null) {
+                        resolvedFile = fetched
+                    }
+                    isLoadingRemote = false
+                }
+            }
+            val model: Any = resolvedFile ?: imagePath
+
+            if (isLoadingRemote && resolvedFile == null) {
+                CircularProgressIndicator(color = Color.White)
+            } else {
+                AsyncImage(
+                    model = model,
+                    contentDescription = "Page du sujet scanné",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offsetX,
+                            translationY = offsetY
+                        )
+                )
+            }
         } else {
             Text("Page non disponible", color = Color.White)
         }
@@ -763,9 +787,11 @@ suspend fun saveImageToPhoneGallery(
     title: String
 ): Boolean = withContext(Dispatchers.IO) {
     try {
-        val file = File(imagePath)
+        val resolvedFile = com.example.util.PdfThumbnailHelper.resolveRemoteMediaToFile(context, imagePath)
+        val directFile = File(imagePath)
         val bitmap = when {
-            file.exists() -> BitmapFactory.decodeFile(file.absolutePath)
+            resolvedFile != null && resolvedFile.exists() -> BitmapFactory.decodeFile(resolvedFile.absolutePath)
+            directFile.exists() -> BitmapFactory.decodeFile(directFile.absolutePath)
             imagePath.startsWith("http://", ignoreCase = true) ||
                 imagePath.startsWith("https://", ignoreCase = true) -> {
                 java.net.URL(imagePath).openStream().use { stream ->

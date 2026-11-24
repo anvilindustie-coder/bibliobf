@@ -318,12 +318,6 @@ fun NovelsScreen(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${allNovels.size} romans disponibles",
-                                color = Color.White.copy(alpha = 0.8f),
-                                fontSize = 11.sp
-                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -552,7 +546,7 @@ fun NovelsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (selectedGenre == "Tous genres") "Tous les romans (${filteredNovels.size})" else "$selectedGenre (${filteredNovels.size})",
+                        text = if (selectedGenre == "Tous genres") "Tous les romans" else "$selectedGenre",
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onBackground

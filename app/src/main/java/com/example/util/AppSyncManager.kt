@@ -4,10 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.UserEntity
 import com.example.data.repository.BibliobfRepository
-import com.example.data.supabase.SupabaseService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -94,15 +94,20 @@ object AppSyncManager {
         if (!isSyncRunning.compareAndSet(false, true)) return@withContext
 
         try {
-            val supabase = SupabaseService(context)
+            val firebase = FirebaseService(context)
             val now = System.currentTimeMillis()
 
-            // 1. Vérification de l'état du compte élève (espacée toutes les 15 minutes)
-            if (user.role != "ADMIN" && !user.id.startsWith("guest_") && (now - lastAccountCheckTime > ACCOUNT_CHECK_INTERVAL_MS)) {
+            // 1. Vérification de l'état du compte élève dans Firestore (espacée toutes les 15 minutes)
+            if (user.role != "ADMIN" &&
+                !user.id.startsWith("guest_") &&
+                user.id != "admin_master_anvil" &&
+                user.id != "admin_master_sissaogo" &&
+                (now - lastAccountCheckTime > ACCOUNT_CHECK_INTERVAL_MS)
+            ) {
                 lastAccountCheckTime = now
-                val exists = supabase.checkUserExists(user.id)
-                if (!exists) {
-                    Log.w(TAG, "Compte utilisateur ${user.id} supprimé par l'administrateur.")
+                val exists = firebase.checkUserExistsInFirestore(user.id)
+                if (exists == false) {
+                    Log.w(TAG, "Compte utilisateur ${user.id} supprimé dans Firestore.")
                     _accountStatusEvents.tryEmit(
                         AccountStatusEvent.AccountDeletedOrBanned(
                             user.id,
@@ -113,13 +118,13 @@ object AppSyncManager {
                 }
             }
 
-            // 2. Récupération ultra-légère des nouvelles notifications (quelques octets)
+            // 2. Récupération ultra-légère des nouvelles notifications Firestore
             val newNotifsCount = repository.syncBroadcastNotifications(context, user)
             if (newNotifsCount > 0) {
                 _accountStatusEvents.tryEmit(AccountStatusEvent.NewNotificationReceived(newNotifsCount))
             }
 
-            // 3. Synchronisation bidirectionnelle XP, Coris, progressions, classes et favoris (Supabase + Firestore)
+            // 3. Synchronisation bidirectionnelle XP, Coris, progressions, classes et favoris (Firebase Firestore)
             repository.restoreCloudUserStateToRoom(user.id)
             repository.persistAndSyncUserStatsSnapshot(user.id)
 

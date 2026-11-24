@@ -1,0 +1,172 @@
+{
+  "entities": {
+    "Document": {
+      "title": "Document",
+      "description": "Educational document, exam paper, novel, or scanned resource in BiblioBF.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorId": { "type": "string" },
+        "gradeLevel": { "type": "string" },
+        "subject": { "type": "string" },
+        "docType": { "type": "string" },
+        "category": { "type": "string" },
+        "year": { "type": "integer" },
+        "sessionTour": { "type": "string" },
+        "description": { "type": "string" },
+        "pageCount": { "type": "integer" },
+        "durationOrCoeff": { "type": "string" },
+        "fileSizeFormatted": { "type": "string" },
+        "downloadCount": { "type": "integer" },
+        "readCount": { "type": "integer" },
+        "rating": { "type": "number" },
+        "isVerifiedByAdmin": { "type": "boolean" },
+        "isHidden": { "type": "boolean" },
+        "publicationDateMillis": { "type": "integer" },
+        "contentKeywords": { "type": "string" },
+        "pdfSamplePagesJson": { "type": "string" },
+        "pdfUrl": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "imageUrisJson": { "type": "string" },
+        "correctionsJson": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "title", "gradeLevel", "subject", "docType"]
+    },
+    "User": {
+      "title": "User",
+      "description": "BiblioBF student or administrator profile with synced XP, Coris, favorites, and reading progress.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "email": { "type": "string" },
+        "fullName": { "type": "string" },
+        "fullNameLower": { "type": "string" },
+        "password": { "type": "string" },
+        "gradeLevel": { "type": "string" },
+        "schoolName": { "type": "string" },
+        "city": { "type": "string" },
+        "seriesOrOption": { "type": "string" },
+        "preferredSubjects": { "type": "string" },
+        "readingGoalPagesPerWeek": { "type": "integer" },
+        "secretQuestion": { "type": "string" },
+        "secretAnswerHash": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+        "isVerified": { "type": "boolean" },
+        "isProfileCompleted": { "type": "boolean" },
+        "photoUrl": { "type": "string" },
+        "authUid": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "totalXp": { "type": "integer" },
+        "currentLevel": { "type": "integer" },
+        "activeStreakDays": { "type": "integer" },
+        "readingTimeMinutes": { "type": "integer" },
+        "documentsReadCount": { "type": "integer" },
+        "documentsDownloadedCount": { "type": "integer" },
+        "documentsPublishedCount": { "type": "integer" },
+        "pagesReadCount": { "type": "integer" },
+        "quizzesCompleted": { "type": "integer" },
+        "flashcardsMastered": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "corisBalance": { "type": "integer" },
+        "favoriteDocIds": { "type": "array" },
+        "readingProgressJson": { "type": "string" },
+        "dailyActivityMap": { "type": "object" }
+      },
+      "required": ["id", "fullName", "gradeLevel", "role"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "User comment or reply on an educational document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "docId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userGrade": { "type": "string" },
+        "text": { "type": "string" },
+        "parentId": { "type": "string" },
+        "replyToUserName": { "type": "string" },
+        "createdAtMillis": { "type": "integer" }
+      },
+      "required": ["id", "docId", "userId", "userName", "text", "createdAtMillis"]
+    },
+    "BroadcastNotification": {
+      "title": "BroadcastNotification",
+      "description": "Targeted or global administrator broadcast notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["ALL", "GRADE", "USER"] },
+        "targetGrade": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "category": { "type": "string" },
+        "targetDocId": { "type": "string" },
+        "createdAt": { "type": "integer" }
+      },
+      "required": ["id", "targetType", "title", "message", "category", "createdAt"]
+    },
+    "ReadingSession": {
+      "title": "ReadingSession",
+      "description": "Reading session progress record for a user and document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "docId": { "type": "string" },
+        "pageNumber": { "type": "integer" },
+        "totalPages": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "userId", "docId", "pageNumber", "totalPages", "durationSeconds", "updatedAt"]
+    },
+    "FileChunk": {
+      "title": "FileChunk",
+      "description": "Binary chunk stored in Firestore for PDFs, scanned document images, and covers without paid Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fileKey": { "type": "string" },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "mimeType": { "type": "string" },
+        "data": { "type": "string" },
+        "createdAt": { "type": "integer" }
+      },
+      "required": ["id", "fileKey", "chunkIndex", "totalChunks", "mimeType", "data", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/bibliobf_documents/{docId}": {
+      "schema": { "$ref": "#/entities/Document" },
+      "description": "Public educational catalog documents and metadata."
+    },
+    "/bibliobf_users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles, XP, Coris, reading progress, and favorites."
+    },
+    "/bibliobf_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Comments and replies on documents."
+    },
+    "/bibliobf_notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/BroadcastNotification" },
+      "description": "Real-time admin broadcast notifications."
+    },
+    "/bibliobf_reading_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ReadingSession" },
+      "description": "Cloud reading sessions per user and document."
+    },
+    "/bibliobf_file_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/FileChunk" },
+      "description": "Chunked binary storage for PDFs and scanned pages on Firestore Spark plan."
+    }
+  }
+}

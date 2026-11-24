@@ -8,17 +8,13 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.UserEntity
-import com.example.data.supabase.SupabaseService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -27,12 +23,11 @@ import kotlin.math.max
 
 /**
  * Gestionnaire ultra-optimisé et résilient de la photo de profil pour Biblio BF.
- * - Compresse les photos en miniatures ultra-légères (~15-25 Ko, 200x200 px max)
+ * - Compresse les photos en miniatures ultra-légères (~15-25 Ko, 220x220 px max)
  *   pour ne jamais saturer le stockage et assurer un chargement instantané.
  * - Persiste la photo localement dans les fichiers internes privés de l'application
  *   (accessible hors-ligne, persiste même après fermeture ou redémarrage du téléphone).
- * - Synchronise automatiquement avec Supabase (Table profiles.avatar_url & Storage)
- *   et Firestore dès que la connexion est disponible.
+ * - Synchronise automatiquement avec Firebase Storage et Cloud Firestore dès que la connexion est disponible.
  * - Permet aux administrateurs de voir les photos réelles directement en base de données.
  * - Permet la restauration immédiate de la photo lors de la connexion sur un autre téléphone.
  */
@@ -154,9 +149,9 @@ object ProfilePhotoManager {
     }
 
     /**
-     * Envoie la miniature compressée vers la base de données distante (Supabase & Firestore).
-     * Enregistre l'URL publique ou la chaîne Base64 dans `profiles.avatar_url` de sorte que
-     * l'administrateur puisse voir la photo directement dans la base de données.
+     * Envoie la miniature compressée vers Firebase Storage et Cloud Firestore.
+     * Enregistre l'URL de téléchargement Firebase ou la chaîne Base64 dans `bibliobf_users.photoUrl`
+     * de sorte que l'administrateur puisse voir la photo directement dans la base de données.
      */
     suspend fun syncAvatarToCloud(
         context: Context,
@@ -169,40 +164,31 @@ object ProfilePhotoManager {
             val bytes = avatarFile.readBytes()
             val base64Thumbnail = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
 
-            val supabase = SupabaseService(context)
+            val firebase = FirebaseService(context)
             var publicUrl: String? = null
 
-            // 1. Tenter un téléversement direct vers Supabase Storage
+            // 1. Tenter un téléversement direct vers Firebase Storage
             try {
-                publicUrl = uploadToSupabaseStorage(context, user.id, bytes)
+                publicUrl = firebase.uploadAvatarImage(user.id, bytes).getOrNull()
             } catch (e: Exception) {
-                Log.d(TAG, "Storage upload non disponible, fallback vers Data URI : ${e.message}")
+                Log.d(TAG, "Firebase Storage upload non disponible, fallback vers Data URI : ${e.message}")
             }
 
-            // Si le storage public est accessible, utiliser l'URL, sinon utiliser la chaîne Base64 compacte (~18 Ko)
+            // Si le storage est accessible, utiliser l'URL Firebase, sinon utiliser la chaîne Base64 compacte (~18 Ko)
             val avatarPayload = publicUrl ?: base64Thumbnail
 
-            // 2. Mettre à jour le profil Supabase
+            // 2. Mettre à jour Firestore
             try {
-                val updatedWithAvatar = user.copy(profilePhotoUri = avatarPayload)
-                supabase.syncProfile(updatedWithAvatar, extraNotes = "avatar_synced:true")
-            } catch (e: Exception) {
-                Log.w(TAG, "Erreur sync Supabase avatar : ${e.message}")
-            }
-
-            // 3. Mettre à jour Firestore
-            try {
-                val firebase = com.example.data.firebase.FirebaseService(context)
                 firebase.syncUserToFirestore(user.copy(profilePhotoUri = avatarPayload))
             } catch (e: Exception) {
                 Log.w(TAG, "Erreur sync Firebase avatar : ${e.message}")
             }
 
-            // 4. Mettre à jour la base locale Room en conservant le chemin de fichier local ultra-rapide
+            // 3. Mettre à jour la base locale Room en conservant le chemin de fichier local ultra-rapide
             val db = BibliobfDatabase.getInstance(context)
             db.userDao().updateProfilePhoto(user.id, avatarFile.absolutePath)
 
-            Log.d(TAG, "Avatar synchronisé en base de données distante avec succès pour ${user.fullName}")
+            Log.d(TAG, "Avatar synchronisé sur Firebase avec succès pour ${user.fullName}")
             avatarPayload
         } catch (e: Exception) {
             Log.e(TAG, "Erreur syncAvatarToCloud : ${e.message}", e)
@@ -211,39 +197,7 @@ object ProfilePhotoManager {
     }
 
     /**
-     * Téléverse les octets vers le bucket `avatars` ou `public` de Supabase Storage.
-     */
-    private suspend fun uploadToSupabaseStorage(
-        context: Context,
-        userId: String,
-        imageBytes: ByteArray
-    ): String? = withContext(Dispatchers.IO) {
-        try {
-            val cleanId = sanitizeUserId(userId)
-            val fileName = "avatar_${cleanId}.jpg"
-            val url = "${SupabaseService.SUPABASE_URL}/storage/v1/object/avatars/$fileName"
-
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("apikey", SupabaseService.SUPABASE_ANON_KEY)
-                .addHeader("Authorization", "Bearer ${SupabaseService.SUPABASE_ANON_KEY}")
-                .addHeader("x-upsert", "true")
-                .post(imageBytes.toRequestBody("image/jpeg".toMediaType()))
-                .build()
-
-            val response = httpClient.newCall(request).execute()
-            if (response.isSuccessful) {
-                "${SupabaseService.SUPABASE_URL}/storage/v1/object/public/avatars/$fileName"
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Télécharge ou décode un avatar distant (provenant de Supabase/Firestore)
+     * Télécharge ou décode un avatar distant (provenant de Firebase Storage / Firestore)
      * et l'enregistre sur le disque local de l'appareil pour un affichage hors-ligne.
      */
     suspend fun restoreAvatarFromRemote(
@@ -267,6 +221,13 @@ object ProfilePhotoManager {
                 destinationFile.writeBytes(decodedBytes)
                 Log.d(TAG, "Avatar restauré depuis Base64 (${decodedBytes.size / 1024} Ko)")
                 return@withContext destinationFile
+            } else if (remoteAvatar.startsWith(FirebaseService.FIRESTORE_FILE_PREFIX, ignoreCase = true)) {
+                val bytes = FirebaseService(context).downloadStorageBytes(remoteAvatar)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    destinationFile.writeBytes(bytes)
+                    Log.d(TAG, "Avatar restauré depuis Firestore chunks (${bytes.size / 1024} Ko)")
+                    return@withContext destinationFile
+                }
             } else if (remoteAvatar.startsWith("http://") || remoteAvatar.startsWith("https://")) {
                 // Téléchargement distant
                 val request = Request.Builder().url(remoteAvatar).build()

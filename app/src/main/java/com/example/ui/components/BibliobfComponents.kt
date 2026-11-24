@@ -332,10 +332,17 @@ fun DocumentCard(
     val isDark = ThemeState.isDarkMode
     val context = LocalContext.current
     val localThumbFile = remember(document.id) {
-        File(context.cacheDir, "pdf_thumbnails/thumb_${document.id.trim()}.webp")
-            .takeIf { it.exists() && it.length() > 50 }
+        com.example.util.PdfThumbnailHelper.getLocalCoverFile(context, document.id)
     }
-    val imageSource = localThumbFile ?: document.coverUrl?.takeIf { it.isNotBlank() }
+    var resolvedCoverFile by remember(document.id, document.coverUrl) {
+        mutableStateOf<File?>(localThumbFile)
+    }
+    LaunchedEffect(document.id, document.coverUrl) {
+        if (resolvedCoverFile == null) {
+            resolvedCoverFile = com.example.util.PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
+        }
+    }
+    val imageSource = resolvedCoverFile ?: document.coverUrl?.takeIf { it.isNotBlank() }
 
     LiquidGlassCard(
         modifier = modifier
@@ -393,7 +400,7 @@ fun DocumentCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = document.title,
+                    text = PdfStorageManager.formatDisplayTitle(document.title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -405,7 +412,7 @@ fun DocumentCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${document.gradeLevel} • ${document.subject} • ${document.year}",
+                        text = "${com.example.util.GradeMatcher.formatCompactGradeBadge(document.gradeLevel)} • ${document.subject} • ${document.year}",
                         fontSize = 12.sp,
                         color = if (isDark) DarkTextSecondary else LightTextSecondary,
                         maxLines = 1,

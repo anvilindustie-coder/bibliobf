@@ -1,0 +1,169 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 200 && id.matches('^[a-zA-Z0-9_\\-\\.@]+$');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalInt(data, key, minVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal);
+    }
+
+    function isValidDocument(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.gradeLevel is string && data.gradeLevel.size() <= 80 &&
+             data.subject is string && data.subject.size() <= 120 &&
+             data.docType is string && data.docType.size() <= 80 &&
+             isOptionalString(data, 'authorName', 200) &&
+             isOptionalString(data, 'authorId', 160) &&
+             isOptionalString(data, 'category', 120) &&
+             isOptionalString(data, 'sessionTour', 80) &&
+             isOptionalString(data, 'description', 10000) &&
+             isOptionalString(data, 'durationOrCoeff', 120) &&
+             isOptionalString(data, 'fileSizeFormatted', 60) &&
+             isOptionalString(data, 'contentKeywords', 50000) &&
+             isOptionalString(data, 'pdfSamplePagesJson', 400000) &&
+             isOptionalString(data, 'pdfUrl', 2000) &&
+             isOptionalString(data, 'coverUrl', 120000) &&
+             isOptionalString(data, 'imageUrisJson', 200000) &&
+             isOptionalString(data, 'correctionsJson', 200000) &&
+             isOptionalInt(data, 'year', 1900) &&
+             isOptionalInt(data, 'pageCount', 0) &&
+             isOptionalInt(data, 'downloadCount', 0) &&
+             isOptionalInt(data, 'readCount', 0) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+             (!('isVerifiedByAdmin' in data) || data.isVerifiedByAdmin is bool) &&
+             (!('isHidden' in data) || data.isHidden is bool) &&
+             isOptionalInt(data, 'publicationDateMillis', 0) &&
+             isOptionalInt(data, 'updatedAt', 0);
+    }
+
+    function isValidUser(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 200 &&
+             data.gradeLevel is string && data.gradeLevel.size() <= 80 &&
+             data.role is string && (data.role == 'USER' || data.role == 'ADMIN') &&
+             isOptionalString(data, 'email', 254) &&
+             isOptionalString(data, 'fullNameLower', 200) &&
+             isOptionalString(data, 'password', 256) &&
+             isOptionalString(data, 'schoolName', 250) &&
+             isOptionalString(data, 'city', 120) &&
+             isOptionalString(data, 'seriesOrOption', 160) &&
+             isOptionalString(data, 'preferredSubjects', 1000) &&
+             isOptionalString(data, 'secretQuestion', 300) &&
+             isOptionalString(data, 'secretAnswerHash', 256) &&
+             isOptionalString(data, 'photoUrl', 300000) &&
+             isOptionalString(data, 'authUid', 160) &&
+             isOptionalString(data, 'readingProgressJson', 400000) &&
+             isOptionalInt(data, 'readingGoalPagesPerWeek', 1) &&
+             isOptionalInt(data, 'createdAt', 0) &&
+             isOptionalInt(data, 'updatedAt', 0) &&
+             isOptionalInt(data, 'totalXp', 0) &&
+             isOptionalInt(data, 'currentLevel', 1) &&
+             isOptionalInt(data, 'activeStreakDays', 0) &&
+             isOptionalInt(data, 'readingTimeMinutes', 0) &&
+             isOptionalInt(data, 'documentsReadCount', 0) &&
+             isOptionalInt(data, 'documentsDownloadedCount', 0) &&
+             isOptionalInt(data, 'documentsPublishedCount', 0) &&
+             isOptionalInt(data, 'pagesReadCount', 0) &&
+             isOptionalInt(data, 'quizzesCompleted', 0) &&
+             isOptionalInt(data, 'flashcardsMastered', 0) &&
+             isOptionalInt(data, 'sharesCount', 0) &&
+             isOptionalInt(data, 'corisBalance', 0) &&
+             (!('isVerified' in data) || data.isVerified is bool) &&
+             (!('isProfileCompleted' in data) || data.isProfileCompleted is bool) &&
+             (!('favoriteDocIds' in data) || (data.favoriteDocIds is list && data.favoriteDocIds.size() <= 2000)) &&
+             (!('dailyActivityMap' in data) || data.dailyActivityMap is map);
+    }
+
+    function isValidComment(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+             data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 160 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 160 &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 200 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             isOptionalString(data, 'userGrade', 80) &&
+             isOptionalString(data, 'parentId', 160) &&
+             isOptionalString(data, 'replyToUserName', 200) &&
+             data.createdAtMillis is int && data.createdAtMillis >= 0;
+    }
+
+    function isValidNotification(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+             data.targetType is string && (data.targetType == 'ALL' || data.targetType == 'GRADE' || data.targetType == 'USER') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+             isOptionalString(data, 'targetGrade', 80) &&
+             isOptionalString(data, 'targetUserId', 160) &&
+             isOptionalString(data, 'targetDocId', 160) &&
+             data.createdAt is int && data.createdAt >= 0;
+    }
+
+    function isValidReadingSession(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 200 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 160 &&
+             data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 160 &&
+             data.pageNumber is int && data.pageNumber >= 0 &&
+             data.totalPages is int && data.totalPages >= 1 &&
+             data.durationSeconds is int && data.durationSeconds >= 0 &&
+             data.updatedAt is int && data.updatedAt >= 0;
+    }
+
+    function isValidFileChunk(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 200 &&
+             data.fileKey is string && data.fileKey.size() >= 1 && data.fileKey.size() <= 180 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 &&
+             data.totalChunks is int && data.totalChunks >= 1 &&
+             data.mimeType is string && data.mimeType.size() <= 80 &&
+             data.data is bytes &&
+             data.createdAt is int && data.createdAt >= 0;
+    }
+
+    match /bibliobf_documents/{docId} {
+      allow read: if true;
+      allow create, update: if isValidId(docId) && isValidDocument(request.resource.data);
+      allow delete: if isValidId(docId);
+    }
+
+    match /bibliobf_users/{userId} {
+      allow read: if true;
+      allow create, update: if isValidId(userId) && isValidUser(request.resource.data);
+      allow delete: if isValidId(userId);
+    }
+
+    match /bibliobf_comments/{commentId} {
+      allow read: if true;
+      allow create, update: if isValidId(commentId) && isValidComment(request.resource.data);
+      allow delete: if isValidId(commentId);
+    }
+
+    match /bibliobf_notifications/{notifId} {
+      allow read: if true;
+      allow create, update: if isValidId(notifId) && isValidNotification(request.resource.data);
+      allow delete: if isValidId(notifId);
+    }
+
+    match /bibliobf_reading_sessions/{sessionId} {
+      allow read: if true;
+      allow create, update: if isValidId(sessionId) && isValidReadingSession(request.resource.data);
+      allow delete: if isValidId(sessionId);
+    }
+
+    match /bibliobf_file_chunks/{chunkId} {
+      allow read: if true;
+      allow create, update: if isValidId(chunkId) && isValidFileChunk(request.resource.data);
+      allow delete: if isValidId(chunkId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

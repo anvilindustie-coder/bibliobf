@@ -330,8 +330,16 @@ fun CorrectionContentViewer(
                     modifier = Modifier.fillMaxSize()
                 ) { pageIdx ->
                     val path = paths[pageIdx]
-                    val file = remember(path) { File(path) }
-                    val model = if (file.exists()) file else path
+                    val pageContext = androidx.compose.ui.platform.LocalContext.current
+                    var resolvedFile by remember(path) {
+                        mutableStateOf(File(path).takeIf { it.exists() && it.length() > 50 })
+                    }
+                    LaunchedEffect(path) {
+                        if (resolvedFile == null) {
+                            resolvedFile = com.example.util.PdfThumbnailHelper.resolveRemoteMediaToFile(pageContext, path)
+                        }
+                    }
+                    val model: Any = resolvedFile ?: path
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         AsyncImage(
                             model = model,

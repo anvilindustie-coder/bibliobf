@@ -78,7 +78,7 @@ object ExternalPdfLauncher {
                     onProgress(1.0f)
                     onStatusChange(false, null)
                     if (file != null && file.exists() && PdfStorageManager.isPdfValid(file)) {
-                        launchChooser(context, file, doc.title)
+                        launchChooser(context, file, doc.title, doc)
                     } else {
                         onError("Ce document PDF n'est pas disponible pour le moment.")
                     }
@@ -93,21 +93,48 @@ object ExternalPdfLauncher {
     }
 
     /**
-     * Launches the system Intent Chooser for a PDF file with read permission.
+     * Launches the system Intent Chooser for a PDF file with a clean readable filename and read permission.
      */
-    fun launchChooser(context: Context, file: File, title: String? = null) {
+    fun launchChooser(
+        context: Context,
+        file: File,
+        title: String? = null,
+        doc: DocumentEntity? = null
+    ) {
         try {
+            val stagedFile = try {
+                val exportDir = File(context.cacheDir, "exports")
+                if (!exportDir.exists()) exportDir.mkdirs()
+                val cleanName = if (doc != null) {
+                    PdfStorageManager.buildCleanPdfFileName(doc)
+                } else {
+                    val safeTitle = PdfStorageManager.sanitizeReadableSegment(title, 60).ifBlank { "Document" }
+                    "BiblioBF - $safeTitle.pdf"
+                }
+                val cleanTarget = File(exportDir, cleanName)
+                if (!cleanTarget.exists() || cleanTarget.length() != file.length()) {
+                    file.copyTo(cleanTarget, overwrite = true)
+                }
+                cleanTarget
+            } catch (_: Exception) {
+                file
+            }
+
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                file
+                stagedFile
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/pdf")
+                if (!title.isNullOrBlank()) {
+                    putExtra(Intent.EXTRA_TITLE, PdfStorageManager.formatDisplayTitle(title))
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooserTitle = if (!title.isNullOrBlank()) "Ouvrir « $title » avec..." else "Ouvrir le PDF avec..."
+            val displayTitle = title?.let { PdfStorageManager.formatDisplayTitle(it) }
+            val chooserTitle = if (!displayTitle.isNullOrBlank()) "Ouvrir « $displayTitle » avec..." else "Ouvrir le PDF avec..."
             val chooser = Intent.createChooser(intent, chooserTitle).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

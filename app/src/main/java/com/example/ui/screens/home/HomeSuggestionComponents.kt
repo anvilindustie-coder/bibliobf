@@ -218,7 +218,7 @@ fun FeaturedDocumentHeroCard(
                         Spacer(modifier = Modifier.height(6.dp))
 
                         Text(
-                            text = document.title,
+                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -429,15 +429,18 @@ fun SuggestedDocumentCard(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9)
+                        color = if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9),
+                        modifier = Modifier.widthIn(max = 120.dp)
                     ) {
                         Text(
-                            text = document.gradeLevel,
+                            text = com.example.util.GradeMatcher.formatCompactGradeBadge(document.gradeLevel),
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isDark) DarkTextSecondary else LightTextSecondary,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -470,7 +473,7 @@ fun SuggestedDocumentCard(
 
                 // Titre
                 Text(
-                    text = document.title,
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -701,17 +704,22 @@ fun CompactGridSuggestedCard(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Badge classe / niveau en haut à gauche
+                // Badge classe / niveau en haut à gauche (compact, une seule ligne, ne cache jamais la miniature)
                 Surface(
                     shape = RoundedCornerShape(bottomEnd = 8.dp),
-                    color = Color.Black.copy(alpha = 0.65f),
-                    modifier = Modifier.align(Alignment.TopStart)
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .widthIn(max = 114.dp)
                 ) {
                     Text(
-                        text = document.gradeLevel.ifBlank { "Tous" },
+                        text = com.example.util.GradeMatcher.formatCompactGradeBadge(document.gradeLevel),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -768,9 +776,9 @@ fun CompactGridSuggestedCard(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Titre du document (2 lignes max)
+                // Titre du document (2 lignes max, sans suffixe .pdf technique)
                 Text(
-                    text = document.title,
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,

@@ -3,109 +3,60 @@ package com.example.util
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.NotificationEntity
-import com.example.data.supabase.SupabaseService
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * RealtimeNotificationSyncManager ensures that broadcast notifications sent by the administrator
- * reach the recipient devices within seconds, even if the phone is locked or the app was closed.
+ * reach the recipient devices within seconds via Firestore real-time snapshot listeners,
+ * even if the phone is locked or the app was closed.
  */
 object RealtimeNotificationSyncManager {
 
     private const val TAG = "RealtimeNotifSync"
     private val isRunning = AtomicBoolean(false)
-    private val isSocketOpening = AtomicBoolean(false)
     private var syncJob: Job? = null
-    private var retryJob: Job? = null
-    private var webSocket: WebSocket? = null
+    private var firestoreListener: ListenerRegistration? = null
     private val scope = CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
-
-    private val wsClient = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
 
     fun start(context: Context) {
         val appContext = context.applicationContext
         if (isRunning.compareAndSet(false, true)) {
-            Log.d(TAG, "Starting Realtime Notification Sync Engine...")
-            startWebSocketListener(appContext)
-            startFastPollingLoop(appContext)
+            Log.d(TAG, "Starting Firebase Realtime Notification Sync Engine...")
+            startFirestoreListener(appContext)
+            startBackgroundPollFallback(appContext)
         }
     }
 
-    private fun startWebSocketListener(context: Context) {
-        if (!isSocketOpening.compareAndSet(false, true)) return
+    private fun startFirestoreListener(context: Context) {
         try {
-            webSocket?.close(1000, "reconnecting")
-            webSocket = null
-
-            val url = "${SupabaseService.SUPABASE_URL.replace("http://", "ws://").replace("https://", "wss://")}/realtime/v1/websocket?apikey=${SupabaseService.SUPABASE_ANON_KEY}&vsn=1.0.0"
-            val request = Request.Builder().url(url).build()
-
-            webSocket = wsClient.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    isSocketOpening.set(false)
-                    Log.d(TAG, "Supabase Realtime WebSocket connected. Subscribing to broadcast_notifications...")
-                    val joinMessage = JSONObject().apply {
-                        put("topic", "realtime:public:broadcast_notifications")
-                        put("event", "phx_join")
-                        put("payload", JSONObject())
-                        put("ref", "1")
-                    }
-                    webSocket.send(joinMessage.toString())
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
+            firestoreListener?.remove()
+            val firebase = FirebaseService(context)
+            firestoreListener = firebase.listenToBroadcastNotifications {
+                Log.d(TAG, "Firestore broadcast notification update received! Triggering check.")
+                scope.launch {
                     try {
-                        val json = JSONObject(text)
-                        val event = json.optString("event")
-                        if (event.equals("INSERT", ignoreCase = true) || event.equals("broadcast", ignoreCase = true)) {
-                            Log.d(TAG, "Realtime notification event received over WebSocket! Triggering immediate check.")
-                            scope.launch {
-                                checkAndDeliverNotifications(context)
-                            }
-                        }
+                        checkAndDeliverNotifications(context)
                     } catch (e: Exception) {
-                        Log.w(TAG, "Error handling websocket message: ${e.message}")
+                        Log.w(TAG, "Error handling Firestore notification update: ${e.message}")
                     }
                 }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    isSocketOpening.set(false)
-                    Log.w(TAG, "Realtime WebSocket disconnected: ${t.message}. Fast polling fallback active.")
-                    retryJob?.cancel()
-                    retryJob = scope.launch {
-                        delay(15000L)
-                        if (isRunning.get()) {
-                            startWebSocketListener(context)
-                        }
-                    }
-                }
-            })
+            }
         } catch (e: Exception) {
-            isSocketOpening.set(false)
-            Log.w(TAG, "Could not initialize Supabase Realtime WebSocket: ${e.message}")
+            Log.w(TAG, "Could not initialize Firestore notification listener: ${e.message}")
         }
     }
 
-    private fun startFastPollingLoop(context: Context) {
+    private fun startBackgroundPollFallback(context: Context) {
         syncJob?.cancel()
         syncJob = scope.launch {
             while (isActive && isRunning.get()) {
@@ -114,13 +65,13 @@ object RealtimeNotificationSyncManager {
                 } catch (e: Exception) {
                     Log.w(TAG, "Error in notification sync cycle: ${e.message}")
                 }
-                delay(6000L)
+                delay(45_000L)
             }
         }
     }
 
     /**
-     * Executes immediate fetch from Supabase broadcast_notifications table
+     * Executes immediate fetch from Firebase Firestore bibliobf_notifications collection
      * and checks locally fulfilled student document requests.
      */
     suspend fun checkAndDeliverNotifications(context: Context): Int {
@@ -140,8 +91,8 @@ object RealtimeNotificationSyncManager {
         val userId = currentUser?.id
 
         var delivered = 0
-        val supabase = SupabaseService(appContext)
-        val notifications = supabase.fetchBroadcastNotifications(userGrade = userGrade, userId = userId)
+        val firebase = FirebaseService(appContext)
+        val notifications = firebase.fetchBroadcastNotifications(userGrade = userGrade, userId = userId)
 
         for (item in notifications) {
             val notifId = item.optString("id")

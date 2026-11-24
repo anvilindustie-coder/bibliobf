@@ -2,8 +2,10 @@ package com.example.data.firebase
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.CorrectionJsonHelper
+import com.example.data.model.DocumentCommentEntity
 import com.example.data.model.DocumentEntity
 import com.example.data.model.UserEntity
 import com.example.util.CloudReadingProgressRecord
@@ -12,14 +14,40 @@ import com.example.util.UserStatsCloudPersistence
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.firestore.Blob
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 class FirebaseService(private val context: Context) {
+
+    companion object {
+        private const val TAG = "FirebaseService"
+        private const val COLLECTION_DOCUMENTS = "bibliobf_documents"
+        private const val COLLECTION_USERS = "bibliobf_users"
+        private const val COLLECTION_COMMENTS = "bibliobf_comments"
+        private const val COLLECTION_NOTIFICATIONS = "bibliobf_notifications"
+        private const val COLLECTION_READING_SESSIONS = "bibliobf_reading_sessions"
+        private const val COLLECTION_FILE_CHUNKS = "bibliobf_file_chunks"
+        const val FIRESTORE_FILE_PREFIX = "firestore://file/"
+        private const val CHUNK_SIZE_BYTES = 700 * 1024 // 700 Ko par chunk (sous la limite de 1 Mio Firestore)
+        private const val MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 Mo max
+    }
 
     init {
         try {
@@ -27,7 +55,7 @@ class FirebaseService(private val context: Context) {
                 FirebaseApp.initializeApp(context)
             }
         } catch (e: Throwable) {
-            Log.w("FirebaseService", "FirebaseApp init caught: ${e.message}")
+            Log.w(TAG, "FirebaseApp init caught: ${e.message}")
         }
     }
 
@@ -35,7 +63,7 @@ class FirebaseService(private val context: Context) {
         try {
             FirebaseAuth.getInstance()
         } catch (e: Throwable) {
-            Log.w("FirebaseService", "Firebase Auth not available: ${e.message}")
+            Log.w(TAG, "Firebase Auth not available: ${e.message}")
             null
         }
     }
@@ -52,11 +80,11 @@ class FirebaseService(private val context: Context) {
             } else {
                 FirebaseFirestore.getInstance()
             }
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             try {
                 FirebaseFirestore.getInstance()
             } catch (fallbackErr: Throwable) {
-                Log.w("FirebaseService", "Firestore not available: ${fallbackErr.message}")
+                Log.w(TAG, "Firestore not available: ${fallbackErr.message}")
                 null
             }
         }
@@ -69,14 +97,19 @@ class FirebaseService(private val context: Context) {
         get() = auth?.currentUser
 
     // -------------------------------------------------------------
-    // AUTHENTICATION
+    // AUTHENTICATION (EMAIL, GOOGLE, & SIMPLE STUDENT SESSION)
     // -------------------------------------------------------------
+
+    private fun buildFirebaseAuthPassword(rawPass: String): String {
+        val clean = rawPass.trim()
+        return if (clean.length >= 6) clean else "${clean}::bf2026"
+    }
 
     suspend fun signInWithEmail(email: String, pass: String): Result<FirebaseUser?> = withContext(Dispatchers.IO) {
         val firebaseAuth = auth ?: return@withContext Result.failure(Exception("Firebase Auth non disponible."))
         try {
-            val authResult = withTimeoutOrNull(8000L) {
-                firebaseAuth.signInWithEmailAndPassword(email.trim(), pass).await()
+            val authResult = withTimeoutOrNull(10_000L) {
+                firebaseAuth.signInWithEmailAndPassword(email.trim().lowercase(), buildFirebaseAuthPassword(pass)).await()
             }
             if (authResult != null) {
                 Result.success(authResult.user)
@@ -84,7 +117,7 @@ class FirebaseService(private val context: Context) {
                 Result.failure(Exception("Délai d'attente Firebase dépassé."))
             }
         } catch (e: Throwable) {
-            Log.w("FirebaseService", "Firebase signIn caught: ${e.message}")
+            Log.w(TAG, "Firebase signIn caught: ${e.message}")
             Result.failure(Exception(e.message ?: "Erreur Firebase Auth"))
         }
     }
@@ -92,8 +125,8 @@ class FirebaseService(private val context: Context) {
     suspend fun signUpWithEmail(email: String, pass: String): Result<FirebaseUser?> = withContext(Dispatchers.IO) {
         val firebaseAuth = auth ?: return@withContext Result.failure(Exception("Firebase Auth non disponible."))
         try {
-            val authResult = withTimeoutOrNull(8000L) {
-                firebaseAuth.createUserWithEmailAndPassword(email.trim(), pass).await()
+            val authResult = withTimeoutOrNull(10_000L) {
+                firebaseAuth.createUserWithEmailAndPassword(email.trim().lowercase(), buildFirebaseAuthPassword(pass)).await()
             }
             if (authResult != null) {
                 Result.success(authResult.user)
@@ -101,16 +134,332 @@ class FirebaseService(private val context: Context) {
                 Result.failure(Exception("Délai d'attente Firebase dépassé."))
             }
         } catch (e: Throwable) {
-            Log.w("FirebaseService", "Firebase signUp caught: ${e.message}")
+            Log.w(TAG, "Firebase signUp caught: ${e.message}")
             Result.failure(Exception(e.message ?: "Erreur Firebase Auth"))
         }
+    }
+
+    suspend fun signInWithGoogleIdToken(idToken: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val firebaseAuth = auth ?: return@withContext Result.failure(Exception("Firebase Auth non disponible."))
+        try {
+            val credential = GoogleAuthProvider.getCredential(idToken, null)
+            val authResult = withTimeoutOrNull(12_000L) {
+                firebaseAuth.signInWithCredential(credential).await()
+            } ?: return@withContext Result.failure(Exception("Délai d'attente Google Auth dépassé."))
+
+            val firebaseUser = authResult.user
+                ?: return@withContext Result.failure(Exception("Utilisateur Google introuvable."))
+            val uid = firebaseUser.uid
+            val email = firebaseUser.email?.trim()?.lowercase().orEmpty()
+            Result.success(uid to email)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Google ID token signIn caught: ${e.message}")
+            Result.failure(Exception(e.message ?: "Échec de l'authentification Google."))
+        }
+    }
+
+    /**
+     * Ensures a FirebaseAuth session is established best-effort for email or simple student accounts
+     * without interrupting offline or slow-network logins if Email/Password is disabled in console.
+     */
+    suspend fun ensureFirebaseAuthSession(email: String, rawPassword: String): FirebaseUser? = withContext(Dispatchers.IO) {
+        val firebaseAuth = auth ?: return@withContext null
+        val cleanEmail = email.trim().lowercase()
+        if (!cleanEmail.contains("@")) return@withContext firebaseAuth.currentUser
+        val existing = firebaseAuth.currentUser
+        if (existing != null && existing.email?.equals(cleanEmail, ignoreCase = true) == true) {
+            return@withContext existing
+        }
+        val effectivePass = buildFirebaseAuthPassword(rawPassword.ifBlank { "bibliobf_sync" })
+        try {
+            val signInRes = withTimeoutOrNull(7_000L) {
+                firebaseAuth.signInWithEmailAndPassword(cleanEmail, effectivePass).await()
+            }
+            if (signInRes?.user != null) return@withContext signInRes.user
+        } catch (_: Throwable) {
+            // Try account creation below (e.g. newly migrated simple/legacy account)
+        }
+        try {
+            val signUpRes = withTimeoutOrNull(7_000L) {
+                firebaseAuth.createUserWithEmailAndPassword(cleanEmail, effectivePass).await()
+            }
+            if (signUpRes?.user != null) return@withContext signUpRes.user
+        } catch (e: Throwable) {
+            Log.d(TAG, "FirebaseAuth background session setup skipped: ${e.message}")
+        }
+        firebaseAuth.currentUser
     }
 
     fun signOut() {
         try {
             auth?.signOut()
         } catch (e: Exception) {
-            Log.e("FirebaseService", "Error on signOut", e)
+            Log.e(TAG, "Error on signOut", e)
+        }
+    }
+
+    // -------------------------------------------------------------
+    // FIRESTORE CHUNKED FILE STORAGE (100% GRATUIT - PLAN SPARK)
+    // Stocke PDF, vignettes, images scannées et corrigés sans Storage payant
+    // -------------------------------------------------------------
+
+    private fun sanitizePathSegment(raw: String): String {
+        return raw.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    }
+
+    private suspend fun uploadChunkedBytes(
+        fileKey: String,
+        bytes: ByteArray,
+        mimeType: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(Exception("Firestore non disponible."))
+        if (bytes.isEmpty()) return@withContext Result.failure(Exception("Fichier vide."))
+        if (bytes.size > MAX_FILE_UPLOAD_BYTES) {
+            return@withContext Result.failure(Exception("Fichier trop volumineux (> 25 Mo)."))
+        }
+        try {
+            val cleanKey = sanitizePathSegment(fileKey).take(180)
+            val totalChunks = ((bytes.size + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES).coerceAtLeast(1)
+            val now = System.currentTimeMillis()
+
+            for (index in 0 until totalChunks) {
+                val start = index * CHUNK_SIZE_BYTES
+                val end = minOf(bytes.size, start + CHUNK_SIZE_BYTES)
+                val slice = bytes.copyOfRange(start, end)
+                val chunkId = "${cleanKey}_c$index".take(200)
+                val payload = hashMapOf<String, Any>(
+                    "id" to chunkId,
+                    "fileKey" to cleanKey,
+                    "chunkIndex" to index,
+                    "totalChunks" to totalChunks,
+                    "mimeType" to mimeType.take(80),
+                    "data" to Blob.fromBytes(slice),
+                    "createdAt" to now
+                )
+                val ok = withTimeoutOrNull(20_000L) {
+                    db.collection(COLLECTION_FILE_CHUNKS)
+                        .document(chunkId)
+                        .set(payload)
+                        .await()
+                    true
+                } ?: false
+                if (!ok) {
+                    return@withContext Result.failure(Exception("Délai dépassé lors de l'envoi du bloc $index/$totalChunks."))
+                }
+            }
+            Result.success("$FIRESTORE_FILE_PREFIX$cleanKey")
+        } catch (e: Throwable) {
+            Log.w(TAG, "uploadChunkedBytes error for $fileKey: ${e.message}")
+            Result.failure(Exception(e.message ?: "Erreur lors de l'enregistrement Firestore"))
+        }
+    }
+
+    private val relayHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun uploadToGithubRelay(
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String
+    ): String? {
+        val baseUrl = BuildConfig.GITHUB_UPLOAD_RELAY_URL.trim().trimEnd('/')
+        if (baseUrl.isBlank() || bytes.isEmpty()) return null
+        return try {
+            val cleanName = sanitizePathSegment(fileName).take(160)
+            val encodedName = URLEncoder.encode(cleanName, "UTF-8")
+            val endpoint = "$baseUrl/upload?name=$encodedName"
+            val body = bytes.toRequestBody(mimeType.toMediaTypeOrNull())
+            val req = Request.Builder()
+                .url(endpoint)
+                .post(body)
+                .addHeader("X-App-Client", "BiblioBF-Android")
+                .build()
+            relayHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "GitHub relay upload HTTP ${resp.code} for $cleanName")
+                    return null
+                }
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw)
+                val url = json.optString("url", "").trim()
+                if (url.startsWith("https://")) url else null
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "GitHub relay upload error for $fileName: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun uploadDocumentPdf(docId: String, fileBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        val cleanId = sanitizePathSegment(docId).removeSuffix(".pdf")
+        val relayUrl = uploadToGithubRelay("$cleanId.pdf", fileBytes, "application/pdf")
+        if (!relayUrl.isNullOrBlank()) {
+            return@withContext Result.success(relayUrl)
+        }
+        uploadChunkedBytes("pdf_$cleanId", fileBytes, "application/pdf")
+    }
+
+    suspend fun uploadThumbnailImage(docId: String, imageBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        if (imageBytes.isEmpty()) return@withContext Result.failure(Exception("Vignette vide."))
+        val cleanId = sanitizePathSegment(docId).removePrefix("thumb_").removeSuffix(".webp")
+        val relayUrl = uploadToGithubRelay("thumb_$cleanId.webp", imageBytes, "image/webp")
+        if (!relayUrl.isNullOrBlank()) {
+            return@withContext Result.success(relayUrl)
+        }
+        if (imageBytes.size <= 75_000) {
+            val b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP)
+            return@withContext Result.success("data:image/webp;base64,$b64")
+        }
+        uploadChunkedBytes("thumb_$cleanId", imageBytes, "image/webp")
+    }
+
+    suspend fun uploadDocumentCover(docId: String, imageBytes: ByteArray): Result<String> =
+        uploadThumbnailImage(docId, imageBytes)
+
+    suspend fun uploadDocumentImage(imageKey: String, imageBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        val cleanKey = sanitizePathSegment(imageKey).removeSuffix(".jpg").removeSuffix(".jpeg")
+        val relayUrl = uploadToGithubRelay("$cleanKey.jpg", imageBytes, "image/jpeg")
+        if (!relayUrl.isNullOrBlank()) {
+            return@withContext Result.success(relayUrl)
+        }
+        uploadChunkedBytes("img_$cleanKey", imageBytes, "image/jpeg")
+    }
+
+    suspend fun uploadAvatarImage(userId: String, imageBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        if (imageBytes.isEmpty()) return@withContext Result.failure(Exception("Avatar vide."))
+        if (imageBytes.size <= 90_000) {
+            val b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP)
+            return@withContext Result.success("data:image/jpeg;base64,$b64")
+        }
+        val cleanId = sanitizePathSegment(userId)
+        uploadChunkedBytes("avatar_$cleanId", imageBytes, "image/jpeg")
+    }
+
+    suspend fun getStorageDownloadUrl(storagePath: String): String? =
+        if (storagePath.startsWith(FIRESTORE_FILE_PREFIX) || storagePath.startsWith("data:")) storagePath else null
+
+    suspend fun downloadStorageBytes(storagePath: String, maxBytes: Long = 30L * 1024L * 1024L): ByteArray? = withContext(Dispatchers.IO) {
+        val raw = storagePath.trim()
+        if (raw.isBlank()) return@withContext null
+
+        if (raw.startsWith("data:", ignoreCase = true) && raw.contains("base64,")) {
+            return@withContext try {
+                val b64 = raw.substringAfter("base64,")
+                android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        val db = firestore ?: return@withContext null
+        val normalized = raw
+            .removePrefix(FIRESTORE_FILE_PREFIX)
+            .trimStart('/')
+            .removePrefix("documents/")
+            .removePrefix("corrections/")
+        val cleanNoPdf = sanitizePathSegment(normalized.removeSuffix(".pdf"))
+        val cleanExact = sanitizePathSegment(normalized)
+
+        val candidateKeys = listOf(
+            cleanExact,
+            cleanNoPdf,
+            "pdf_$cleanNoPdf",
+            "img_$cleanNoPdf",
+            "thumb_$cleanNoPdf"
+        ).filter { it.isNotBlank() }.distinct()
+
+        for (fileKey in candidateKeys) {
+            try {
+                val snapshot = withTimeoutOrNull(25_000L) {
+                    db.collection(COLLECTION_FILE_CHUNKS)
+                        .whereEqualTo("fileKey", fileKey)
+                        .get()
+                        .await()
+                }
+                val docs = snapshot?.documents.orEmpty()
+                if (docs.isEmpty()) continue
+
+                val sorted = docs.sortedBy { (it.get("chunkIndex") as? Number)?.toInt() ?: 0 }
+                val expectedTotal = (sorted.firstOrNull()?.get("totalChunks") as? Number)?.toInt() ?: sorted.size
+                if (sorted.size < expectedTotal) {
+                    Log.w(TAG, "Incomplete chunked file $fileKey: ${sorted.size}/$expectedTotal")
+                    continue
+                }
+
+                val out = ByteArrayOutputStream()
+                var totalRead = 0L
+                var aborted = false
+                for ((expectedIdx, chunkDoc) in sorted.withIndex()) {
+                    val idx = (chunkDoc.get("chunkIndex") as? Number)?.toInt() ?: expectedIdx
+                    if (idx != expectedIdx) {
+                        aborted = true
+                        break
+                    }
+                    val blobBytes = chunkDoc.getBlob("data")?.toBytes()
+                    if (blobBytes == null || blobBytes.isEmpty()) {
+                        aborted = true
+                        break
+                    }
+                    totalRead += blobBytes.size
+                    if (totalRead > maxBytes) {
+                        aborted = true
+                        break
+                    }
+                    out.write(blobBytes)
+                }
+                if (!aborted && totalRead > 0L) {
+                    return@withContext out.toByteArray()
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "downloadStorageBytes chunk fetch failed for $fileKey: ${e.message}")
+            }
+        }
+        null
+    }
+
+    private suspend fun deleteChunksByFileKey(fileKey: String) {
+        val db = firestore ?: return
+        try {
+            val snap = withTimeoutOrNull(6_000L) {
+                db.collection(COLLECTION_FILE_CHUNKS)
+                    .whereEqualTo("fileKey", fileKey)
+                    .get()
+                    .await()
+            } ?: return
+            for (d in snap.documents) {
+                try {
+                    d.reference.delete().await()
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+    }
+
+    suspend fun deleteDocumentStorageFiles(docId: String) = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext
+        val cleanId = sanitizePathSegment(docId).removeSuffix(".pdf")
+        deleteChunksByFileKey("pdf_$cleanId")
+        deleteChunksByFileKey("thumb_$cleanId")
+        deleteChunksByFileKey(cleanId)
+
+        // Supprimer les éventuelles images scannées & corrigés liés au docId
+        for (prefix in listOf("img_${cleanId}_", "pdf_${cleanId}_corr_", "img_${cleanId}_corr_")) {
+            try {
+                val snap = withTimeoutOrNull(6_000L) {
+                    db.collection(COLLECTION_FILE_CHUNKS)
+                        .whereGreaterThanOrEqualTo("fileKey", prefix)
+                        .whereLessThanOrEqualTo("fileKey", "${prefix}\uf8ff")
+                        .get()
+                        .await()
+                }
+                snap?.documents?.forEach { d ->
+                    try { d.reference.delete().await() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -125,44 +474,45 @@ class FirebaseService(private val context: Context) {
             val finalCorrections = document.correctionsJson ?: embeddedCorr
             val finalImages = document.imageUrisJson ?: embeddedImgs
 
+            val safeTitle = document.title.trim().ifBlank { "Document BiblioBF" }.take(300)
             val docData = hashMapOf<String, Any?>(
                 "id" to document.id,
-                "title" to document.title,
-                "authorName" to document.authorName,
-                "authorId" to document.authorId,
-                "gradeLevel" to document.gradeLevel,
-                "subject" to document.subject,
-                "docType" to document.docType,
-                "category" to document.category,
-                "year" to document.year,
-                "sessionTour" to document.sessionTour,
-                "description" to document.description,
-                "pageCount" to document.pageCount,
-                "durationOrCoeff" to document.durationOrCoeff,
-                "fileSizeFormatted" to document.fileSizeFormatted,
-                "downloadCount" to document.downloadCount,
-                "readCount" to document.readCount,
-                "rating" to document.rating,
+                "title" to safeTitle,
+                "authorName" to document.authorName.take(200),
+                "authorId" to document.authorId.take(160),
+                "gradeLevel" to document.gradeLevel.take(80),
+                "subject" to document.subject.take(120),
+                "docType" to document.docType.take(80),
+                "category" to document.category.take(120),
+                "year" to document.year.coerceAtLeast(1900),
+                "sessionTour" to document.sessionTour.take(80),
+                "description" to document.description.take(10_000),
+                "pageCount" to document.pageCount.coerceAtLeast(0),
+                "durationOrCoeff" to document.durationOrCoeff.take(120),
+                "fileSizeFormatted" to document.fileSizeFormatted.take(60),
+                "downloadCount" to document.downloadCount.coerceAtLeast(0),
+                "readCount" to document.readCount.coerceAtLeast(0),
+                "rating" to document.rating.coerceIn(0f, 5f).toDouble(),
                 "isVerifiedByAdmin" to document.isVerifiedByAdmin,
                 "isHidden" to document.isHidden,
-                "publicationDateMillis" to document.publicationDateMillis,
-                "contentKeywords" to cleanKeywords,
-                "pdfSamplePagesJson" to document.pdfSamplePagesJson,
-                "pdfUrl" to document.pdfUrl,
-                "coverUrl" to document.coverUrl,
-                "imageUrisJson" to finalImages,
-                "correctionsJson" to finalCorrections,
+                "publicationDateMillis" to document.publicationDateMillis.coerceAtLeast(0L),
+                "contentKeywords" to cleanKeywords.take(50_000),
+                "pdfSamplePagesJson" to document.pdfSamplePagesJson.take(400_000),
+                "pdfUrl" to document.pdfUrl?.take(2000),
+                "coverUrl" to document.coverUrl?.take(120_000),
+                "imageUrisJson" to finalImages?.take(200_000),
+                "correctionsJson" to finalCorrections?.take(200_000),
                 "updatedAt" to System.currentTimeMillis()
             )
-            withTimeoutOrNull(8000L) {
-                db.collection("bibliobf_documents")
+            withTimeoutOrNull(10_000L) {
+                db.collection(COLLECTION_DOCUMENTS)
                     .document(document.id)
                     .set(docData, SetOptions.merge())
                     .await()
             }
             true
         } catch (e: Exception) {
-            Log.e("FirebaseService", "Error syncing document to Firestore", e)
+            Log.e(TAG, "Error syncing document to Firestore", e)
             false
         }
     }
@@ -170,227 +520,192 @@ class FirebaseService(private val context: Context) {
     suspend fun deleteDocumentFromFirestore(docId: String): Boolean = withContext(Dispatchers.IO) {
         val db = firestore ?: return@withContext false
         try {
-            withTimeoutOrNull(6000L) {
-                db.collection("bibliobf_documents").document(docId).delete().await()
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_DOCUMENTS).document(docId).delete().await()
             }
+            deleteDocumentStorageFiles(docId)
             true
         } catch (e: Exception) {
-            Log.w("FirebaseService", "Error deleting document from Firestore: ${e.message}")
+            Log.w(TAG, "Error deleting document from Firestore: ${e.message}")
             false
         }
+    }
+
+    data class DeltaDocumentsResult(
+        val activeDocs: List<DocumentEntity>,
+        val hiddenDocIds: List<String>,
+        val maxUpdatedAt: Long,
+        val succeeded: Boolean
+    )
+
+    private fun parseDocumentSnapshot(doc: DocumentSnapshot): Pair<DocumentEntity?, Boolean> {
+        val isHidden = doc.getBoolean("isHidden") ?: false
+        val id = doc.getString("id") ?: doc.id
+        if (isHidden) {
+            return null to true
+        }
+        val title = doc.getString("title")?.trim() ?: return null to false
+
+        val isTestDoc = title.contains("Test Document", ignoreCase = true) ||
+            title.contains("BiblioBF Test", ignoreCase = true) ||
+            title.startsWith("Doc 17") ||
+            title.startsWith("Doc 18") ||
+            title.startsWith("Doc 19") ||
+            (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
+            title.equals("Test", ignoreCase = true) ||
+            title.equals("Untitled", ignoreCase = true)
+        if (isTestDoc) return null to false
+
+        val author = doc.getString("authorName") ?: "Éducation Nationale BF"
+        val authorId = doc.getString("authorId") ?: "cloud_admin"
+        val grade = doc.getString("gradeLevel") ?: "3e"
+        val subject = doc.getString("subject") ?: "Mathématiques"
+        val docType = doc.getString("docType") ?: "Sujet"
+        val category = doc.getString("category") ?: "Général"
+        val year = (doc.get("year") as? Number)?.toInt() ?: 2025
+        val sessionTour = doc.getString("sessionTour") ?: "1er Tour"
+        val desc = doc.getString("description") ?: ""
+        val pages = (doc.get("pageCount") as? Number)?.toInt() ?: 4
+        val durationOrCoeff = doc.getString("durationOrCoeff") ?: "Durée: 2h00 • Coeff: 3"
+        val fileSize = doc.getString("fileSizeFormatted") ?: "1.5 Mo"
+        val downloads = (doc.get("downloadCount") as? Number)?.toInt() ?: 0
+        val reads = (doc.get("readCount") as? Number)?.toInt() ?: 0
+        val rating = (doc.get("rating") as? Number)?.toFloat() ?: 0.0f
+        val isVerified = doc.getBoolean("isVerifiedByAdmin") ?: true
+        val pubDate = (doc.get("publicationDateMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+        val rawKeywords = doc.getString("contentKeywords") ?: ""
+        val (cleanKeywords, embeddedCorr, embeddedImgs) = CorrectionJsonHelper.extractAllFromKeywords(rawKeywords)
+        val pdfSampleJson = doc.getString("pdfSamplePagesJson") ?: ""
+        val pdfUrl = doc.getString("pdfUrl")?.takeIf { it.isNotBlank() && it != "null" }
+        val coverUrl = doc.getString("coverUrl")?.takeIf { it.isNotBlank() && it != "null" }
+        val imageUrisJson = doc.getString("imageUrisJson")?.takeIf { it.isNotBlank() && it != "null" } ?: embeddedImgs
+        val correctionsJson = doc.getString("correctionsJson")?.takeIf { it.isNotBlank() && it != "null" } ?: embeddedCorr
+
+        return DocumentEntity(
+            id = id,
+            title = title,
+            description = desc,
+            subject = subject,
+            gradeLevel = grade,
+            docType = docType,
+            category = category,
+            year = year,
+            sessionTour = sessionTour,
+            authorName = author,
+            authorId = authorId,
+            downloadCount = downloads,
+            readCount = reads,
+            rating = rating,
+            pageCount = pages,
+            durationOrCoeff = durationOrCoeff,
+            fileSizeFormatted = fileSize,
+            isVerifiedByAdmin = isVerified,
+            isHidden = false,
+            publicationDateMillis = pubDate,
+            contentKeywords = cleanKeywords,
+            pdfSamplePagesJson = pdfSampleJson,
+            pdfUrl = pdfUrl,
+            coverUrl = coverUrl,
+            imageUrisJson = imageUrisJson,
+            correctionsJson = correctionsJson
+        ) to false
     }
 
     suspend fun fetchCloudDocuments(): List<DocumentEntity> = withContext(Dispatchers.IO) {
         val db = firestore ?: return@withContext emptyList()
         try {
-            val snapshot = withTimeoutOrNull(8000L) {
-                db.collection("bibliobf_documents").get().await()
+            val snapshot = withTimeoutOrNull(15_000L) {
+                db.collection(COLLECTION_DOCUMENTS).get().await()
             }
-            snapshot?.documents?.mapNotNull { doc ->
-                val isHidden = doc.getBoolean("isHidden") ?: false
-                if (isHidden) return@mapNotNull null
-
-                val id = doc.getString("id") ?: doc.id
-                val title = doc.getString("title") ?: return@mapNotNull null
-                val author = doc.getString("authorName") ?: "Éducation Nationale BF"
-                val authorId = doc.getString("authorId") ?: "cloud_admin"
-                val grade = doc.getString("gradeLevel") ?: "3e"
-                val subject = doc.getString("subject") ?: "Mathématiques"
-                val docType = doc.getString("docType") ?: "Sujet"
-                val category = doc.getString("category") ?: "Général"
-                val year = doc.getLong("year")?.toInt() ?: 2025
-                val sessionTour = doc.getString("sessionTour") ?: "1er Tour"
-                val desc = doc.getString("description") ?: ""
-                val pages = doc.getLong("pageCount")?.toInt() ?: 4
-                val durationOrCoeff = doc.getString("durationOrCoeff") ?: "Durée: 2h00 • Coeff: 3"
-                val fileSize = doc.getString("fileSizeFormatted") ?: "1.5 Mo"
-                val downloads = doc.getLong("downloadCount")?.toInt() ?: 0
-                val reads = doc.getLong("readCount")?.toInt() ?: 0
-                val rating = doc.getDouble("rating")?.toFloat() ?: 0.0f
-                val isVerified = doc.getBoolean("isVerifiedByAdmin") ?: true
-                val pubDate = doc.getLong("publicationDateMillis") ?: System.currentTimeMillis()
-                val rawKeywords = doc.getString("contentKeywords") ?: ""
-                val (cleanKeywords, embeddedCorr, embeddedImgs) = CorrectionJsonHelper.extractAllFromKeywords(rawKeywords)
-                val pdfSampleJson = doc.getString("pdfSamplePagesJson") ?: ""
-                val pdfUrl = doc.getString("pdfUrl")?.takeIf { it.isNotBlank() && it != "null" }
-                val coverUrl = doc.getString("coverUrl")?.takeIf { it.isNotBlank() && it != "null" }
-                val imageUrisJson = doc.getString("imageUrisJson")?.takeIf { it.isNotBlank() && it != "null" } ?: embeddedImgs
-                val correctionsJson = doc.getString("correctionsJson")?.takeIf { it.isNotBlank() && it != "null" } ?: embeddedCorr
-
-                DocumentEntity(
-                    id = id,
-                    title = title,
-                    description = desc,
-                    subject = subject,
-                    gradeLevel = grade,
-                    docType = docType,
-                    category = category,
-                    year = year,
-                    sessionTour = sessionTour,
-                    authorName = author,
-                    authorId = authorId,
-                    downloadCount = downloads,
-                    readCount = reads,
-                    rating = rating,
-                    pageCount = pages,
-                    durationOrCoeff = durationOrCoeff,
-                    fileSizeFormatted = fileSize,
-                    isVerifiedByAdmin = isVerified,
-                    isHidden = false,
-                    publicationDateMillis = pubDate,
-                    contentKeywords = cleanKeywords,
-                    pdfSamplePagesJson = pdfSampleJson,
-                    pdfUrl = pdfUrl,
-                    coverUrl = coverUrl,
-                    imageUrisJson = imageUrisJson,
-                    correctionsJson = correctionsJson
-                )
-            } ?: emptyList()
+            snapshot?.documents?.mapNotNull { doc -> parseDocumentSnapshot(doc).first } ?: emptyList()
         } catch (e: Exception) {
-            Log.e("FirebaseService", "Error fetching Firestore documents", e)
+            Log.e(TAG, "Error fetching Firestore documents", e)
             emptyList()
         }
     }
+
+    suspend fun fetchCloudDocumentsWithMeta(): DeltaDocumentsResult = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
+        try {
+            val snapshot = withTimeoutOrNull(15_000L) {
+                db.collection(COLLECTION_DOCUMENTS).get().await()
+            } ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
+
+            val active = mutableListOf<DocumentEntity>()
+            val hidden = mutableListOf<String>()
+            var maxUpdated = 0L
+            for (doc in snapshot.documents) {
+                val u = (doc.get("updatedAt") as? Number)?.toLong() ?: 0L
+                if (u > maxUpdated) maxUpdated = u
+                val (entity, isHidden) = parseDocumentSnapshot(doc)
+                if (isHidden) {
+                    hidden.add(doc.getString("id") ?: doc.id)
+                } else if (entity != null) {
+                    active.add(entity)
+                }
+            }
+            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching full Firestore documents with meta", e)
+            DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
+        }
+    }
+
+    suspend fun fetchCloudDocumentsDelta(sinceMillis: Long): DeltaDocumentsResult = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false)
+        try {
+            val safeSince = (sinceMillis - 5_000L).coerceAtLeast(0L)
+            val snapshot = withTimeoutOrNull(10_000L) {
+                db.collection(COLLECTION_DOCUMENTS)
+                    .whereGreaterThan("updatedAt", safeSince)
+                    .get()
+                    .await()
+            } ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false)
+
+            val active = mutableListOf<DocumentEntity>()
+            val hidden = mutableListOf<String>()
+            var maxUpdated = sinceMillis
+            for (doc in snapshot.documents) {
+                val u = (doc.get("updatedAt") as? Number)?.toLong() ?: 0L
+                if (u > maxUpdated) maxUpdated = u
+                val (entity, isHidden) = parseDocumentSnapshot(doc)
+                if (isHidden) {
+                    hidden.add(doc.getString("id") ?: doc.id)
+                } else if (entity != null) {
+                    active.add(entity)
+                }
+            }
+            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching Firestore delta documents", e)
+            DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false)
+        }
+    }
+
+    suspend fun fetchAndClassifyCloudDocuments(): List<DocumentEntity> = fetchCloudDocuments()
 
     // -------------------------------------------------------------
     // FIRESTORE USER ACCOUNT + XP + CORIS + PROGRESS + FAVORITES SYNC
     // -------------------------------------------------------------
 
-    suspend fun syncUserToFirestore(
-        user: UserEntity,
-        explicitStats: CloudUserStatsSnapshot? = null,
-        explicitFavorites: List<String>? = null,
-        explicitProgress: List<CloudReadingProgressRecord>? = null,
-        explicitDailyActivity: Map<String, Int>? = null
-    ): Boolean = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext false
-        try {
-            val photo = user.profilePhotoUri
-            val avatarPayload = if (!photo.isNullOrBlank()) {
-                if (photo.startsWith("data:") || photo.startsWith("http")) photo
-                else {
-                    try {
-                        val f = java.io.File(photo)
-                        if (f.exists() && f.length() > 0) {
-                            "data:image/jpeg;base64," + android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
-                        } else null
-                    } catch (_: Exception) { null }
-                }
-            } else null
+    private fun parseUserDocument(doc: DocumentSnapshot, restoreProgressToLocal: Boolean = true): UserEntity {
+        val uid = doc.getString("id") ?: doc.id
+        val photo = doc.getString("photoUrl")
 
-            val stats = explicitStats ?: UserStatsCloudPersistence.getSnapshot(context, user.id)
-            val favs = explicitFavorites ?: UserStatsCloudPersistence.getFavoriteDocIds(context, user.id)
-            val progressList = explicitProgress ?: UserStatsCloudPersistence.getReadingProgressList(context, user.id)
-            val dailyMap = explicitDailyActivity ?: UserStatsCloudPersistence.getDailyActivityMap(context, user.id)
-
-            val userData = hashMapOf<String, Any?>(
-                "id" to user.id,
-                "email" to user.email.trim().lowercase(),
-                "fullName" to user.fullName,
-                "fullNameLower" to user.fullName.trim().lowercase(),
-                "password" to user.password,
-                "gradeLevel" to user.gradeLevel,
-                "schoolName" to user.schoolName,
-                "city" to user.city,
-                "seriesOrOption" to user.seriesOrOption,
-                "preferredSubjects" to user.preferredSubjects,
-                "readingGoalPagesPerWeek" to user.readingGoalPagesPerWeek,
-                "secretQuestion" to user.secretQuestion,
-                "secretAnswerHash" to user.secretAnswerHash,
-                "role" to user.role,
-                "isVerified" to user.isVerified,
-                "isProfileCompleted" to user.isProfileCompleted,
-                "photoUrl" to (avatarPayload ?: ""),
-                "createdAt" to user.createdAt,
-                "updatedAt" to System.currentTimeMillis(),
-                // Cloud progress & gamification fields
-                "totalXp" to stats.totalXp,
-                "currentLevel" to stats.currentLevel,
-                "activeStreakDays" to stats.activeStreakDays,
-                "readingTimeMinutes" to stats.readingTimeMinutes,
-                "documentsReadCount" to stats.documentsReadCount,
-                "documentsDownloadedCount" to stats.documentsDownloadedCount,
-                "documentsPublishedCount" to stats.documentsPublishedCount,
-                "pagesReadCount" to stats.pagesReadCount,
-                "quizzesCompleted" to stats.quizzesCompleted,
-                "flashcardsMastered" to stats.flashcardsMastered,
-                "sharesCount" to stats.sharesCount,
-                "corisBalance" to stats.corisBalance,
-                "favoriteDocIds" to favs,
-                "readingProgressJson" to UserStatsCloudPersistence.serializeReadingProgressJson(progressList),
-                "dailyActivityMap" to dailyMap
-            )
-            withTimeoutOrNull(8000L) {
-                db.collection("bibliobf_users")
-                    .document(user.id)
-                    .set(userData, SetOptions.merge())
-                    .await()
-            }
-            true
-        } catch (e: Exception) {
-            Log.d("FirebaseService", "Firestore sync skipped or permission restricted: ${e.message}")
-            false
-        }
-    }
-
-    suspend fun fetchUserFromFirestore(identifierOrEmail: String): UserEntity? = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext null
-        val clean = identifierOrEmail.trim()
-        if (clean.isBlank()) return@withContext null
-        try {
-            val docById = withTimeoutOrNull(6000L) {
-                db.collection("bibliobf_users").document(clean).get().await()
-            }
-            val doc = when {
-                docById != null && docById.exists() -> docById
-                clean.contains("@") -> {
-                    val query = withTimeoutOrNull(6000L) {
-                        db.collection("bibliobf_users")
-                            .whereEqualTo("email", clean.lowercase())
-                            .limit(1)
-                            .get()
-                            .await()
-                    }
-                    query?.documents?.firstOrNull()
-                }
-                else -> {
-                    val queryLower = withTimeoutOrNull(6000L) {
-                        db.collection("bibliobf_users")
-                            .whereEqualTo("fullNameLower", clean.lowercase())
-                            .limit(1)
-                            .get()
-                            .await()
-                    }
-                    queryLower?.documents?.firstOrNull()
-                        ?: withTimeoutOrNull(6000L) {
-                            db.collection("bibliobf_users")
-                                .whereEqualTo("fullName", clean)
-                                .limit(1)
-                                .get()
-                                .await()
-                        }?.documents?.firstOrNull()
-                }
-            } ?: return@withContext null
-
-            if (!doc.exists()) return@withContext null
-
-            val uid = doc.getString("id") ?: doc.id
-            val photo = doc.getString("photoUrl")
-
-            // Restore and merge full stats, favorites, reading progress & daily activity
+        if (restoreProgressToLocal) {
             val firestoreStats = CloudUserStatsSnapshot(
-                totalXp = doc.getLong("totalXp")?.toInt() ?: 0,
-                currentLevel = (doc.getLong("currentLevel")?.toInt() ?: 1).coerceAtLeast(1),
-                activeStreakDays = doc.getLong("activeStreakDays")?.toInt() ?: 0,
-                readingTimeMinutes = doc.getLong("readingTimeMinutes")?.toInt() ?: 0,
-                documentsReadCount = doc.getLong("documentsReadCount")?.toInt() ?: 0,
-                documentsDownloadedCount = doc.getLong("documentsDownloadedCount")?.toInt() ?: 0,
-                documentsPublishedCount = doc.getLong("documentsPublishedCount")?.toInt() ?: 0,
-                pagesReadCount = doc.getLong("pagesReadCount")?.toInt() ?: 0,
-                quizzesCompleted = doc.getLong("quizzesCompleted")?.toInt() ?: 0,
-                flashcardsMastered = doc.getLong("flashcardsMastered")?.toInt() ?: 0,
-                sharesCount = doc.getLong("sharesCount")?.toInt() ?: 0,
-                corisBalance = (doc.getLong("corisBalance")?.toInt() ?: 10).coerceAtLeast(10)
+                totalXp = (doc.get("totalXp") as? Number)?.toInt() ?: 0,
+                currentLevel = ((doc.get("currentLevel") as? Number)?.toInt() ?: 1).coerceAtLeast(1),
+                activeStreakDays = (doc.get("activeStreakDays") as? Number)?.toInt() ?: 0,
+                readingTimeMinutes = (doc.get("readingTimeMinutes") as? Number)?.toInt() ?: 0,
+                documentsReadCount = (doc.get("documentsReadCount") as? Number)?.toInt() ?: 0,
+                documentsDownloadedCount = (doc.get("documentsDownloadedCount") as? Number)?.toInt() ?: 0,
+                documentsPublishedCount = (doc.get("documentsPublishedCount") as? Number)?.toInt() ?: 0,
+                pagesReadCount = (doc.get("pagesReadCount") as? Number)?.toInt() ?: 0,
+                quizzesCompleted = (doc.get("quizzesCompleted") as? Number)?.toInt() ?: 0,
+                flashcardsMastered = (doc.get("flashcardsMastered") as? Number)?.toInt() ?: 0,
+                sharesCount = (doc.get("sharesCount") as? Number)?.toInt() ?: 0,
+                corisBalance = ((doc.get("corisBalance") as? Number)?.toInt() ?: 10).coerceAtLeast(10)
             )
             if (firestoreStats.hasAnyProgress()) {
                 UserStatsCloudPersistence.mergeAndSaveSnapshot(
@@ -428,29 +743,498 @@ class FirebaseService(private val context: Context) {
                     UserStatsCloudPersistence.mergeDailyActivityMap(context, uid, dailyMap)
                 }
             }
+        }
 
-            UserEntity(
-                id = uid,
-                email = doc.getString("email") ?: "",
-                fullName = doc.getString("fullName") ?: "Élève BiblioBF",
-                password = doc.getString("password") ?: "",
-                gradeLevel = doc.getString("gradeLevel") ?: "3e",
-                schoolName = doc.getString("schoolName") ?: "",
-                city = doc.getString("city") ?: "Ouagadougou",
-                seriesOrOption = doc.getString("seriesOrOption") ?: "Enseignement Général",
-                preferredSubjects = doc.getString("preferredSubjects") ?: "",
-                readingGoalPagesPerWeek = (doc.getLong("readingGoalPagesPerWeek")?.toInt() ?: 30).coerceAtLeast(10),
-                secretQuestion = doc.getString("secretQuestion") ?: "",
-                secretAnswerHash = doc.getString("secretAnswerHash") ?: "",
-                role = doc.getString("role") ?: "USER",
-                isVerified = doc.getBoolean("isVerified") ?: true,
-                isProfileCompleted = doc.getBoolean("isProfileCompleted") ?: true,
-                profilePhotoUri = if (!photo.isNullOrBlank()) photo else null,
-                createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis()
+        return UserEntity(
+            id = uid,
+            email = doc.getString("email") ?: "",
+            fullName = doc.getString("fullName") ?: "Élève BiblioBF",
+            password = doc.getString("password") ?: "",
+            gradeLevel = doc.getString("gradeLevel") ?: "3e",
+            schoolName = doc.getString("schoolName") ?: "",
+            city = doc.getString("city") ?: "Ouagadougou",
+            seriesOrOption = doc.getString("seriesOrOption") ?: "Enseignement Général",
+            preferredSubjects = doc.getString("preferredSubjects") ?: "",
+            readingGoalPagesPerWeek = ((doc.get("readingGoalPagesPerWeek") as? Number)?.toInt() ?: 30).coerceAtLeast(10),
+            secretQuestion = doc.getString("secretQuestion") ?: "",
+            secretAnswerHash = doc.getString("secretAnswerHash") ?: "",
+            role = doc.getString("role") ?: "USER",
+            isVerified = doc.getBoolean("isVerified") ?: true,
+            isProfileCompleted = doc.getBoolean("isProfileCompleted") ?: true,
+            profilePhotoUri = if (!photo.isNullOrBlank()) photo else null,
+            createdAt = (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+        )
+    }
+
+    suspend fun syncUserToFirestore(
+        user: UserEntity,
+        explicitStats: CloudUserStatsSnapshot? = null,
+        explicitFavorites: List<String>? = null,
+        explicitProgress: List<CloudReadingProgressRecord>? = null,
+        explicitDailyActivity: Map<String, Int>? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        try {
+            val photo = user.profilePhotoUri
+            val avatarPayload = if (!photo.isNullOrBlank()) {
+                if (photo.startsWith("data:") || photo.startsWith("http")) photo
+                else {
+                    try {
+                        val f = java.io.File(photo)
+                        if (f.exists() && f.length() > 0 && f.length() < 180_000L) {
+                            "data:image/jpeg;base64," + android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+                        } else null
+                    } catch (_: Exception) { null }
+                }
+            } else null
+
+            val stats = explicitStats ?: UserStatsCloudPersistence.getSnapshot(context, user.id)
+            val favs = explicitFavorites ?: UserStatsCloudPersistence.getFavoriteDocIds(context, user.id)
+            val progressList = explicitProgress ?: UserStatsCloudPersistence.getReadingProgressList(context, user.id)
+            val dailyMap = explicitDailyActivity ?: UserStatsCloudPersistence.getDailyActivityMap(context, user.id)
+
+            val safeName = user.fullName.trim().ifBlank { "Élève BiblioBF" }.take(200)
+            val safeRole = user.role.trim().uppercase().let { if (it == "ADMIN") "ADMIN" else "USER" }
+
+            val userData = hashMapOf<String, Any?>(
+                "id" to user.id,
+                "email" to user.email.trim().lowercase().take(254),
+                "fullName" to safeName,
+                "fullNameLower" to safeName.lowercase(),
+                "password" to user.password.take(256),
+                "gradeLevel" to user.gradeLevel.take(80),
+                "schoolName" to user.schoolName.take(250),
+                "city" to user.city.take(120),
+                "seriesOrOption" to user.seriesOrOption.take(160),
+                "preferredSubjects" to user.preferredSubjects.take(1000),
+                "readingGoalPagesPerWeek" to user.readingGoalPagesPerWeek.coerceAtLeast(1),
+                "secretQuestion" to user.secretQuestion.take(300),
+                "secretAnswerHash" to user.secretAnswerHash.take(256),
+                "role" to safeRole,
+                "isVerified" to user.isVerified,
+                "isProfileCompleted" to user.isProfileCompleted,
+                "photoUrl" to (avatarPayload ?: "").take(300_000),
+                "authUid" to auth?.currentUser?.uid,
+                "createdAt" to user.createdAt.coerceAtLeast(0L),
+                "updatedAt" to System.currentTimeMillis(),
+                // Cloud progress & gamification fields
+                "totalXp" to stats.totalXp.coerceAtLeast(0),
+                "currentLevel" to stats.currentLevel.coerceAtLeast(1),
+                "activeStreakDays" to stats.activeStreakDays.coerceAtLeast(0),
+                "readingTimeMinutes" to stats.readingTimeMinutes.coerceAtLeast(0),
+                "documentsReadCount" to stats.documentsReadCount.coerceAtLeast(0),
+                "documentsDownloadedCount" to stats.documentsDownloadedCount.coerceAtLeast(0),
+                "documentsPublishedCount" to stats.documentsPublishedCount.coerceAtLeast(0),
+                "pagesReadCount" to stats.pagesReadCount.coerceAtLeast(0),
+                "quizzesCompleted" to stats.quizzesCompleted.coerceAtLeast(0),
+                "flashcardsMastered" to stats.flashcardsMastered.coerceAtLeast(0),
+                "sharesCount" to stats.sharesCount.coerceAtLeast(0),
+                "corisBalance" to stats.corisBalance.coerceAtLeast(0),
+                "favoriteDocIds" to favs.take(2000),
+                "readingProgressJson" to UserStatsCloudPersistence.serializeReadingProgressJson(progressList).take(400_000),
+                "dailyActivityMap" to dailyMap
             )
+            val completed = withTimeoutOrNull(10_000L) {
+                db.collection(COLLECTION_USERS)
+                    .document(user.id)
+                    .set(userData, SetOptions.merge())
+                    .await()
+                true
+            } ?: false
+            completed
         } catch (e: Exception) {
-            Log.e("FirebaseService", "Error fetching user from Firestore", e)
+            Log.w(TAG, "Firestore user sync failed: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun fetchUserFromFirestore(identifierOrEmail: String): UserEntity? = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext null
+        val clean = identifierOrEmail.trim()
+        if (clean.isBlank()) return@withContext null
+        try {
+            val docById = withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_USERS).document(clean).get().await()
+            }
+            val doc = when {
+                docById != null && docById.exists() -> docById
+                clean.contains("@") -> {
+                    val query = withTimeoutOrNull(8_000L) {
+                        db.collection(COLLECTION_USERS)
+                            .whereEqualTo("email", clean.lowercase())
+                            .limit(1)
+                            .get()
+                            .await()
+                    }
+                    query?.documents?.firstOrNull()
+                }
+                else -> {
+                    val queryLower = withTimeoutOrNull(8_000L) {
+                        db.collection(COLLECTION_USERS)
+                            .whereEqualTo("fullNameLower", clean.lowercase())
+                            .limit(1)
+                            .get()
+                            .await()
+                    }
+                    queryLower?.documents?.firstOrNull()
+                        ?: withTimeoutOrNull(8_000L) {
+                            db.collection(COLLECTION_USERS)
+                                .whereEqualTo("fullName", clean)
+                                .limit(1)
+                                .get()
+                                .await()
+                        }?.documents?.firstOrNull()
+                }
+            } ?: return@withContext null
+
+            if (!doc.exists()) return@withContext null
+            parseUserDocument(doc, restoreProgressToLocal = true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching user from Firestore", e)
             null
+        }
+    }
+
+    suspend fun fetchUsersByNameFromFirestore(fullName: String): List<UserEntity> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext emptyList()
+        val clean = fullName.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        try {
+            val lowerDocs = withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_USERS)
+                    .whereEqualTo("fullNameLower", clean.lowercase())
+                    .limit(20)
+                    .get()
+                    .await()
+            }?.documents.orEmpty()
+
+            val docs = if (lowerDocs.isNotEmpty()) {
+                lowerDocs
+            } else {
+                withTimeoutOrNull(8_000L) {
+                    db.collection(COLLECTION_USERS)
+                        .whereEqualTo("fullName", clean)
+                        .limit(20)
+                        .get()
+                        .await()
+                }?.documents.orEmpty()
+            }
+
+            docs.mapNotNull { doc ->
+                try {
+                    if (!doc.exists()) null else parseUserDocument(doc, restoreProgressToLocal = false)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error fetching users by name from Firestore: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun fetchAllUsersFromFirestore(): List<UserEntity> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext emptyList()
+        try {
+            val snapshot = withTimeoutOrNull(12_000L) {
+                db.collection(COLLECTION_USERS).get().await()
+            } ?: return@withContext emptyList()
+
+            snapshot.documents.mapNotNull { doc ->
+                try {
+                    if (!doc.exists()) return@mapNotNull null
+                    parseUserDocument(doc, restoreProgressToLocal = true)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error fetching all users from Firestore: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun deleteUserFromFirestore(userId: String): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        try {
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_USERS).document(userId).delete().await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Error deleting user from Firestore: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Checks whether a user profile exists in Firestore.
+     * Returns null on network/timeout errors so the client does not erroneously sign users out offline.
+     */
+    suspend fun checkUserExistsInFirestore(userId: String): Boolean? = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext null
+        try {
+            val snapshot = withTimeoutOrNull(7_000L) {
+                db.collection(COLLECTION_USERS).document(userId).get().await()
+            } ?: return@withContext null
+            snapshot.exists()
+        } catch (e: Exception) {
+            Log.d(TAG, "checkUserExistsInFirestore skipped: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun updateUserRoleAndGradeInFirestore(
+        userId: String,
+        role: String,
+        grade: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        try {
+            val safeRole = role.trim().uppercase().let { if (it == "ADMIN") "ADMIN" else "USER" }
+            val patch = hashMapOf<String, Any>(
+                "role" to safeRole,
+                "gradeLevel" to grade.trim().take(80),
+                "updatedAt" to System.currentTimeMillis()
+            )
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_USERS)
+                    .document(userId)
+                    .set(patch, SetOptions.merge())
+                    .await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "updateUserRoleAndGradeInFirestore failed: ${e.message}")
+            false
+        }
+    }
+
+    // -------------------------------------------------------------
+    // FIRESTORE READING SESSIONS
+    // -------------------------------------------------------------
+
+    suspend fun recordReadingSession(
+        userId: String,
+        docId: String,
+        pageNumber: Int,
+        totalPages: Int,
+        durationSeconds: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        if (userId.isBlank() || docId.isBlank()) return@withContext false
+        try {
+            val sessionId = "${userId}_$docId".take(160)
+            val payload = hashMapOf<String, Any>(
+                "id" to sessionId,
+                "userId" to userId.take(160),
+                "docId" to docId.take(160),
+                "pageNumber" to pageNumber.coerceAtLeast(0),
+                "totalPages" to totalPages.coerceAtLeast(1),
+                "durationSeconds" to durationSeconds.coerceAtLeast(0),
+                "updatedAt" to System.currentTimeMillis()
+            )
+            withTimeoutOrNull(6_000L) {
+                db.collection(COLLECTION_READING_SESSIONS)
+                    .document(sessionId)
+                    .set(payload, SetOptions.merge())
+                    .await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.d(TAG, "recordReadingSession warning: ${e.message}")
+            false
+        }
+    }
+
+    // -------------------------------------------------------------
+    // FIRESTORE BROADCAST NOTIFICATIONS & REALTIME LISTENER
+    // -------------------------------------------------------------
+
+    suspend fun broadcastNotification(
+        targetType: String,
+        targetGrade: String?,
+        targetUserId: String?,
+        title: String,
+        message: String,
+        category: String,
+        targetDocId: String?
+    ): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        try {
+            val notifId = "notif_cloud_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val cleanType = targetType.trim().uppercase().let {
+                if (it == "GRADE" || it == "USER") it else "ALL"
+            }
+            val payload = hashMapOf<String, Any?>(
+                "id" to notifId,
+                "targetType" to cleanType,
+                "targetGrade" to targetGrade?.takeIf { it.isNotBlank() }?.take(80),
+                "targetUserId" to targetUserId?.takeIf { it.isNotBlank() }?.take(160),
+                "title" to title.trim().ifBlank { "Nouvelle notification" }.take(200),
+                "message" to message.trim().ifBlank { title.trim() }.take(2000),
+                "category" to category.trim().ifBlank { "SYSTEM" }.take(80),
+                "targetDocId" to targetDocId?.takeIf { it.isNotBlank() }?.take(160),
+                "createdAt" to System.currentTimeMillis()
+            )
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_NOTIFICATIONS)
+                    .document(notifId)
+                    .set(payload, SetOptions.merge())
+                    .await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not send broadcast notification to Firestore: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String?): List<JSONObject> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext emptyList()
+        try {
+            val sevenDaysAgo = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
+            val snapshot = withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_NOTIFICATIONS)
+                    .whereGreaterThanOrEqualTo("createdAt", sevenDaysAgo)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(30)
+                    .get()
+                    .await()
+            } ?: return@withContext emptyList()
+
+            val result = mutableListOf<JSONObject>()
+            for (doc in snapshot.documents) {
+                val targetType = (doc.getString("targetType") ?: "ALL").trim().uppercase()
+                val targetGrade = doc.getString("targetGrade")?.trim().orEmpty()
+                val targetUser = doc.getString("targetUserId")?.trim().orEmpty()
+
+                val isMatch = when (targetType) {
+                    "ALL" -> true
+                    "GRADE" -> !userGrade.isNullOrBlank() && targetGrade.isNotBlank() &&
+                        targetGrade.equals(userGrade.trim(), ignoreCase = true)
+                    "USER" -> !userId.isNullOrBlank() && targetUser.isNotBlank() &&
+                        targetUser == userId.trim()
+                    else -> false
+                }
+                if (isMatch) {
+                    result.add(
+                        JSONObject().apply {
+                            put("id", doc.getString("id") ?: doc.id)
+                            put("title", doc.getString("title") ?: "Nouvelle notification")
+                            put("message", doc.getString("message") ?: "")
+                            put("category", doc.getString("category") ?: "SYSTEM")
+                            put("target_type", targetType)
+                            put("target_grade", targetGrade)
+                            put("target_user_id", targetUser)
+                            put("target_doc_id", doc.getString("targetDocId") ?: "")
+                            put("created_at", (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis())
+                        }
+                    )
+                }
+            }
+            result
+        } catch (e: Exception) {
+            Log.w(TAG, "Error fetching Firestore broadcast notifications: ${e.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Subscribes to real-time Firestore broadcast notification updates, replacing Supabase WebSockets.
+     */
+    fun listenToBroadcastNotifications(onChange: () -> Unit): ListenerRegistration? {
+        val db = firestore ?: return null
+        return try {
+            val cutoff = System.currentTimeMillis() - (2L * 24L * 3600L * 1000L)
+            db.collection(COLLECTION_NOTIFICATIONS)
+                .whereGreaterThanOrEqualTo("createdAt", cutoff)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w(TAG, "Realtime notification listener error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot != null && !snapshot.isEmpty) {
+                        onChange()
+                    }
+                }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Could not attach Firestore notification listener: ${e.message}")
+            null
+        }
+    }
+
+    // -------------------------------------------------------------
+    // FIRESTORE DOCUMENT COMMENTS
+    // -------------------------------------------------------------
+
+    suspend fun fetchDocumentComments(docId: String): List<DocumentCommentEntity> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext emptyList()
+        try {
+            val snapshot = withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_COMMENTS)
+                    .whereEqualTo("docId", docId)
+                    .get()
+                    .await()
+            } ?: return@withContext emptyList()
+
+            snapshot.documents.mapNotNull { doc ->
+                val text = doc.getString("text")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                DocumentCommentEntity(
+                    id = doc.getString("id") ?: doc.id,
+                    docId = doc.getString("docId") ?: docId,
+                    userId = doc.getString("userId") ?: "user",
+                    userName = doc.getString("userName") ?: "Élève",
+                    userGrade = doc.getString("userGrade") ?: "",
+                    text = text,
+                    parentId = doc.getString("parentId")?.takeIf { it.isNotBlank() && it != "null" },
+                    replyToUserName = doc.getString("replyToUserName")?.takeIf { it.isNotBlank() && it != "null" },
+                    createdAtMillis = (doc.get("createdAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+                )
+            }.sortedBy { it.createdAtMillis }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchDocumentComments error for $docId: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun postDocumentComment(comment: DocumentCommentEntity): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        try {
+            val payload = hashMapOf<String, Any?>(
+                "id" to comment.id,
+                "docId" to comment.docId,
+                "userId" to comment.userId,
+                "userName" to comment.userName.ifBlank { "Élève" }.take(200),
+                "userGrade" to comment.userGrade.take(80),
+                "text" to comment.text.trim().take(2000),
+                "parentId" to comment.parentId?.takeIf { it.isNotBlank() },
+                "replyToUserName" to comment.replyToUserName?.takeIf { it.isNotBlank() },
+                "createdAtMillis" to comment.createdAtMillis.coerceAtLeast(0L)
+            )
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_COMMENTS)
+                    .document(comment.id)
+                    .set(payload, SetOptions.merge())
+                    .await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "postDocumentComment error: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun deleteDocumentComment(commentId: String): Boolean = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext false
+        try {
+            withTimeoutOrNull(6_000L) {
+                db.collection(COLLECTION_COMMENTS).document(commentId).delete().await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "deleteDocumentComment error: ${e.message}")
+            false
         }
     }
 }

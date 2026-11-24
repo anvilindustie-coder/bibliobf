@@ -10,9 +10,9 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.repository.BibliobfRepository
-import com.example.data.supabase.SupabaseService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -52,7 +52,7 @@ class CloudSyncWorker(
         try {
             Log.d(TAG, "Démarrage de la synchronisation automatique en arrière-plan...")
             val db = BibliobfDatabase.getInstance(applicationContext)
-            val supabase = SupabaseService(applicationContext)
+            val firebase = FirebaseService(applicationContext)
             val repo = BibliobfRepository(
                 documentDao = db.documentDao(),
                 readingDao = db.readingDao(),
@@ -63,12 +63,13 @@ class CloudSyncWorker(
                 chatMessageDao = db.chatMessageDao(),
                 userSettingsDao = db.userSettingsDao(),
                 sentNotificationLogDao = db.sentNotificationLogDao(),
-                supabaseService = supabase,
+                supabaseService = null,
                 subjectDao = db.subjectDao(),
                 documentRequestDao = db.documentRequestDao(),
                 documentCommentDao = db.documentCommentDao(),
                 context = applicationContext,
-                dailyActivityDao = db.dailyActivityDao()
+                dailyActivityDao = db.dailyActivityDao(),
+                firebaseService = firebase
             )
 
             val syncedCount = repo.syncFromCloud()

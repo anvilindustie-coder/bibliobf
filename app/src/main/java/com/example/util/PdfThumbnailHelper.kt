@@ -8,8 +8,10 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Base64
 import android.util.Log
 import android.util.LruCache
+import com.example.data.firebase.FirebaseService
 import com.example.data.model.DocumentEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -171,7 +173,38 @@ object PdfThumbnailHelper {
                 // 2. Si URL/chemin de couverture disponible
                 val coverUrl = doc.coverUrl?.trim()
                 if (!coverUrl.isNullOrBlank()) {
-                    if (!coverUrl.startsWith("http", ignoreCase = true)) {
+                    if (coverUrl.startsWith("data:image", ignoreCase = true) && coverUrl.contains("base64,")) {
+                        try {
+                            val b64 = coverUrl.substringAfter("base64,")
+                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                            if (bytes.size > 50) {
+                                val permanentDir = File(context.filesDir, "covers")
+                                if (!permanentDir.exists()) permanentDir.mkdirs()
+                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
+                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
+                                if (permanentFile.exists() && permanentFile.length() > 50) {
+                                    return@withPermit permanentFile
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            Log.d(TAG, "Décodage coverUrl Base64 échoué: ${e.message}")
+                        }
+                    } else if (coverUrl.startsWith(FirebaseService.FIRESTORE_FILE_PREFIX, ignoreCase = true)) {
+                        try {
+                            val bytes = FirebaseService(context).downloadStorageBytes(coverUrl)
+                            if (bytes != null && bytes.size > 50) {
+                                val permanentDir = File(context.filesDir, "covers")
+                                if (!permanentDir.exists()) permanentDir.mkdirs()
+                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
+                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
+                                if (permanentFile.exists() && permanentFile.length() > 50) {
+                                    return@withPermit permanentFile
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            Log.d(TAG, "Téléchargement coverUrl Firestore échoué: ${e.message}")
+                        }
+                    } else if (!coverUrl.startsWith("http", ignoreCase = true)) {
                         val localCover = File(coverUrl)
                         if (localCover.exists() && localCover.length() > 50) {
                             return@withPermit localCover
@@ -256,6 +289,66 @@ object PdfThumbnailHelper {
         } finally {
             activeGenerations.remove(docId)
         }
+    }
+
+    /**
+     * Résout n'importe quelle référence média (fichier local, firestore://file/..., data:image/..., http...)
+     * vers un fichier local permanent pour un affichage rapide et hors-ligne.
+     */
+    suspend fun resolveRemoteMediaToFile(
+        context: Context,
+        ref: String?,
+        cacheSubDir: String = "scanned_media"
+    ): File? = withContext(Dispatchers.IO) {
+        val clean = ref?.trim() ?: return@withContext null
+        if (clean.isBlank()) return@withContext null
+
+        val directFile = File(clean)
+        if (clean.startsWith("/") && directFile.exists() && directFile.length() > 50) {
+            return@withContext directFile
+        }
+
+        val mediaDir = File(context.filesDir, cacheSubDir).apply {
+            if (!exists()) mkdirs()
+        }
+        val safeName = if (clean.startsWith("data:", ignoreCase = true)) {
+            "b64_${clean.length}_${clean.hashCode().toUInt()}"
+        } else {
+            clean
+                .removePrefix(FirebaseService.FIRESTORE_FILE_PREFIX)
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .takeLast(80)
+                .ifBlank { "media_${clean.hashCode().toUInt()}" }
+        }
+        val ext = if (clean.contains("webp", ignoreCase = true)) ".webp" else ".jpg"
+        val cachedFile = File(mediaDir, if (safeName.endsWith(ext)) safeName else "$safeName$ext")
+        if (cachedFile.exists() && cachedFile.length() > 50) {
+            return@withContext cachedFile
+        }
+
+        try {
+            val bytes: ByteArray? = when {
+                clean.startsWith("data:image", ignoreCase = true) && clean.contains("base64,") -> {
+                    Base64.decode(clean.substringAfter("base64,"), Base64.DEFAULT)
+                }
+                clean.startsWith(FirebaseService.FIRESTORE_FILE_PREFIX, ignoreCase = true) -> {
+                    FirebaseService(context).downloadStorageBytes(clean)
+                }
+                clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> {
+                    httpClient.newCall(Request.Builder().url(clean).build()).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.bytes() else null
+                    }
+                }
+                else -> null
+            }
+            if (bytes != null && bytes.size > 50) {
+                FileOutputStream(cachedFile).use { it.write(bytes); it.flush() }
+                if (cachedFile.exists() && cachedFile.length() > 50) return@withContext cachedFile
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "resolveRemoteMediaToFile warning for $clean: ${e.message}")
+        }
+        null
     }
 
     /**

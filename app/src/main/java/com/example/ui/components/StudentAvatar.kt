@@ -18,7 +18,11 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +47,7 @@ import java.io.File
  * Composant d'avatar élève universel et résilient.
  * Gère automatiquement :
  * - Les chemins de fichiers internes locaux (/data/user/0/.../avatar_xxx.jpg)
- * - Les URL Web distantes (Supabase Storage https://...)
+ * - Les références Firestore (firestore://file/...) et URL Web distantes (https://...)
  * - Les données Base64 (data:image/jpeg;base64,...)
  * - Le mode hors-ligne sans connexion
  * - L'affichage élégant des initiales si aucune photo n'est disponible
@@ -129,32 +133,38 @@ fun StudentAvatar(
                     )
                 }
                 !photoUri.isNullOrBlank() -> {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(photoUri)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = fullName ?: "Photo de profil",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape),
-                        contentScale = ContentScale.Crop
-                    )
+                    val isFirestoreRef = photoUri.startsWith("firestore://", ignoreCase = true)
+                    var resolvedRemoteFile by remember(photoUri) {
+                        mutableStateOf<File?>(null)
+                    }
+                    if (isFirestoreRef) {
+                        LaunchedEffect(photoUri) {
+                            resolvedRemoteFile = com.example.util.PdfThumbnailHelper.resolveRemoteMediaToFile(
+                                context,
+                                photoUri,
+                                cacheSubDir = "avatars"
+                            )
+                        }
+                    }
+                    val activeModel: Any? = if (isFirestoreRef) resolvedRemoteFile else photoUri
+                    if (activeModel != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(activeModel)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = fullName ?: "Photo de profil",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        StudentInitialsText(fullName = fullName, size = size)
+                    }
                 }
                 else -> {
-                    val initials = fullName
-                        ?.split(" ")
-                        ?.filter { it.isNotBlank() }
-                        ?.take(2)
-                        ?.mapNotNull { it.firstOrNull()?.uppercaseChar() }
-                        ?.joinToString("")
-
-                    Text(
-                        text = if (!initials.isNullOrBlank()) initials else "BF",
-                        color = Color.White,
-                        fontSize = (size.value * 0.32f).sp,
-                        fontWeight = FontWeight.Black
-                    )
+                    StudentInitialsText(fullName = fullName, size = size)
                 }
             }
         }
@@ -182,4 +192,21 @@ fun StudentAvatar(
             }
         }
     }
+}
+
+@Composable
+private fun StudentInitialsText(fullName: String?, size: Dp) {
+    val initials = fullName
+        ?.split(" ")
+        ?.filter { it.isNotBlank() }
+        ?.take(2)
+        ?.mapNotNull { it.firstOrNull()?.uppercaseChar() }
+        ?.joinToString("")
+
+    Text(
+        text = if (!initials.isNullOrBlank()) initials else "BF",
+        color = Color.White,
+        fontSize = (size.value * 0.32f).sp,
+        fontWeight = FontWeight.Black
+    )
 }

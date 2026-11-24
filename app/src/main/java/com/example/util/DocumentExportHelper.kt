@@ -33,12 +33,12 @@ object DocumentExportHelper {
                     return@launch
                 }
 
-                // Copy to clean export name
+                // Copy to clean sanitized export name
                 val exportDir = File(context.cacheDir, "exports")
                 if (!exportDir.exists()) exportDir.mkdirs()
 
-                val safeTitle = doc.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(35)
-                val exportFile = File(exportDir, "BiblioBF_${doc.gradeLevel}_${doc.subject}_$safeTitle.pdf")
+                val cleanName = PdfStorageManager.buildCleanPdfFileName(doc)
+                val exportFile = File(exportDir, cleanName)
                 localPdf.copyTo(exportFile, overwrite = true)
 
                 val uri: Uri = FileProvider.getUriForFile(
@@ -88,8 +88,8 @@ object DocumentExportHelper {
                             file = res.getOrNull()
                         }
                         if (file != null && file.exists()) {
-                            val safeTitle = doc.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-                            val exportFile = File(exportDir, "BiblioBF_${doc.gradeLevel}_${safeTitle}_${doc.id.takeLast(4)}.pdf")
+                            val baseClean = PdfStorageManager.buildCleanPdfFileName(doc).removeSuffix(".pdf")
+                            val exportFile = File(exportDir, "${baseClean}_${doc.id.takeLast(4)}.pdf")
                             file.copyTo(exportFile, overwrite = true)
                             val uri = FileProvider.getUriForFile(
                                 context,

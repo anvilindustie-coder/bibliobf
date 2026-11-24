@@ -3044,6 +3044,8 @@ fun AdminDashboardScreen(
         var editSchool by remember { mutableStateOf(targetUser.schoolName) }
         var editCity by remember { mutableStateOf(targetUser.city) }
         var editRole by remember { mutableStateOf(targetUser.role) }
+        var editNewPassword by remember { mutableStateOf("") }
+        var editPasswordError by remember { mutableStateOf<String?>(null) }
         var isSavingUser by remember { mutableStateOf(false) }
 
         AlertDialog(
@@ -3108,6 +3110,28 @@ fun AdminDashboardScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    OutlinedTextField(
+                        value = editNewPassword,
+                        onValueChange = {
+                            editNewPassword = it
+                            editPasswordError = null
+                        },
+                        label = { Text("Nouveau mot de passe (optionnel)") },
+                        placeholder = { Text("Laisser vide pour conserver l'actuel") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (!editPasswordError.isNullOrBlank()) {
+                        Text(
+                            text = editPasswordError ?: "",
+                            color = BibliobfRed,
+                            fontSize = 11.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3137,19 +3161,40 @@ fun AdminDashboardScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        val trimmedPass = editNewPassword.trim()
+                        if (trimmedPass.isNotEmpty() && trimmedPass.length < 4) {
+                            editPasswordError = "Le mot de passe doit contenir au moins 4 caractères."
+                            return@Button
+                        }
                         isSavingUser = true
                         coroutineScope.launch {
+                            val updatedPasswordHash = if (trimmedPass.isNotEmpty()) {
+                                try {
+                                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                                    digest.digest(trimmedPass.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+                                } catch (_: Exception) {
+                                    trimmedPass
+                                }
+                            } else {
+                                targetUser.password
+                            }
                             val updated = targetUser.copy(
                                 fullName = editName.trim(),
                                 gradeLevel = editGrade.trim(),
                                 schoolName = editSchool.trim(),
                                 city = editCity.trim(),
-                                role = editRole
+                                role = editRole,
+                                password = updatedPasswordHash
                             )
                             repository.adminUpdateStudent(updated)
                             isSavingUser = false
                             userToEdit = null
-                            snackbarHostState.showSnackbar("Profil de ${updated.fullName} mis à jour avec succès.")
+                            val msg = if (trimmedPass.isNotEmpty()) {
+                                "Profil et mot de passe de ${updated.fullName} mis à jour."
+                            } else {
+                                "Profil de ${updated.fullName} mis à jour avec succès."
+                            }
+                            snackbarHostState.showSnackbar(msg)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
@@ -3228,7 +3273,7 @@ fun AdminDashboardScreen(
             },
             text = {
                 Text(
-                    "Êtes-vous sûr de vouloir supprimer définitivement « ${doc.title} » ?\n\nCette action supprimera également le fichier PDF et la couverture associée du stockage Supabase."
+                    "Êtes-vous sûr de vouloir supprimer définitivement « ${doc.title} » ?\n\nCette action supprimera également le fichier PDF et la couverture associée de la base cloud Firestore."
                 )
             },
             confirmButton = {

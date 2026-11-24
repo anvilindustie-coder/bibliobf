@@ -786,4 +786,59 @@ object GradeMatcher {
         }
         return normalized
     }
+
+    /**
+     * Formate de manière compacte les libellés multi-classes (ex: "Terminale • Terminale A • Terminale D...")
+     * pour les badges de cartes et noms de fichiers sans déborder ni cacher la miniature.
+     */
+    fun formatCompactGradeBadge(rawGrade: String?): String {
+        val trimmed = rawGrade?.trim().orEmpty()
+        if (trimmed.isBlank()) return "Tous"
+
+        val segments = trimmed.split(SEGMENT_SPLIT_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        if (segments.isEmpty()) return "Tous"
+        if (segments.size == 1) {
+            val single = segments.first()
+            return if (single.length <= 20) single else single
+                .replace("Terminale", "Tle", ignoreCase = true)
+                .replace("Tous niveaux", "Tous", ignoreCase = true)
+                .take(20)
+                .trim()
+        }
+
+        val abbreviated = segments.map { seg ->
+            seg.replace("Terminale ", "Tle ", ignoreCase = true)
+                .replace("Terminale", "Tle", ignoreCase = true)
+                .replace("Tous niveaux", "Tous", ignoreCase = true)
+                .replace("Technique", "Tech", ignoreCase = true)
+        }
+
+        val tleCount = abbreviated.count { it.startsWith("Tle") }
+        val compact = if (tleCount >= 3) {
+            val series = abbreviated
+                .filter { it.startsWith("Tle") }
+                .map { it.removePrefix("Tle").trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            when {
+                series.size >= 3 -> "Tle ${series.take(2).joinToString("/")} (+${abbreviated.size - 2})"
+                series.isNotEmpty() -> "Tle ${series.joinToString("/")} (+${abbreviated.size - series.size})"
+                else -> "Tle (+${abbreviated.size - 1})"
+            }
+        } else {
+            val first = abbreviated[0]
+            val second = abbreviated.getOrNull(1)
+            val remaining = abbreviated.size - 2
+            when {
+                abbreviated.size == 2 && "$first • $second".length <= 18 -> "$first • $second"
+                abbreviated.size > 2 -> "$first (+${abbreviated.size - 1})"
+                else -> "$first (+1)"
+            }
+        }
+        return compact.take(22).trim()
+    }
 }

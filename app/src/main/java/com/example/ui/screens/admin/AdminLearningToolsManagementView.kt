@@ -676,7 +676,7 @@ fun AdminLearningToolsManagementView(
                     OutlinedTextField(
                         value = customImageUrl,
                         onValueChange = { customImageUrl = it },
-                        label = { Text("Ou URL d'image (Web / Supabase Storage)") },
+                        label = { Text("Ou URL d'image (Web HTTPS)") },
                         placeholder = { Text("https://.../mon_illustration.png") },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)

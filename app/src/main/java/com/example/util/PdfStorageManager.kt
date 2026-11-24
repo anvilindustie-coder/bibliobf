@@ -16,8 +16,8 @@ import android.provider.MediaStore
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.Log
+import com.example.data.firebase.FirebaseService
 import com.example.data.model.DocumentEntity
-import com.example.data.supabase.SupabaseService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -146,24 +146,75 @@ object PdfStorageManager {
     }
 
     /**
+     * Nettoie l'affichage d'un titre de document PDF (supprime les extensions .pdf techniques superflues).
+     */
+    fun formatDisplayTitle(rawTitle: String?): String {
+        val trimmed = rawTitle?.trim().orEmpty()
+        if (trimmed.isBlank()) return "Document"
+        val withoutExt = trimmed.replace(Regex("""\.pdf$""", RegexOption.IGNORE_CASE), "").trim()
+        return withoutExt.ifBlank { trimmed }
+    }
+
+    /**
+     * Nettoie un segment de nom de fichier en conservant les lettres accentuées et espaces lisibles
+     * tout en supprimant les caractères interdits par les systèmes de fichiers et MediaStore.
+     */
+    fun sanitizeReadableSegment(raw: String?, maxLen: Int): String {
+        val cleaned = raw.orEmpty()
+            .replace(Regex("""\.pdf$""", RegexOption.IGNORE_CASE), "")
+            .replace('/', '-')
+            .replace('\\', '-')
+            .replace('•', ' ')
+            .replace(Regex("""[:*?"<>|\r\n\t]"""), " ")
+            .replace('_', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '.', '-')
+        return if (cleaned.length <= maxLen) cleaned else cleaned.take(maxLen).trimEnd(' ', '.', '-')
+    }
+
+    /**
+     * Construit un nom de fichier PDF propre, lisible et sans caractères invalides pour Downloads, partage et lecteurs externes.
+     */
+    fun buildCleanPdfFileName(doc: DocumentEntity): String {
+        val cleanTitle = sanitizeReadableSegment(formatDisplayTitle(doc.title), 55).ifBlank { "Document" }
+        val compactGrade = sanitizeReadableSegment(GradeMatcher.formatCompactGradeBadge(doc.gradeLevel), 22)
+        val suffix = if (compactGrade.isNotBlank() && !cleanTitle.contains(compactGrade, ignoreCase = true)) {
+            " ($compactGrade)"
+        } else ""
+        return "BiblioBF - ${cleanTitle}${suffix}.pdf"
+    }
+
+    /**
      * Saves the PDF file directly to the device's public Download folder (BiblioBF directory)
-     * so it is visible in the user's File Manager and Downloads application.
+     * so it is visible in the user's File Manager and Downloads application without duplicates.
      */
     fun savePdfToPublicDownloads(context: Context, doc: DocumentEntity, sourceFile: File): Uri? {
         try {
             if (!sourceFile.exists() || sourceFile.length() < 10) return null
-            val safeSubject = doc.subject.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(15)
-            val safeTitle = doc.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-            val fileName = "BiblioBF_${doc.gradeLevel}_${safeSubject}_$safeTitle.pdf"
+            val fileName = buildCleanPdfFileName(doc)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                // Évite les doublons "(1).pdf", "(2).pdf" si le même fichier propre existe déjà
+                val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.MediaColumns.SIZE)
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                val selectionArgs = arrayOf(fileName, "%${Environment.DIRECTORY_DOWNLOADS}/BiblioBF%")
+                resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, selectionArgs, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val existingId = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+                        val existingSize = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE))
+                        if (existingSize == sourceFile.length()) {
+                            return Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, existingId.toString())
+                        }
+                    }
+                }
+
                 val contentValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
                     put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/BiblioBF")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
-                val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
                 if (uri != null) {
                     resolver.openOutputStream(uri)?.use { out ->
@@ -175,7 +226,7 @@ object PdfStorageManager {
                     contentValues.clear()
                     contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     resolver.update(uri, contentValues, null, null)
-                    Log.d(TAG, "PDF saved to Public Downloads via MediaStore: $uri")
+                    Log.d(TAG, "PDF saved to Public Downloads via MediaStore: $fileName -> $uri")
                     return uri
                 }
             } else {
@@ -183,8 +234,10 @@ object PdfStorageManager {
                 val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "BiblioBF")
                 if (!publicDir.exists()) publicDir.mkdirs()
                 val destFile = File(publicDir, fileName)
-                sourceFile.copyTo(destFile, overwrite = true)
-                MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf("application/pdf"), null)
+                if (!destFile.exists() || destFile.length() != sourceFile.length()) {
+                    sourceFile.copyTo(destFile, overwrite = true)
+                    MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf("application/pdf"), null)
+                }
                 Log.d(TAG, "PDF saved to legacy public directory: ${destFile.absolutePath}")
                 return Uri.fromFile(destFile)
             }
@@ -195,7 +248,7 @@ object PdfStorageManager {
     }
 
     /**
-     * Downloads real PDF file from Supabase Storage or loads from local cache.
+     * Downloads real PDF file from Firebase Storage / direct URL or loads from local cache.
      * If network is unavailable or remote download fails, seamlessly generates standard vector PDF with 100% reliability.
      */
     suspend fun downloadOrLoadPdf(
@@ -222,121 +275,98 @@ object PdfStorageManager {
             val targetFile = File(downloadDir, "${cleanId}.pdf")
             val tempFile = File(downloadDir, "temp_${cleanId}_${System.currentTimeMillis()}.pdf")
 
-            // 2. Build candidate remote download URLs
+            // 2. Try direct remote download URLs (Firebase Storage download URLs or external URLs)
             val candidateUrls = buildCandidateUrls(doc)
             var downloadSucceeded = false
 
             if (candidateUrls.isNotEmpty()) {
                 for (candidateUrl in candidateUrls) {
-                    val headerCombos = listOf(
-                        mapOf("apikey" to SupabaseService.SUPABASE_ANON_KEY, "Authorization" to "Bearer ${SupabaseService.SUPABASE_ANON_KEY}"),
-                        mapOf("apikey" to SupabaseService.SUPABASE_ANON_KEY),
-                        emptyMap<String, String>()
-                    )
+                    try {
+                        onProgress(0.2f)
+                        val reqBuilder = Request.Builder()
+                            .url(candidateUrl)
+                            .addHeader("User-Agent", "BiblioBF-Android-Client")
 
-                    for (headers in headerCombos) {
-                        try {
-                            onProgress(0.2f)
-                            val reqBuilder = Request.Builder().url(candidateUrl)
-                            for ((k, v) in headers) {
-                                reqBuilder.addHeader(k, v)
-                            }
-                            reqBuilder.addHeader("User-Agent", "BiblioBF-Android-Client")
-
-                            client.newCall(reqBuilder.build()).execute().use { response ->
-                                if (response.isSuccessful) {
-                                    val body = response.body
-                                    if (body != null) {
-                                        val contentLength = body.contentLength()
-                                        val inputStream = body.byteStream()
-                                        val outputStream = FileOutputStream(tempFile)
-                                        try {
-                                            val buffer = ByteArray(16 * 1024)
-                                            var bytesRead: Int
-                                            var totalRead = 0L
-                                            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                                                outputStream.write(buffer, 0, bytesRead)
-                                                totalRead += bytesRead
-                                                if (contentLength > 0) {
-                                                    val progress = (totalRead.toFloat() / contentLength).coerceIn(0.2f, 0.95f)
-                                                    onProgress(progress)
-                                                }
+                        client.newCall(reqBuilder.build()).execute().use { response ->
+                            if (response.isSuccessful) {
+                                val body = response.body
+                                if (body != null) {
+                                    val contentLength = body.contentLength()
+                                    val inputStream = body.byteStream()
+                                    val outputStream = FileOutputStream(tempFile)
+                                    try {
+                                        val buffer = ByteArray(16 * 1024)
+                                        var bytesRead: Int
+                                        var totalRead = 0L
+                                        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                                            outputStream.write(buffer, 0, bytesRead)
+                                            totalRead += bytesRead
+                                            if (contentLength > 0) {
+                                                val progress = (totalRead.toFloat() / contentLength).coerceIn(0.2f, 0.95f)
+                                                onProgress(progress)
                                             }
-                                            outputStream.flush()
-                                        } finally {
-                                            try { outputStream.close() } catch (_: Exception) {}
-                                            try { inputStream.close() } catch (_: Exception) {}
                                         }
+                                        outputStream.flush()
+                                    } finally {
+                                        try { outputStream.close() } catch (_: Exception) {}
+                                        try { inputStream.close() } catch (_: Exception) {}
+                                    }
 
-                                        if (tempFile.exists() && tempFile.length() > 50 && isPdfValid(tempFile)) {
-                                            if (targetFile.exists()) targetFile.delete()
-                                            if (tempFile.renameTo(targetFile)) {
-                                                downloadSucceeded = true
-                                            } else {
-                                                tempFile.copyTo(targetFile, overwrite = true)
-                                                tempFile.delete()
-                                                downloadSucceeded = true
-                                            }
+                                    if (tempFile.exists() && tempFile.length() > 50 && isPdfValid(tempFile)) {
+                                        if (targetFile.exists()) targetFile.delete()
+                                        if (tempFile.renameTo(targetFile)) {
+                                            downloadSucceeded = true
+                                        } else {
+                                            tempFile.copyTo(targetFile, overwrite = true)
+                                            tempFile.delete()
+                                            downloadSucceeded = true
                                         }
                                     }
                                 }
                             }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Candidate download failed for $candidateUrl: ${e.message}")
-                        } finally {
-                            if (!downloadSucceeded && tempFile.exists()) {
-                                try { tempFile.delete() } catch (_: Exception) {}
-                            }
                         }
-                        if (downloadSucceeded) break
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Candidate download failed for $candidateUrl: ${e.message}")
+                    } finally {
+                        if (!downloadSucceeded && tempFile.exists()) {
+                            try { tempFile.delete() } catch (_: Exception) {}
+                        }
                     }
                     if (downloadSucceeded) break
                 }
             }
 
-            // 2.5 Try signed URL from SupabaseService if not succeeded
+            // 2.5 Try free Firestore chunk storage download (doc.pdfUrl firestore://file/... or pdf_<docId>)
             if (!downloadSucceeded) {
                 try {
-                    val supabase = SupabaseService(context)
-                    val rawUrl = doc.pdfUrl ?: ""
-                    val path = if (rawUrl.contains("documents/")) rawUrl.substringAfter("documents/") else "${doc.id}.pdf"
-                    val signedUrl = supabase.getSignedStorageUrl("documents", path)
-                    if (!signedUrl.isNullOrBlank()) {
-                        val request = Request.Builder().url(signedUrl).build()
-                        val response = client.newCall(request).execute()
-                        if (response.isSuccessful) {
-                            response.body?.bytes()?.let { bytes ->
-                                if (bytes.size > 50) {
-                                    val recovered = saveLocalPdfBytes(context, doc.id, bytes)
-                                    if (isPdfValid(recovered)) {
-                                        downloadSucceeded = true
-                                    }
-                                }
+                    onProgress(0.45f)
+                    val firebase = FirebaseService(context)
+                    val rawUrl = doc.pdfUrl?.trim().orEmpty()
+                    val storagePaths = buildList {
+                        if (rawUrl.isNotBlank() && !rawUrl.startsWith("http", ignoreCase = true)) {
+                            add(rawUrl)
+                        }
+                        add("pdf_$cleanId")
+                        val rawDocId = doc.id.trim().removeSuffix(".pdf")
+                        if (rawDocId.isNotBlank()) add("pdf_$rawDocId")
+                    }.distinct()
+
+                    for (storagePath in storagePaths) {
+                        val fbBytes = firebase.downloadStorageBytes(storagePath)
+                        if (fbBytes != null && fbBytes.size > 50) {
+                            val recovered = saveLocalPdfBytes(context, doc.id, fbBytes)
+                            if (isPdfValid(recovered)) {
+                                downloadSucceeded = true
+                                break
                             }
                         }
                     }
-                } catch (signedEx: Exception) {
-                    Log.w(TAG, "Signed URL download failed: ${signedEx.message}")
+                } catch (fbEx: Exception) {
+                    Log.w(TAG, "Firestore chunked PDF download failed: ${fbEx.message}")
                 }
             }
 
-            // 3. Database Raw Bytes Fallback
-            if (!downloadSucceeded) {
-                try {
-                    val supabase = SupabaseService(context)
-                    val dbBytes = supabase.fetchDocumentFileBytes(doc.id)
-                    if (dbBytes != null && dbBytes.size > 50) {
-                        val recoveredFile = saveLocalPdfBytes(context, doc.id, dbBytes)
-                        if (isPdfValid(recoveredFile)) {
-                            downloadSucceeded = true
-                        }
-                    }
-                } catch (dbEx: Exception) {
-                    Log.w(TAG, "Database PDF recovery failed: ${dbEx.message}")
-                }
-            }
-
-            // 4. Guaranteed Native Vector PDF Fallback: If network is offline or file is not in Supabase,
+            // 3. Guaranteed Native Vector PDF Fallback: If network is offline or file is not in Storage,
             // render a complete native PDF so the document can ALWAYS be opened and read in-app.
             if (!downloadSucceeded) {
                 val fallbackOk = createEducationalPdfFallback(context, doc, targetFile)
@@ -386,60 +416,76 @@ object PdfStorageManager {
 
             val urls = buildList {
                 val raw = remoteUrl?.trim()
-                if (!raw.isNullOrBlank()) {
-                    if (raw.startsWith("http", ignoreCase = true)) {
-                        add(raw)
-                        if (raw.contains("supabase.co/storage/v1/object/")) {
-                            val afterObject = raw.substringAfter("supabase.co/storage/v1/object/")
-                            val cleanAfterObject = afterObject.removePrefix("public/").removePrefix("authenticated/")
-                            add("https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/$cleanAfterObject")
-                        }
-                    } else {
-                        add("https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/documents/${raw.trimStart('/')}")
-                    }
+                if (!raw.isNullOrBlank() && raw.startsWith("http", ignoreCase = true)) {
+                    add(raw)
                 }
-                add("https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/documents/$cleanKey.pdf")
             }.distinct()
 
-            val headerCombos = listOf(
-                mapOf("apikey" to SupabaseService.SUPABASE_ANON_KEY, "Authorization" to "Bearer ${SupabaseService.SUPABASE_ANON_KEY}"),
-                mapOf("apikey" to SupabaseService.SUPABASE_ANON_KEY),
-                emptyMap()
-            )
-
             for (candidateUrl in urls) {
-                for (headers in headerCombos) {
-                    try {
-                        onProgress(0.25f)
-                        val reqBuilder = Request.Builder().url(candidateUrl)
-                        for ((k, v) in headers) reqBuilder.addHeader(k, v)
-                        reqBuilder.addHeader("User-Agent", "BiblioBF-Android-Client")
-                        client.newCall(reqBuilder.build()).execute().use { response ->
-                            if (response.isSuccessful) {
-                                val bytes = response.body?.bytes()
-                                if (bytes != null && bytes.size > 50) {
-                                    FileOutputStream(tempFile).use { it.write(bytes) }
-                                    if (isPdfValid(tempFile)) {
-                                        if (targetFile.exists()) targetFile.delete()
-                                        if (!tempFile.renameTo(targetFile)) {
-                                            tempFile.copyTo(targetFile, overwrite = true)
-                                            tempFile.delete()
-                                        }
-                                        onProgress(1.0f)
-                                        return@withContext Result.success(targetFile)
+                try {
+                    onProgress(0.25f)
+                    val reqBuilder = Request.Builder()
+                        .url(candidateUrl)
+                        .addHeader("User-Agent", "BiblioBF-Android-Client")
+                    client.newCall(reqBuilder.build()).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val bytes = response.body?.bytes()
+                            if (bytes != null && bytes.size > 50) {
+                                FileOutputStream(tempFile).use { it.write(bytes) }
+                                if (isPdfValid(tempFile)) {
+                                    if (targetFile.exists()) targetFile.delete()
+                                    if (!tempFile.renameTo(targetFile)) {
+                                        tempFile.copyTo(targetFile, overwrite = true)
+                                        tempFile.delete()
                                     }
+                                    onProgress(1.0f)
+                                    return@withContext Result.success(targetFile)
                                 }
                             }
                         }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Corrigé PDF download attempt failed for $candidateUrl: ${e.message}")
-                    } finally {
-                        if (tempFile.exists()) {
-                            try { tempFile.delete() } catch (_: Exception) {}
-                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Corrigé PDF download attempt failed for $candidateUrl: ${e.message}")
+                } finally {
+                    if (tempFile.exists()) {
+                        try { tempFile.delete() } catch (_: Exception) {}
                     }
                 }
             }
+
+            // Fallback: Firestore chunked download
+            try {
+                onProgress(0.55f)
+                val firebase = FirebaseService(context)
+                val storageCandidates = buildList {
+                    val raw = remoteUrl?.trim()
+                    if (!raw.isNullOrBlank() && !raw.startsWith("http", ignoreCase = true)) {
+                        add(raw)
+                    }
+                    add("pdf_$cleanKey")
+                    add(cleanKey)
+                }.distinct()
+
+                for (path in storageCandidates) {
+                    val fbBytes = firebase.downloadStorageBytes(path)
+                    if (fbBytes != null && fbBytes.size > 50) {
+                        FileOutputStream(tempFile).use { it.write(fbBytes) }
+                        if (isPdfValid(tempFile)) {
+                            if (targetFile.exists()) targetFile.delete()
+                            if (!tempFile.renameTo(targetFile)) {
+                                tempFile.copyTo(targetFile, overwrite = true)
+                                tempFile.delete()
+                            }
+                            onProgress(1.0f)
+                            return@withContext Result.success(targetFile)
+                        }
+                        if (tempFile.exists()) tempFile.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Firestore chunked corrigé download failed: ${e.message}")
+            }
+
             Result.failure(Exception("Le fichier PDF du corrigé est introuvable."))
         } catch (e: Exception) {
             Log.e(TAG, "Error in downloadOrLoadPdfByKey", e)
@@ -647,23 +693,10 @@ object PdfStorageManager {
     fun buildCandidateUrls(doc: DocumentEntity): List<String> {
         val urls = mutableListOf<String>()
         val rawUrl = doc.pdfUrl?.trim()
-        val cleanDocId = sanitizeDocId(doc.id)
 
-        if (!rawUrl.isNullOrBlank()) {
-            if (rawUrl.startsWith("http", ignoreCase = true)) {
-                urls.add(rawUrl)
-                if (rawUrl.contains("supabase.co/storage/v1/object/")) {
-                    val afterObject = rawUrl.substringAfter("supabase.co/storage/v1/object/")
-                    val cleanAfterObject = afterObject.removePrefix("public/").removePrefix("authenticated/")
-                    urls.add("https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/$cleanAfterObject")
-                }
-            } else {
-                val cleanPath = rawUrl.trimStart('/')
-                urls.add("https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/documents/$cleanPath")
-            }
+        if (!rawUrl.isNullOrBlank() && rawUrl.startsWith("http", ignoreCase = true)) {
+            urls.add(rawUrl)
         }
-
-        urls.add("https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/documents/${cleanDocId}.pdf")
         return urls.distinct()
     }
 

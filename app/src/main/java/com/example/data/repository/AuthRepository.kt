@@ -23,7 +23,7 @@ class AuthRepository(
     private val userDao: UserDao,
     private val context: Context,
     val firebaseService: FirebaseService = FirebaseService(context),
-    val supabaseService: SupabaseService = SupabaseService(context)
+    val supabaseService: SupabaseService? = null
 ) {
     private val prefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
     private val legacyPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
@@ -225,17 +225,11 @@ class AuthRepository(
     }
 
     private suspend fun syncToBothCloudsBestEffort(user: UserEntity): Boolean {
-        val supaOk = try {
-            supabaseService.syncProfile(user)
-        } catch (_: Throwable) {
-            false
-        }
-        val fireOk = try {
+        return try {
             firebaseService.syncUserToFirestore(user)
         } catch (_: Throwable) {
             false
         }
-        return supaOk || fireOk
     }
 
     private fun setCurrentUserId(id: String?) {
@@ -302,24 +296,23 @@ class AuthRepository(
     // GOOGLE ONE-TAP LOGIN (REAL OAUTH VIA SUPABASE)
     // -------------------------------------------------------------
     suspend fun signInWithGoogleToken(idToken: String, displayName: String?, photoUrl: String?): Result<UserEntity> = withContext(Dispatchers.IO) {
-        // 1. Authenticate with Supabase using the Google ID Token
-        val authResult = supabaseService.signInWithIdToken(idToken)
+        // 1. Authenticate with Firebase Auth using the Google ID Token
+        val authResult = firebaseService.signInWithGoogleIdToken(idToken)
         if (authResult.isFailure) {
             return@withContext Result.failure(authResult.exceptionOrNull() ?: Exception("Échec de l'authentification Google"))
         }
 
-        val (rawUid, email) = authResult.getOrThrow()
-        val uid = if (rawUid.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) rawUid else java.util.UUID.randomUUID().toString()
-        val cleanEmail = email.trim().lowercase()
-        val cleanName = displayName?.trim()?.ifBlank { cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() } } 
+        val (rawUid, tokenEmail) = authResult.getOrThrow()
+        val uid = rawUid.ifBlank { java.util.UUID.randomUUID().toString() }
+        val cleanEmail = tokenEmail.trim().lowercase()
+        val cleanName = displayName?.trim()?.ifBlank { cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() } }
             ?: cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
 
         // 2. Check local DB first
-        val existingLocal = userDao.getUserByEmail(cleanEmail)
+        val existingLocal = if (cleanEmail.isNotBlank()) userDao.getUserByEmail(cleanEmail) else userDao.getUserDirect(uid)
         if (existingLocal != null) {
             val remoteMerge = try {
-                supabaseService.fetchProfile(existingLocal.id)
-                    ?: firebaseService.fetchUserFromFirestore(existingLocal.id)
+                firebaseService.fetchUserFromFirestore(existingLocal.id)
             } catch (_: Throwable) {
                 null
             }
@@ -332,36 +325,35 @@ class AuthRepository(
             return@withContext Result.success(merged)
         }
 
-        // 3. Check Supabase profile + merge Firestore metadata if present
-        val existingSupabase = supabaseService.fetchProfile(cleanEmail)
-        if (existingSupabase != null) {
-            val existingFire = try {
-                firebaseService.fetchUserFromFirestore(existingSupabase.id)
-                    ?: firebaseService.fetchUserFromFirestore(cleanEmail)
-            } catch (_: Throwable) {
-                null
-            }
-            val merged = mergeCloudUserAcademicFields(existingSupabase, existingFire)
-            userDao.insertUser(merged)
-            restoreRestoredStudyStatsIfNeeded(merged.id)
-            setCurrentUserId(merged.id)
-            recordFreshAuthSession(merged.id, isNewUser = false)
-            syncToBothCloudsBestEffort(merged)
-            return@withContext Result.success(merged)
+        // 3. Check remote Firestore (by UID or email)
+        val existingRemote = try {
+            firebaseService.fetchUserFromFirestore(uid)
+                ?: if (cleanEmail.isNotBlank()) firebaseService.fetchUserFromFirestore(cleanEmail) else null
+        } catch (_: Throwable) {
+            null
         }
-
-        // 4. Check remote Firestore (fallback/migration)
-        val existingRemote = firebaseService.fetchUserFromFirestore(cleanEmail)
         if (existingRemote != null) {
-            userDao.insertUser(existingRemote)
-            restoreRestoredStudyStatsIfNeeded(existingRemote.id)
-            setCurrentUserId(existingRemote.id)
-            recordFreshAuthSession(existingRemote.id, isNewUser = false)
-            syncToBothCloudsBestEffort(existingRemote)
-            return@withContext Result.success(existingRemote)
+            var localPhotoPath = existingRemote.profilePhotoUri
+            if (!existingRemote.profilePhotoUri.isNullOrBlank()) {
+                val restoredFile = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(
+                    context,
+                    existingRemote.id,
+                    existingRemote.profilePhotoUri
+                )
+                if (restoredFile != null) {
+                    localPhotoPath = restoredFile.absolutePath
+                }
+            }
+            val savedRemote = existingRemote.copy(profilePhotoUri = localPhotoPath)
+            userDao.insertUser(savedRemote)
+            restoreRestoredStudyStatsIfNeeded(savedRemote.id)
+            setCurrentUserId(savedRemote.id)
+            recordFreshAuthSession(savedRemote.id, isNewUser = false)
+            syncToBothCloudsBestEffort(savedRemote)
+            return@withContext Result.success(savedRemote)
         }
 
-        // 5. New User creation -> Needs profile setup
+        // 4. New User creation -> Needs profile setup
         val newUser = UserEntity(
             id = uid,
             email = cleanEmail,
@@ -373,15 +365,14 @@ class AuthRepository(
             preferredSubjects = "",
             profilePhotoUri = photoUrl,
             role = "USER",
-            isVerified = true, // Google emails are verified
+            isVerified = true,
             isProfileCompleted = false
         )
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
         recordFreshAuthSession(uid, isNewUser = true)
 
-        // Automatically sync to Supabase & Firestore
-        supabaseService.syncProfile(newUser)
+        // Automatically sync to Firestore
         firebaseService.syncUserToFirestore(newUser)
 
         Result.success(newUser)
@@ -450,9 +441,9 @@ class AuthRepository(
             }
         }
 
-        // 2. Check if user exists in Supabase or Firestore Cloud
+        // 2. Check if user exists in Firestore Cloud
         val existingCloud = try {
-            supabaseService.fetchProfileByName(cleanName) ?: firebaseService.fetchUserFromFirestore(cleanName)
+            firebaseService.fetchUserFromFirestore(cleanName)
         } catch (_: Throwable) {
             null
         }
@@ -517,7 +508,10 @@ class AuthRepository(
             secretAnswerHash = if (cleanQuestion.isNotBlank() && cleanAnswer.isNotBlank()) hashSecretAnswer(cleanAnswer) else ""
         )
 
-        // Sync to Supabase & Firestore Cloud (succeed if either cloud accepts even on weak link)
+        // Establish FirebaseAuth session best-effort and sync profile to Firestore Cloud
+        try {
+            firebaseService.ensureFirebaseAuthSession(cleanEmail, cleanPass)
+        } catch (_: Throwable) {}
         val syncSuccess = syncToBothCloudsBestEffort(newUser)
 
         if (!syncSuccess) {
@@ -571,16 +565,18 @@ class AuthRepository(
         if (localUser != null) {
             if (localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass) {
                 val online = NetworkHelper.isOnline(context)
-                val remoteSupabase = if (online) try {
-                    supabaseService.fetchProfile(localUser.id) ?: supabaseService.fetchProfileByName(cleanName)
-                } catch (_: Throwable) { null } else null
+                if (online && localUser.email.contains("@")) {
+                    try {
+                        firebaseService.ensureFirebaseAuthSession(localUser.email, cleanPass)
+                    } catch (_: Throwable) {}
+                }
                 val remoteFire = if (online) try {
                     firebaseService.fetchUserFromFirestore(localUser.id)
                         ?: firebaseService.fetchUserFromFirestore(cleanName)
                 } catch (_: Throwable) { null } else null
 
                 val updatedUser = mergeCloudUserAcademicFields(
-                    mergeCloudUserAcademicFields(localUser.copy(password = hashed), remoteSupabase),
+                    localUser.copy(password = hashed),
                     remoteFire
                 )
                 userDao.insertUser(updatedUser)
@@ -602,38 +598,31 @@ class AuthRepository(
             )
         }
 
-        // 2. Query Supabase + Firestore Cloud by name (e.g. connecting from another phone or after reinstall)
-        val supabaseUser = try {
-            supabaseService.fetchProfileByName(cleanName)
+        // 2. Query Firestore Cloud by name (e.g. connecting from another phone or after reinstall)
+        val cloudCandidates = try {
+            firebaseService.fetchUsersByNameFromFirestore(cleanName)
         } catch (_: Throwable) {
-            null
-        }
-        val firestoreUser = try {
-            if (supabaseUser != null) {
-                firebaseService.fetchUserFromFirestore(supabaseUser.id)
-                    ?: firebaseService.fetchUserFromFirestore(cleanName)
-            } else {
-                firebaseService.fetchUserFromFirestore(cleanName)
-            }
-        } catch (_: Throwable) {
-            null
-        }
-        val cloudUser = when {
-            supabaseUser != null && firestoreUser != null -> mergeCloudUserAcademicFields(supabaseUser, firestoreUser)
-            supabaseUser != null -> supabaseUser
-            else -> firestoreUser
+            emptyList()
         }
 
-        if (cloudUser != null) {
-            if (cloudUser.password.isBlank() || cloudUser.password == hashed || cloudUser.password == cleanPass) {
-                var localPhotoPath = cloudUser.profilePhotoUri
-                if (!cloudUser.profilePhotoUri.isNullOrBlank()) {
-                    val restoredFile = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(context, cloudUser.id, cloudUser.profilePhotoUri)
+        if (cloudCandidates.isNotEmpty()) {
+            val matchedCloudUser = cloudCandidates.firstOrNull { candidate ->
+                candidate.password.isBlank() || candidate.password == hashed || candidate.password == cleanPass
+            }
+            if (matchedCloudUser != null) {
+                val hydratedCloud = try {
+                    firebaseService.fetchUserFromFirestore(matchedCloudUser.id) ?: matchedCloudUser
+                } catch (_: Throwable) {
+                    matchedCloudUser
+                }
+                var localPhotoPath = hydratedCloud.profilePhotoUri
+                if (!hydratedCloud.profilePhotoUri.isNullOrBlank()) {
+                    val restoredFile = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(context, hydratedCloud.id, hydratedCloud.profilePhotoUri)
                     if (restoredFile != null) {
                         localPhotoPath = restoredFile.absolutePath
                     }
                 }
-                val userToSave = cloudUser.copy(
+                val userToSave = hydratedCloud.copy(
                     password = hashed,
                     isProfileCompleted = true,
                     profilePhotoUri = localPhotoPath
@@ -671,21 +660,28 @@ class AuthRepository(
             return@withContext Result.success(localWithQuestion)
         }
 
-        // 2. Query Supabase & Firestore Cloud if online
+        // 2. Query Firestore Cloud if online (checking all homonyms)
         if (NetworkHelper.isOnline(context)) {
-            val cloudUser = try {
-                supabaseService.fetchProfileByName(cleanName)
-                    ?: firebaseService.fetchUserFromFirestore(cleanName)
+            val cloudMatches = try {
+                firebaseService.fetchUsersByNameFromFirestore(cleanName)
             } catch (_: Exception) {
-                null
+                emptyList()
             }
-            if (cloudUser != null) {
-                if (cloudUser.secretQuestion.isNotBlank() && cloudUser.secretAnswerHash.isNotBlank()) {
-                    userDao.insertUser(cloudUser)
-                    return@withContext Result.success(cloudUser)
+            val cloudWithQuestion = cloudMatches.firstOrNull {
+                it.secretQuestion.isNotBlank() && it.secretAnswerHash.isNotBlank()
+            }
+            if (cloudWithQuestion != null) {
+                val hydrated = try {
+                    firebaseService.fetchUserFromFirestore(cloudWithQuestion.id) ?: cloudWithQuestion
+                } catch (_: Throwable) {
+                    cloudWithQuestion
                 }
+                userDao.insertUser(hydrated)
+                return@withContext Result.success(hydrated)
+            }
+            if (cloudMatches.isNotEmpty()) {
                 return@withContext Result.failure(
-                    Exception("Ce compte n'a pas encore configuré de question secrète. Connectez-vous d'abord ou ajoutez-la dans Paramètres > Sécurité du compte.")
+                    Exception("Ce compte n'a pas encore configuré de question secrète. Connectez-vous d'abord ou ajoutez-la dans Paramètres > Sécurité du compte (ou demandez une réinitialisation à l'administrateur).")
                 )
             }
         } else if (localMatches.isNotEmpty()) {
@@ -809,10 +805,14 @@ class AuthRepository(
             val matches = localUser.password.isBlank() || localUser.password == hashed || localUser.password == cleanPass
             if (matches) {
                 val online = NetworkHelper.isOnline(context)
-                val remoteSupa = if (online) try { supabaseService.fetchProfile(localUser.id) } catch (_: Throwable) { null } else null
+                if (online) {
+                    try {
+                        firebaseService.ensureFirebaseAuthSession(cleanEmail, cleanPass)
+                    } catch (_: Throwable) {}
+                }
                 val remoteFire = if (online) try { firebaseService.fetchUserFromFirestore(localUser.id) } catch (_: Throwable) { null } else null
                 val updatedUser = mergeCloudUserAcademicFields(
-                    mergeCloudUserAcademicFields(localUser.copy(password = hashed), remoteSupa),
+                    localUser.copy(password = hashed),
                     remoteFire
                 )
                 userDao.insertUser(updatedUser)
@@ -832,25 +832,15 @@ class AuthRepository(
             )
         }
 
-        // 2. Check Supabase profile table + merge Firestore
-        val supabaseProfile = try { supabaseService.fetchProfile(cleanEmail) } catch (_: Throwable) { null }
-        val firestoreProfile = try {
-            if (supabaseProfile != null) {
-                firebaseService.fetchUserFromFirestore(supabaseProfile.id)
-                    ?: firebaseService.fetchUserFromFirestore(cleanEmail)
-            } else {
-                firebaseService.fetchUserFromFirestore(cleanEmail)
-            }
-        } catch (_: Throwable) { null }
-        val cloudProfile = when {
-            supabaseProfile != null && firestoreProfile != null -> mergeCloudUserAcademicFields(supabaseProfile, firestoreProfile)
-            supabaseProfile != null -> supabaseProfile
-            else -> firestoreProfile
-        }
+        // 2. Check Firestore profile
+        val cloudProfile = try { firebaseService.fetchUserFromFirestore(cleanEmail) } catch (_: Throwable) { null }
 
         if (cloudProfile != null) {
             val matches = cloudProfile.password.isBlank() || cloudProfile.password == hashed || cloudProfile.password == cleanPass
             if (matches) {
+                try {
+                    firebaseService.ensureFirebaseAuthSession(cleanEmail, cleanPass)
+                } catch (_: Throwable) {}
                 var localPhotoPath = cloudProfile.profilePhotoUri
                 if (!cloudProfile.profilePhotoUri.isNullOrBlank()) {
                     val restored = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(context, cloudProfile.id, cloudProfile.profilePhotoUri)
@@ -873,11 +863,11 @@ class AuthRepository(
             }
         }
 
-        // 3. Try Supabase Auth
-        val supabaseResult = supabaseService.signInWithEmail(cleanEmail, cleanPass)
-        if (supabaseResult.isSuccess) {
-            val (rawUid, _) = supabaseResult.getOrThrow()
-            val uid = if (rawUid.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) rawUid else java.util.UUID.randomUUID().toString()
+        // 3. Try Firebase Auth directly
+        val firebaseResult = firebaseService.signInWithEmail(cleanEmail, cleanPass)
+        if (firebaseResult.isSuccess) {
+            val fbUser = firebaseResult.getOrNull()
+            val uid = fbUser?.uid?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
 
             val newUser = UserEntity(
                 id = uid,
@@ -931,7 +921,9 @@ class AuthRepository(
                 UserAlreadyExistsException(cleanName, "Un compte existe déjà avec l'adresse $cleanEmail. Veuillez vous connecter.")
             )
         }
-        val existingCloud = supabaseService.fetchProfile(cleanEmail)
+        val existingCloud = try {
+            firebaseService.fetchUserFromFirestore(cleanEmail)
+        } catch (_: Throwable) { null }
         if (existingCloud != null) {
             userDao.insertUser(existingCloud)
             return@withContext Result.failure(
@@ -939,10 +931,9 @@ class AuthRepository(
             )
         }
 
-        val uid = java.util.UUID.randomUUID().toString()
-
-        // Try Supabase Auth SignUp in background
-        supabaseService.signUpWithEmail(cleanEmail, pass, cleanName)
+        // Try Firebase Auth SignUp
+        val fbSignUp = firebaseService.signUpWithEmail(cleanEmail, pass)
+        val uid = fbSignUp.getOrNull()?.uid?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
 
         val newUser = UserEntity(
             id = uid,
@@ -983,7 +974,6 @@ class AuthRepository(
         val updated = current.copy(isProfileCompleted = true)
         userDao.insertUser(updated)
         try {
-            supabaseService.syncProfile(updated)
             firebaseService.syncUserToFirestore(updated)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -1034,7 +1024,6 @@ class AuthRepository(
                     com.example.util.ProfilePhotoManager.syncAvatarToCloud(context, updated, f)
                 }
             }
-            supabaseService.syncProfile(updated)
             firebaseService.syncUserToFirestore(updated)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -1083,7 +1072,6 @@ class AuthRepository(
                     com.example.util.ProfilePhotoManager.syncAvatarToCloud(context, updated, f)
                 }
             }
-            supabaseService.syncProfile(updated)
             firebaseService.syncUserToFirestore(updated)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -1097,7 +1085,6 @@ class AuthRepository(
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {
-                supabaseService.syncProfile(user)
                 firebaseService.syncUserToFirestore(user)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1126,7 +1113,6 @@ class AuthRepository(
         val user = userDao.getUserDirect(userId)
         if (user != null) {
             try {
-                supabaseService.syncProfile(user)
                 firebaseService.syncUserToFirestore(user)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1158,7 +1144,6 @@ class AuthRepository(
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {
-                supabaseService.syncProfile(user)
                 firebaseService.syncUserToFirestore(user)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1195,7 +1180,6 @@ class AuthRepository(
                 }
             }
             try {
-                supabaseService.syncProfile(user)
                 firebaseService.syncUserToFirestore(user)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1221,7 +1205,6 @@ class AuthRepository(
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {
-                supabaseService.syncProfile(user)
                 firebaseService.syncUserToFirestore(user)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1231,7 +1214,7 @@ class AuthRepository(
 
     fun signOut() {
         setCurrentUserId(null)
-        supabaseService.signOut()
+        supabaseService?.signOut()
         firebaseService.signOut()
     }
 
@@ -1239,12 +1222,12 @@ class AuthRepository(
         try {
             val userId = _currentUserId.value ?: return@withContext Result.failure(Exception("Non connecté"))
             val user = userDao.getUserDirect(userId)
-            
-            // 1. Delete from remote Supabase if available
+
+            // 1. Delete from Firestore
             try {
-                supabaseService.deleteProfile(userId)
+                firebaseService.deleteUserFromFirestore(userId)
             } catch (e: Exception) {
-                android.util.Log.w("AuthRepository", "Remote deleteProfile Supabase error: ${e.message}")
+                android.util.Log.w("AuthRepository", "Remote deleteUser Firestore error: ${e.message}")
             }
 
             // 2. Delete local user database entry

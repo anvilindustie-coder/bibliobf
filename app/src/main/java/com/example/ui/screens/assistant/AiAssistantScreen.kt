@@ -445,16 +445,20 @@ fun AiAssistantScreen(
                     val needsLibraryCatalog = shouldQueryLibraryCatalogForAi(initialQuestion)
                     val needsAstucesCatalog = shouldQueryAstucesCatalogForAi(initialQuestion)
                     val catalogContext = if (needsLibraryCatalog) {
-                        repository.buildAiLibraryCatalogContext(
-                            query = initialQuestion,
-                            userGrade = userGrade
-                        ).first
+                        runCatching {
+                            repository.buildAiLibraryCatalogContext(
+                                query = initialQuestion,
+                                userGrade = userGrade
+                            ).first
+                        }.getOrNull()
                     } else null
                     val astucesContext = if (needsAstucesCatalog) {
-                        repository.buildAiAstucesCatalogContext(
-                            query = initialQuestion,
-                            userGrade = userGrade
-                        ).first
+                        runCatching {
+                            repository.buildAiAstucesCatalogContext(
+                                query = initialQuestion,
+                                userGrade = userGrade
+                            ).first
+                        }.getOrNull()
                     } else null
 
                     val accumulated = StringBuilder()
@@ -480,11 +484,26 @@ fun AiAssistantScreen(
                                 listState.scrollToItem(messages.size)
                             }
                         }
-                    } catch (_: kotlinx.coroutines.CancellationException) {
-                        // cancelled by user
-                    } catch (_: Exception) {
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        android.util.Log.e("AiAssistantScreen", "Initial AI stream error: ${t.message}", t)
                         if (accumulated.isEmpty()) {
-                            accumulated.append("Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer.")
+                            val fallbackText = aiTutor.generateLocalFallback(
+                                question = initialQuestion,
+                                userGrade = userGrade,
+                                userName = userName,
+                                activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                                activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                                languageCode = currentLang,
+                                availableDocumentsContext = catalogContext,
+                                availableAstucesContext = astucesContext
+                            )
+                            accumulated.append(
+                                fallbackText.ifBlank {
+                                    "Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer."
+                                }
+                            )
                         }
                     }
 
@@ -563,16 +582,20 @@ fun AiAssistantScreen(
 
                 val effectiveQuery = q.ifBlank { questionToSave }
                 val catalogContext = if (shouldQueryLibraryCatalogForAi(effectiveQuery)) {
-                    repository.buildAiLibraryCatalogContext(
-                        query = effectiveQuery,
-                        userGrade = userGrade
-                    ).first
+                    runCatching {
+                        repository.buildAiLibraryCatalogContext(
+                            query = effectiveQuery,
+                            userGrade = userGrade
+                        ).first
+                    }.getOrNull()
                 } else null
                 val astucesContext = if (shouldQueryAstucesCatalogForAi(effectiveQuery)) {
-                    repository.buildAiAstucesCatalogContext(
-                        query = effectiveQuery,
-                        userGrade = userGrade
-                    ).first
+                    runCatching {
+                        repository.buildAiAstucesCatalogContext(
+                            query = effectiveQuery,
+                            userGrade = userGrade
+                        ).first
+                    }.getOrNull()
                 } else null
 
                 val accumulated = StringBuilder()
@@ -601,9 +624,24 @@ fun AiAssistantScreen(
                     }
                 } catch (_: kotlinx.coroutines.CancellationException) {
                     // cancelled by stop button
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
+                    android.util.Log.e("AiAssistantScreen", "Send AI stream error: ${t.message}", t)
                     if (accumulated.isEmpty()) {
-                        accumulated.append("Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer.")
+                        val fallbackText = aiTutor.generateLocalFallback(
+                            question = q,
+                            userGrade = userGrade,
+                            userName = userName,
+                            activeDocTitle = targetDoc?.title ?: activeDocument?.title,
+                            activeSubject = targetDoc?.subject ?: activeDocument?.subject,
+                            languageCode = currentLang,
+                            availableDocumentsContext = catalogContext,
+                            availableAstucesContext = astucesContext
+                        )
+                        accumulated.append(
+                            fallbackText.ifBlank {
+                                "Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer."
+                            }
+                        )
                     }
                 }
 
@@ -1155,16 +1193,20 @@ fun AiAssistantScreen(
                                     try {
                                         val lastUserQ = messages.lastOrNull { it.isUser }?.text ?: baseText.take(200)
                                         val catalogContext = if (shouldQueryLibraryCatalogForAi(lastUserQ)) {
-                                            repository.buildAiLibraryCatalogContext(
-                                                query = lastUserQ,
-                                                userGrade = userGrade
-                                            ).first
+                                            runCatching {
+                                                repository.buildAiLibraryCatalogContext(
+                                                    query = lastUserQ,
+                                                    userGrade = userGrade
+                                                ).first
+                                            }.getOrNull()
                                         } else null
                                         val astucesContext = if (shouldQueryAstucesCatalogForAi(lastUserQ)) {
-                                            repository.buildAiAstucesCatalogContext(
-                                                query = lastUserQ,
-                                                userGrade = userGrade
-                                            ).first
+                                            runCatching {
+                                                repository.buildAiAstucesCatalogContext(
+                                                    query = lastUserQ,
+                                                    userGrade = userGrade
+                                                ).first
+                                            }.getOrNull()
                                         } else null
                                         aiTutor.continueTutorStream(
                                             previousAnswer = baseText,
@@ -1182,7 +1224,11 @@ fun AiAssistantScreen(
                                                 listState.scrollToItem(messages.size, scrollOffset = 450)
                                             }
                                         }
-                                    } catch (_: Exception) {}
+                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                        throw ce
+                                    } catch (t: Throwable) {
+                                        android.util.Log.e("AiAssistantScreen", "Continue AI stream error: ${t.message}", t)
+                                    }
 
                                     val (finalContinued, stillCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
                                     val updatedText = if (finalContinued.isNotBlank()) finalContinued else accumulated.toString().trim()
@@ -2890,11 +2936,19 @@ private fun AiDocumentThumbnailView(
                 )
             }
             !remoteOrScanCover.isNullOrBlank() -> {
-                val modelData: Any = if (!remoteOrScanCover.startsWith("http", ignoreCase = true) && File(remoteOrScanCover).exists()) {
-                    File(remoteOrScanCover)
-                } else {
-                    remoteOrScanCover
+                var resolvedCoverFile by remember(remoteOrScanCover) {
+                    mutableStateOf(
+                        if (!remoteOrScanCover.startsWith("http", ignoreCase = true) && File(remoteOrScanCover).exists()) {
+                            File(remoteOrScanCover)
+                        } else null
+                    )
                 }
+                LaunchedEffect(remoteOrScanCover) {
+                    if (resolvedCoverFile == null && (remoteOrScanCover.startsWith("firestore://", ignoreCase = true) || remoteOrScanCover.startsWith("data:image", ignoreCase = true))) {
+                        resolvedCoverFile = PdfThumbnailHelper.resolveRemoteMediaToFile(context, remoteOrScanCover)
+                    }
+                }
+                val modelData: Any = resolvedCoverFile ?: remoteOrScanCover
                 AsyncImage(
                     model = modelData,
                     contentDescription = "Miniature de ${document.title}",
@@ -3048,7 +3102,7 @@ private fun AiSuggestedDocumentCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = doc.title,
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(doc.title),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = if (isDark) Color.White else Color(0xFF0F172A),
@@ -3068,11 +3122,15 @@ private fun AiSuggestedDocumentCard(
                         color = SlateBluePrimary.copy(alpha = if (isDark) 0.25f else 0.12f)
                     ) {
                         Text(
-                            text = doc.gradeLevel,
+                            text = com.example.util.GradeMatcher.formatCompactGradeBadge(doc.gradeLevel),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isDark) Color(0xFF7DD3FC) else SlateBluePrimary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 115.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                     Surface(

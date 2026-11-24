@@ -62,11 +62,29 @@
 -keep class okhttp3.** { *; }
 -keep interface okhttp3.** { *; }
 
-# --- Firebase & Google Services ---
+# --- Firebase, AI Logic, App Check, Ktor & Kotlinx Serialization ---
 -keep class com.google.firebase.** { *; }
 -keep class com.google.android.gms.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
+-keep class com.google.android.play.core.integrity.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
+
+-keep class io.ktor.** { *; }
+-keep interface io.ktor.** { *; }
+-dontwarn io.ktor.**
+
+-keepattributes *Annotation*, InnerClasses
+-keep class kotlinx.serialization.** { *; }
+-keepclassmembers class ** {
+    @kotlinx.serialization.Serializable <fields>;
+    @kotlinx.serialization.Serializable <methods>;
+}
+-keepclassmembers class * {
+    *** Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-dontwarn kotlinx.serialization.**
 
 # --- Jetpack Compose ---
 -keep class androidx.compose.** { *; }

@@ -174,7 +174,7 @@ fun DocumentDetailScreen(
 
     // Helper: Launch the external PDF reader app via FileProvider if desired
     fun openPdfWithExternalApp(file: File) {
-        ExternalPdfLauncher.launchChooser(context, file, document?.title)
+        ExternalPdfLauncher.launchChooser(context, file, document?.title, document)
     }
 
     val isScannedDocument = remember(document) {
@@ -348,7 +348,7 @@ fun DocumentDetailScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = doc.title,
+                        text = com.example.util.PdfStorageManager.formatDisplayTitle(doc.title),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -364,7 +364,11 @@ fun DocumentDetailScreen(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        DetailChip(label = doc.gradeLevel, color = SlateBlueContainer, textColor = SlateBluePrimary)
+                        DetailChip(
+                            label = com.example.util.GradeMatcher.formatCompactGradeBadge(doc.gradeLevel),
+                            color = SlateBlueContainer,
+                            textColor = SlateBluePrimary
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         DetailChip(label = doc.subject, color = MaterialTheme.colorScheme.surfaceVariant, textColor = MaterialTheme.colorScheme.onSurface)
                     }

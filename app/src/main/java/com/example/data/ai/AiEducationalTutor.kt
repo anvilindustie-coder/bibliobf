@@ -431,43 +431,60 @@ Règles essentielles :
             availableAstucesContext = availableAstucesContext
         )
 
-        val firebaseContents = buildFirebaseAiContents(
-            dynamicContextHeader = dynamicHeader,
-            question = effectiveQuestion,
-            chatHistory = chatHistory,
-            imageBase64 = imageBase64
-        )
-
-        // 1. Primary path: Firebase AI Logic SDK (gemini-3.5-flash-lite first for ultra-fast text TTFT, 3.8-flash first for images)
-        val firebaseModels = if (imageBase64.isNullOrBlank()) {
-            listOf(fastTextChatModel, primaryMultimodalModel)
-        } else {
-            listOf(primaryMultimodalModel, fastTextChatModel)
+        // 1. Primary path: Firebase AI Logic SDK (evaluated inside try/catch so init/R8/AppCheck errors never escape unhandled)
+        val firebaseModels = try {
+            if (imageBase64.isNullOrBlank()) {
+                listOf(fastTextChatModel, primaryMultimodalModel)
+            } else {
+                listOf(primaryMultimodalModel, fastTextChatModel)
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Log.e("AiEducationalTutor", "Firebase AI model init failed [${t.javaClass.simpleName}]: ${t.message}", t)
+            emptyList()
         }
-        for (aiModel in firebaseModels) {
+
+        val firebaseContents = if (firebaseModels.isNotEmpty()) {
             try {
-                var receivedToken = false
-                withTimeout(30_000L) {
-                    aiModel.generateContentStream(firebaseContents).collect { chunk ->
-                        val rawChunk = chunk.text.orEmpty()
-                        val cleaned = cleanAiToken(rawChunk)
-                        if (cleaned.isNotEmpty()) {
-                            receivedToken = true
-                            accumulatedSoFar.append(cleaned)
-                            emit(cleaned)
+                buildFirebaseAiContents(
+                    dynamicContextHeader = dynamicHeader,
+                    question = effectiveQuestion,
+                    chatHistory = chatHistory,
+                    imageBase64 = imageBase64
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Log.e("AiEducationalTutor", "Firebase AI content build failed [${t.javaClass.simpleName}]: ${t.message}", t)
+                null
+            }
+        } else null
+
+        if (firebaseContents != null) {
+            for (aiModel in firebaseModels) {
+                try {
+                    var receivedToken = false
+                    withTimeout(30_000L) {
+                        aiModel.generateContentStream(firebaseContents).collect { chunk ->
+                            val rawChunk = chunk.text.orEmpty()
+                            val cleaned = cleanAiToken(rawChunk)
+                            if (cleaned.isNotEmpty()) {
+                                receivedToken = true
+                                accumulatedSoFar.append(cleaned)
+                                emit(cleaned)
+                            }
                         }
                     }
+                    if (receivedToken) {
+                        streamedSuccess = true
+                        break
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Log.e("AiEducationalTutor", "Firebase AI streaming timed out", e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e("AiEducationalTutor", "Firebase AI streaming failed [${t.javaClass.simpleName}]: ${t.message}", t)
                 }
-                if (receivedToken) {
-                    streamedSuccess = true
-                    break
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e("AiEducationalTutor", "Firebase AI streaming timed out", e)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("AiEducationalTutor", "Firebase AI streaming failed: ${e.message}", e)
             }
         }
 
@@ -549,7 +566,40 @@ Règles essentielles :
 
         if (!streamedSuccess) {
             // Instant local pedagogical fallback emitted cleanly
-            val fallback = cleanAiResponse(
+            val fallback = generateLocalFallback(
+                question = question,
+                userGrade = userGrade,
+                userName = userName,
+                activeDocTitle = activeDocTitle,
+                activeSubject = activeSubject,
+                languageCode = languageCode,
+                availableDocumentsContext = availableDocumentsContext,
+                availableAstucesContext = availableAstucesContext
+            )
+            val words = fallback.split(" ")
+            for (i in words.indices) {
+                emit(if (i == 0) words[i] else " ${words[i]}")
+                delay(12)
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * Generates a safe local response (library catalog cards, astuces, offline lessons, or connectivity-aware guidance)
+     * without ever throwing uncaught exceptions.
+     */
+    suspend fun generateLocalFallback(
+        question: String,
+        userGrade: String,
+        userName: String = "Élève",
+        activeDocTitle: String? = null,
+        activeSubject: String? = null,
+        languageCode: String = "fr",
+        availableDocumentsContext: String? = null,
+        availableAstucesContext: String? = null
+    ): String {
+        return try {
+            cleanAiResponse(
                 generateSmartResponse(
                     question = question,
                     userGrade = userGrade,
@@ -561,13 +611,12 @@ Règles essentielles :
                     availableAstucesContext = availableAstucesContext
                 )
             )
-            val words = fallback.split(" ")
-            for (i in words.indices) {
-                emit(if (i == 0) words[i] else " ${words[i]}")
-                delay(12)
-            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Log.e("AiEducationalTutor", "Local fallback error: ${t.message}", t)
+            "⏳ **Assistant momentanément indisponible**\n\nRéessayez votre question dans un instant."
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
     /**
      * Continues an existing truncated tutor answer seamlessly.
@@ -635,48 +684,63 @@ Règles essentielles :
             availableAstucesContext = availableAstucesContext
         )
 
-        val firebaseContents = buildFirebaseAiContents(
-            dynamicContextHeader = dynamicHeader,
-            question = effectiveQuestion,
-            chatHistory = chatHistory,
-            imageBase64 = imageBase64
-        )
-
-        val firebaseModels = if (imageBase64.isNullOrBlank()) {
-            listOf(fastTextChatModel, primaryMultimodalModel)
-        } else {
-            listOf(primaryMultimodalModel, fastTextChatModel)
+        val firebaseModels = try {
+            if (imageBase64.isNullOrBlank()) {
+                listOf(fastTextChatModel, primaryMultimodalModel)
+            } else {
+                listOf(primaryMultimodalModel, fastTextChatModel)
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Log.e("AiEducationalTutor", "Firebase AI unary init failed [${t.javaClass.simpleName}]: ${t.message}", t)
+            emptyList()
         }
-        for (aiModel in firebaseModels) {
+
+        val firebaseContents = if (firebaseModels.isNotEmpty()) {
             try {
-                val response = withTimeout(30_000L) {
-                    aiModel.generateContent(firebaseContents)
+                buildFirebaseAiContents(
+                    dynamicContextHeader = dynamicHeader,
+                    question = effectiveQuestion,
+                    chatHistory = chatHistory,
+                    imageBase64 = imageBase64
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Log.e("AiEducationalTutor", "Firebase AI unary content build failed [${t.javaClass.simpleName}]: ${t.message}", t)
+                null
+            }
+        } else null
+
+        if (firebaseContents != null) {
+            for (aiModel in firebaseModels) {
+                try {
+                    val response = withTimeout(30_000L) {
+                        aiModel.generateContent(firebaseContents)
+                    }
+                    val text = response.text
+                    if (!text.isNullOrBlank()) {
+                        return@withContext cleanAiResponse(text)
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Log.e("AiEducationalTutor", "Firebase AI unary call timed out", e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e("AiEducationalTutor", "Firebase AI unary call failed [${t.javaClass.simpleName}]: ${t.message}", t)
                 }
-                val text = response.text
-                if (!text.isNullOrBlank()) {
-                    return@withContext cleanAiResponse(text)
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e("AiEducationalTutor", "Firebase AI unary call timed out", e)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("AiEducationalTutor", "Firebase AI unary call failed: ${e.message}", e)
             }
         }
 
         // Seamless local pedagogical fallback if offline or model temporarily unavailable
-        cleanAiResponse(
-            generateSmartResponse(
-                question = question,
-                userGrade = userGrade,
-                userName = userName,
-                activeDocTitle = activeDocTitle,
-                activeSubject = activeSubject,
-                languageCode = languageCode,
-                availableDocumentsContext = availableDocumentsContext,
-                availableAstucesContext = availableAstucesContext
-            )
+        generateLocalFallback(
+            question = question,
+            userGrade = userGrade,
+            userName = userName,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            languageCode = languageCode,
+            availableDocumentsContext = availableDocumentsContext,
+            availableAstucesContext = availableAstucesContext
         )
     }
 

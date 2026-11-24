@@ -26,6 +26,9 @@ android {
     buildConfigField("String", "SUPABASE_ANON_KEY", "\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVldXJwcHR2ZWN5eWpidG9kcndsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY4MjAzMzEsImV4cCI6MjEwMjM5NjMzMX0.2-Dljug_oB-wY8xjNohZjEaGOoDiQFSU2JIW4v9H9LM\"")
     val envGeminiKey = System.getenv("GEMINI_API_KEY") ?: ""
     buildConfigField("String", "GEMINI_API_KEY", "\"$envGeminiKey\"")
+    val envGithubRelayUrl = System.getenv("GITHUB_UPLOAD_RELAY_URL")?.takeIf { it.isNotBlank() }
+        ?: "https://bibliobf-upload.anvilindustie.workers.dev"
+    buildConfigField("String", "GITHUB_UPLOAD_RELAY_URL", "\"$envGithubRelayUrl\"")
   }
 
   signingConfigs {
@@ -102,6 +105,7 @@ secrets {
   ignoreList.add("GEMINI_API_KEY")
   ignoreList.add("SUPABASE_URL")
   ignoreList.add("SUPABASE_ANON_KEY")
+  ignoreList.add("GITHUB_UPLOAD_RELAY_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
