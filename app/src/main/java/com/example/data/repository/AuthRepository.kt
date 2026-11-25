@@ -454,7 +454,7 @@ class AuthRepository(
         }
         if (existingCloud != null) {
             val hydrated = try {
-                firebaseService.fetchUserFromFirestore(existingCloud.id) ?: existingCloud
+                firebaseService.fetchUserFromFirestore(existingCloud.id, timeoutMs = 6_000L) ?: existingCloud
             } catch (_: Throwable) {
                 existingCloud
             }
@@ -592,7 +592,7 @@ class AuthRepository(
             if (localUser != null) {
                 val online = NetworkHelper.isOnline(context)
                 val remoteFire = if (online) try {
-                    firebaseService.fetchUserFromFirestore(localUser.id)
+                    firebaseService.fetchUserFromFirestore(localUser.id, timeoutMs = 4_500L)
                 } catch (_: Throwable) { null } else null
 
                 val updatedUser = mergeCloudUserAcademicFields(
@@ -644,7 +644,7 @@ class AuthRepository(
             }
             if (matchedCloudUser != null) {
                 val hydratedCloud = try {
-                    firebaseService.fetchUserFromFirestore(matchedCloudUser.id) ?: matchedCloudUser
+                    firebaseService.fetchUserFromFirestore(matchedCloudUser.id, timeoutMs = 6_000L) ?: matchedCloudUser
                 } catch (_: Throwable) {
                     matchedCloudUser
                 }
@@ -701,17 +701,23 @@ class AuthRepository(
 
         // 2. Query Firestore Cloud if online (checking all homonyms)
         if (NetworkHelper.isOnline(context)) {
-            val cloudMatches = try {
-                firebaseService.fetchUsersByNameFromFirestore(cleanName)
-            } catch (_: Exception) {
-                emptyList()
+            val cloudResult = try {
+                firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName)
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
+            if (cloudResult.isFailure && localMatches.isEmpty()) {
+                return@withContext Result.failure(
+                    Exception("Connexion au serveur trop lente ou interrompue. Vérifiez votre réseau (ou désactivez votre VPN) et réessayez.")
+                )
+            }
+            val cloudMatches = cloudResult.getOrDefault(emptyList())
             val cloudWithQuestion = cloudMatches.firstOrNull {
                 it.secretQuestion.isNotBlank() && it.secretAnswerHash.isNotBlank()
             }
             if (cloudWithQuestion != null) {
                 val hydrated = try {
-                    firebaseService.fetchUserFromFirestore(cloudWithQuestion.id) ?: cloudWithQuestion
+                    firebaseService.fetchUserFromFirestore(cloudWithQuestion.id, timeoutMs = 6_000L) ?: cloudWithQuestion
                 } catch (_: Throwable) {
                     cloudWithQuestion
                 }

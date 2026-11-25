@@ -113,11 +113,6 @@ class MainActivity : ComponentActivity() {
         // Background initializations deferred off main thread to prevent startup freezes
         lifecycleScope.launch(Dispatchers.Default) {
             try {
-                com.example.util.RealtimeNotificationSyncManager.start(applicationContext)
-                CloudSyncWorker.schedulePeriodicSync(applicationContext)
-                com.example.util.SmartNotificationWorker.schedulePeriodicCheck(applicationContext)
-            } catch (_: Throwable) {}
-            try {
                 com.example.util.TtsHelper.init(applicationContext)
             } catch (_: Throwable) {}
             try {
@@ -125,7 +120,7 @@ class MainActivity : ComponentActivity() {
             } catch (_: Throwable) {}
         }
 
-        // Clean up any automatically generated novel documents per user request
+        // Local catalog & educational seeding runs offline-first without competing with auth network requests
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 com.example.data.seed.DatabaseSeeder.purgeSeededNovels(database.documentDao())
@@ -143,55 +138,73 @@ class MainActivity : ComponentActivity() {
                     flashcardDao = database.flashcardDao()
                 )
                 com.example.data.seed.AstucesCatalogSeeder.seedBuiltinAstuces(database.astuceDao())
-                repository.syncFromCloud()
-                val activeUsers = database.userDao().getAllUsersDirect()
-                val currentUsr = authRepository.getCurrentUser() ?: activeUsers.firstOrNull()
-                if (currentUsr != null) {
-                    repository.restoreCloudUserStateToRoom(currentUsr.id)
-                    repository.persistAndSyncUserStatsSnapshot(currentUsr.id, forceCloudSync = false)
-                    repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
-                    val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)
-                    val explicitPrefsSet = com.example.ui.i18n.LanguageState.hasExplicitUserPreference(applicationContext)
-                    val effectiveSettings = if (settings == null) {
-                        val restoredLang = com.example.ui.i18n.LanguageState.getPersistedLanguageForUser(
-                            applicationContext,
-                            currentUsr.id
-                        )
-                        val created = com.example.data.model.UserSettingsEntity(
-                            userId = currentUsr.id,
-                            language = restoredLang
-                        )
-                        database.userSettingsDao().saveUserSettings(created)
-                        created
-                    } else if (explicitPrefsSet && settings.language != com.example.ui.i18n.LanguageState.currentLanguage) {
-                        val synced = settings.copy(language = com.example.ui.i18n.LanguageState.currentLanguage)
-                        database.userSettingsDao().saveUserSettings(synced)
-                        synced
-                    } else {
-                        settings
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        com.example.ui.i18n.LanguageState.setLanguage(
-                            code = effectiveSettings.language,
-                            context = applicationContext,
-                            explicit = explicitPrefsSet || effectiveSettings.language != "fr",
-                            userId = currentUsr.id
-                        )
-                        com.example.ui.theme.ThemeState.applyThemeMode(effectiveSettings.themeMode, com.example.ui.theme.ThemeState.isDarkMode)
-                        com.example.ui.theme.ThemeState.applyTextSize(effectiveSettings.textSize)
-                        com.example.ui.theme.ThemeState.highContrast = effectiveSettings.highContrast
-                        com.example.ui.theme.ThemeState.reduceAnimations = effectiveSettings.reduceAnimations
-                        com.example.ui.theme.ThemeState.largeTouchTargets = effectiveSettings.largeTouchTargets
-                        com.example.ui.theme.ThemeState.ttsSpeed = effectiveSettings.ttsVoiceSpeed
-                    }
-                }
-                val syncTargetUser = authRepository.getCurrentUser()
-                repository.syncBroadcastNotifications(applicationContext, syncTargetUser)
-                repository.cleanOrphanedCaches(applicationContext)
             } catch (e: Throwable) {
-                // Ignore background sync errors to never crash app
+                // Ignore local seeding errors to never crash app
             }
+
+            // Start heavy cloud catalog & notification sync only when a user session is active
+            // so login / signup never gets starved on slow cellular or VPN connections.
+            try {
+                var lastSyncedUserId: String? = null
+                authRepository.currentUserId.collect { activeUid ->
+                    if (activeUid.isNullOrBlank() || activeUid == lastSyncedUserId) {
+                        return@collect
+                    }
+                    lastSyncedUserId = activeUid
+                    try {
+                        com.example.util.RealtimeNotificationSyncManager.start(applicationContext)
+                        CloudSyncWorker.schedulePeriodicSync(applicationContext)
+                        com.example.util.SmartNotificationWorker.schedulePeriodicCheck(applicationContext)
+                    } catch (_: Throwable) {}
+
+                    try {
+                        repository.syncFromCloud()
+                        val currentUsr = authRepository.getCurrentUser()
+                        if (currentUsr != null) {
+                            repository.restoreCloudUserStateToRoom(currentUsr.id)
+                            repository.persistAndSyncUserStatsSnapshot(currentUsr.id, forceCloudSync = false)
+                            repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
+                            val settings = database.userSettingsDao().getUserSettingsDirect(currentUsr.id)
+                            val explicitPrefsSet = com.example.ui.i18n.LanguageState.hasExplicitUserPreference(applicationContext)
+                            val effectiveSettings = if (settings == null) {
+                                val restoredLang = com.example.ui.i18n.LanguageState.getPersistedLanguageForUser(
+                                    applicationContext,
+                                    currentUsr.id
+                                )
+                                val created = com.example.data.model.UserSettingsEntity(
+                                    userId = currentUsr.id,
+                                    language = restoredLang
+                                )
+                                database.userSettingsDao().saveUserSettings(created)
+                                created
+                            } else if (explicitPrefsSet && settings.language != com.example.ui.i18n.LanguageState.currentLanguage) {
+                                val synced = settings.copy(language = com.example.ui.i18n.LanguageState.currentLanguage)
+                                database.userSettingsDao().saveUserSettings(synced)
+                                synced
+                            } else {
+                                settings
+                            }
+
+                            withContext(Dispatchers.Main) {
+                                com.example.ui.i18n.LanguageState.setLanguage(
+                                    code = effectiveSettings.language,
+                                    context = applicationContext,
+                                    explicit = explicitPrefsSet || effectiveSettings.language != "fr",
+                                    userId = currentUsr.id
+                                )
+                                com.example.ui.theme.ThemeState.applyThemeMode(effectiveSettings.themeMode, com.example.ui.theme.ThemeState.isDarkMode)
+                                com.example.ui.theme.ThemeState.applyTextSize(effectiveSettings.textSize)
+                                com.example.ui.theme.ThemeState.highContrast = effectiveSettings.highContrast
+                                com.example.ui.theme.ThemeState.reduceAnimations = effectiveSettings.reduceAnimations
+                                com.example.ui.theme.ThemeState.largeTouchTargets = effectiveSettings.largeTouchTargets
+                                com.example.ui.theme.ThemeState.ttsSpeed = effectiveSettings.ttsVoiceSpeed
+                            }
+                            repository.syncBroadcastNotifications(applicationContext, currentUsr)
+                        }
+                        repository.cleanOrphanedCaches(applicationContext)
+                    } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {}
         }
 
         // Initialize AppSyncManager for safe, non-saturating real-time communication
