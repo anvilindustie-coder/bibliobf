@@ -1,14 +1,20 @@
 package com.example
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.data.local.BibliobfDatabase
 import com.example.data.repository.AuthRepository
@@ -32,7 +38,7 @@ class MainActivity : ComponentActivity() {
         com.example.util.configureAppCheck(this, intent)
         com.example.util.SmartNotificationManager.recordInstallTimeIfNeeded(applicationContext)
         com.example.util.AppForegroundTracker.setForeground(true)
-        enableEdgeToEdge()
+        configureEdgeToEdge(resolveInitialDarkMode())
 
         // Configure global Coil ImageLoader with compliant User-Agent so Wikimedia/Wikipedia images load reliably
         try {
@@ -223,6 +229,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MyApplicationTheme {
+                val isDark = com.example.ui.theme.ThemeState.isDarkMode
+                LaunchedEffect(isDark) {
+                    configureEdgeToEdge(isDark)
+                }
                 val layoutDirection = if (com.example.ui.i18n.LanguageState.isRtl()) {
                     androidx.compose.ui.unit.LayoutDirection.Rtl
                 } else {
@@ -239,6 +249,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun resolveInitialDarkMode(): Boolean {
+        return when (com.example.ui.theme.ThemeState.themeMode) {
+            "DARK" -> true
+            "LIGHT" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+
+    private fun configureEdgeToEdge(isDark: Boolean) {
+        if (Build.VERSION.SDK_INT >= 35) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                window.attributes = attrs
+            }
+            window.isNavigationBarContrastEnforced = true
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        } else {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.auto(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
+                ) { isDark },
+                navigationBarStyle = SystemBarStyle.auto(
+                    android.graphics.Color.argb(0xe6, 0xff, 0xff, 0xff),
+                    android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
+                ) { isDark }
+            )
         }
     }
 

@@ -1,96 +1,48 @@
 # ProGuard & R8 Configuration for Release Builds (AAB / APK)
+# Optimized for Google Play DEX shrinking, optimization, and obfuscation thresholds (>= 25%).
+# Libraries (Firebase, GMS, ML Kit, Room, WorkManager, Coroutines, OkHttp, Coil, Compose)
+# already bundle their own consumer-rules.pro inside their AAR/JAR artifacts.
 
-# --- Kotlin Metadata & BuildConfig ---
--keep class com.example.BuildConfig { *; }
--keepclassmembers class ** {
-    @kotlin.Metadata <fields>;
-    @kotlin.Metadata <methods>;
+# --- Preserve Stack Traces & Essential Kotlin/Generic Metadata ---
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*
+-renamesourcefileattribute SourceFile
+
+# --- BuildConfig fields accessed via reflection in SupabaseService ---
+-keepclassmembers class com.example.BuildConfig {
+    public static final java.lang.String SUPABASE_URL;
+    public static final java.lang.String SUPABASE_ANON_KEY;
 }
--keepattributes Signature,InnerClasses,EnclosingMethod,Exceptions,*Annotation*
--keepclassmembers enum * { *; }
 
-# --- Room Database ---
+# --- App Entry Points (Manifest Components) ---
+-keep class com.example.MainActivity { *; }
+-keep class com.example.util.BootCompletedReceiver { *; }
+-keep class com.example.util.ScheduledNotificationReceiver { *; }
+
+# --- Room Database Generated Implementation Constructor ---
 -keepclassmembers class * extends androidx.room.RoomDatabase {
     public <init>();
 }
--keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
--keep class androidx.room.RoomDatabase { *; }
--keep @androidx.room.Entity class * { *; }
--keep @androidx.room.Dao interface * { *; }
--keep class * implements androidx.room.RoomDatabase { *; }
 
-# --- Data Models, Entities, and Util DTOs ---
--keep class com.example.data.model.** { *; }
--keep class com.example.data.local.** { *; }
--keep class com.example.data.supabase.** { *; }
--keepclassmembers class com.example.data.model.** { *; }
+# --- WorkManager Workers ---
+-keepclassmembers class * extends androidx.work.CoroutineWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keepclassmembers class * extends androidx.work.Worker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
-# --- Kotlin Coroutines & Flow ---
+# --- Kotlin Coroutines ---
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -keepclassmembernames class kotlinx.coroutines.Dispatchers {
     public static <fields>;
 }
--dontwarn kotlinx.coroutines.**
 
-# --- WorkManager ---
--keep class androidx.work.** { *; }
--keep class * extends androidx.work.Worker
--keep class * extends androidx.work.CoroutineWorker
-
-# --- Coil Image Loading ---
--keep class coil.** { *; }
--dontwarn coil.**
-
-# --- ML Kit & PDF / Media ---
--keep class com.google.mlkit.** { *; }
--dontwarn com.google.mlkit.**
--keep class com.google.android.gms.common.** { *; }
--keep class com.google.android.gms.tasks.** { *; }
-
-# --- Retrofit ---
--dontwarn retrofit2.**
--keep class retrofit2.** { *; }
--keepclasseswithmembers class * {
-    @retrofit2.http.* <methods>;
-}
-
-# --- OkHttp & Networking ---
--dontwarn okhttp3.**
--dontwarn okio.**
--keep class okhttp3.** { *; }
--keep interface okhttp3.** { *; }
-
-# --- Firebase, AI Logic, App Check, Ktor & Kotlinx Serialization ---
--keep class com.google.firebase.** { *; }
--keep class com.google.android.gms.** { *; }
--keep class com.google.android.recaptcha.** { *; }
--keep class com.google.android.play.core.integrity.** { *; }
--dontwarn com.google.firebase.**
--dontwarn com.google.android.gms.**
-
--keep class io.ktor.** { *; }
--keep interface io.ktor.** { *; }
--dontwarn io.ktor.**
-
--keepattributes *Annotation*, InnerClasses
--keep class kotlinx.serialization.** { *; }
--keepclassmembers class ** {
-    @kotlinx.serialization.Serializable <fields>;
-    @kotlinx.serialization.Serializable <methods>;
-}
--keepclassmembers class * {
-    *** Companion;
-    kotlinx.serialization.KSerializer serializer(...);
-}
--dontwarn kotlinx.serialization.**
-
-# --- Jetpack Compose ---
--keep class androidx.compose.** { *; }
--dontwarn androidx.compose.**
-
-# --- Preserve line numbers for stack traces in Play Console ---
--keepattributes SourceFile,LineNumberTable
--renamesourcefileattribute SourceFile
-
+# --- Targeted Don't-Warn Directives for Optional Platform/Annotation Symbols ---
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.annotations.**

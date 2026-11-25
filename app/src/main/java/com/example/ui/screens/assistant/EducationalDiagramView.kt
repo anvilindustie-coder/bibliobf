@@ -258,7 +258,12 @@ fun FullscreenDiagramViewer(
             modifier = Modifier.fillMaxSize(),
             color = if (isDark) Color(0xFF0B1120) else Color(0xFFF8FAFC)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
                 // Top app bar in dialog
                 Row(
                     modifier = Modifier
