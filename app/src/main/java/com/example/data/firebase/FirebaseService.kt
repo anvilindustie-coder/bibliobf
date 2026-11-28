@@ -864,13 +864,16 @@ class FirebaseService(private val context: Context) {
         // 2. Fallback to HTTP/1.1 OkHttp (bypasses VPN HTTP/2 ALPN stalls)
         tryClient(restHttp11Client)?.let { return it }
 
-        // 3. Fallback to HttpURLConnection for legacy/VPN TLS stacks
-        if (method.equals("PATCH", ignoreCase = true)) {
-            return null
-        }
+        // 3. Fallback to HttpURLConnection for legacy/VPN TLS stacks (supports PATCH via X-HTTP-Method-Override)
+        val upperMethod = method.uppercase()
         return try {
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = method.uppercase()
+                if (upperMethod == "PATCH") {
+                    requestMethod = "POST"
+                    setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                } else {
+                    requestMethod = upperMethod
+                }
                 connectTimeout = 18_000
                 readTimeout = 25_000
                 useCaches = false
@@ -945,15 +948,15 @@ class FirebaseService(private val context: Context) {
             }
             val payload = JSONObject().put("fields", fieldsObj).toString()
             val resp = executeRestRequest("PATCH", endpoint, payload)
-                ?: return FirestoreSyncResult(succeeded = false, errorMessage = "Impossible de joindre le serveur.")
+                ?: return FirestoreSyncResult(succeeded = false, errorMessage = "Aucune connexion Internet.")
             when {
                 resp.code in 200..299 -> FirestoreSyncResult(succeeded = true)
                 resp.code == 429 || resp.body.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ->
-                    FirestoreSyncResult(succeeded = false, isQuotaExceeded = true, errorMessage = "Quota dépassé (HTTP ${resp.code})")
+                    FirestoreSyncResult(succeeded = false, isQuotaExceeded = true, errorMessage = "Service momentanément saturé.")
                 resp.code == 403 || resp.body.contains("PERMISSION_DENIED", ignoreCase = true) ->
-                    FirestoreSyncResult(succeeded = false, isPermissionDenied = true, errorMessage = "Accès refusé (HTTP ${resp.code})")
+                    FirestoreSyncResult(succeeded = false, isPermissionDenied = true, errorMessage = "Accès temporairement indisponible.")
                 else ->
-                    FirestoreSyncResult(succeeded = false, errorMessage = "Erreur serveur HTTP ${resp.code}")
+                    FirestoreSyncResult(succeeded = false, errorMessage = "Connexion impossible pour le moment.")
             }
         } catch (e: Throwable) {
             FirestoreSyncResult(succeeded = false, errorMessage = e.message)
@@ -1046,7 +1049,7 @@ class FirebaseService(private val context: Context) {
 
         if (db != null) {
             try {
-                val completed = withTimeoutOrNull(8_000L) {
+                val completed = withTimeoutOrNull(4_500L) {
                     db.collection(COLLECTION_USERS)
                         .document(user.id)
                         .set(userData, SetOptions.merge())
@@ -1414,7 +1417,7 @@ class FirebaseService(private val context: Context) {
                 return@coroutineScope Result.success(secondRes)
             }
 
-            Result.failure(Exception("Impossible de joindre le serveur. Vérifiez votre connexion Internet (ou votre VPN) et réessayez."))
+            Result.failure(Exception("Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."))
         }
     }
 

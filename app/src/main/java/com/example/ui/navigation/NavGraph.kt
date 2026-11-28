@@ -55,9 +55,20 @@ fun BibliobfNavGraph(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     var showGradePicker by remember { mutableStateOf(false) }
     val currentUser by authRepository.getCurrentUserFlow().collectAsState(initial = null)
     val sharedUris by com.example.util.SharedImportManager.pendingSharedUris.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var updateInfo by remember { mutableStateOf<com.example.util.AppUpdateInfo?>(null) }
+    LaunchedEffect(currentUser?.id) {
+        try {
+            val info = com.example.util.AppUpdateChecker.checkForUpdate(context)
+            if (info.hasUpdate) {
+                updateInfo = info
+            }
+        } catch (_: Throwable) {}
+    }
 
     // Panneau de vérification et de choix de catégorie avant importation des documents partagés de l'extérieur
     if (sharedUris.isNotEmpty()) {
@@ -120,8 +131,30 @@ fun BibliobfNavGraph(
         }
     }
 
+    val canShowUpdateDialog = updateInfo?.hasUpdate == true &&
+        !isAuthOrOnboardingRoute &&
+        sharedUris.isEmpty() &&
+        !showGradePicker &&
+        !isHomePopupActive &&
+        !canShowBadgeCelebration
+
+    if (canShowUpdateDialog) {
+        updateInfo?.let { info ->
+            com.example.ui.components.AppUpdateDialog(
+                updateInfo = info,
+                onDismissLater = {
+                    com.example.util.AppUpdateChecker.markUpdatePromptDismissed(context, info.latestVersionCode)
+                    updateInfo = null
+                },
+                onDismissAfterAction = {
+                    updateInfo = null
+                }
+            )
+        }
+    }
+
     val navBlurRadius by animateDpAsState(
-        targetValue = if (canShowBadgeCelebration || sharedUris.isNotEmpty() || showGradePicker) 14.dp else 0.dp,
+        targetValue = if (canShowBadgeCelebration || canShowUpdateDialog || sharedUris.isNotEmpty() || showGradePicker) 14.dp else 0.dp,
         animationSpec = tween(250),
         label = "nav_modal_blur"
     )

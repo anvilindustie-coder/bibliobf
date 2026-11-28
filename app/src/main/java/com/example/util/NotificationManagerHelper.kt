@@ -149,6 +149,68 @@ object NotificationManagerHelper {
         }
     }
 
+    fun sendPlayStoreUpdateNotification(
+        context: Context,
+        versionCode: Int,
+        versionName: String,
+        releaseNotes: String,
+        playStoreUrl: String
+    ) {
+        val uniqueId = "playstore_update_v$versionCode"
+        if (hasNotificationBeenShownOnDevice(context, uniqueId)) {
+            return
+        }
+
+        createNotificationChannel(context)
+
+        val pkg = context.packageName
+        val marketIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(playStoreUrl)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val launchIntent = try {
+            if (marketIntent.resolveActivity(context.packageManager) != null) marketIntent else webIntent
+        } catch (_: Throwable) {
+            webIntent
+        }
+
+        val notifId = kotlin.math.abs(uniqueId.hashCode()) % 100000
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val body = if (releaseNotes.isNotBlank()) {
+            "La version $versionName est disponible sur Google Play. $releaseNotes"
+        } else {
+            "La version $versionName de BiblioBF est disponible sur Google Play."
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Mise à jour BiblioBF $versionName")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+
+        try {
+            with(NotificationManagerCompat.from(context)) {
+                notify(notifId, builder.build())
+            }
+            markNotificationAsShownOnDevice(context, uniqueId)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS not granted
+        }
+    }
+
     /**
      * Routes a notification cleanly:
      * - When the user is actively inside the app: displays an in-app floating popup banner.

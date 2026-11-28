@@ -1994,6 +1994,119 @@ fun AdminDashboardScreen(
                                     )
                                 }
                             }
+
+                            item {
+                                var publishVersionCode by remember {
+                                    mutableStateOf((com.example.BuildConfig.VERSION_CODE + 1).toString())
+                                }
+                                var publishVersionName by remember {
+                                    mutableStateOf("1.0.${com.example.BuildConfig.VERSION_CODE + 1}")
+                                }
+                                var publishReleaseNotes by remember {
+                                    mutableStateOf("Nouvelles améliorations, rapidité et corrections de bugs.")
+                                }
+                                var isPublishingUpdate by remember { mutableStateOf(false) }
+
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(16.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = BibliobfGreen,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = "Mise à jour Play Store",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                                Text(
+                                                    text = "Signale automatiquement la mise à jour aux élèves ayant une version plus ancienne (aucune alerte si déjà à jour).",
+                                                    fontSize = 11.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(12.dp))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = publishVersionCode,
+                                                onValueChange = { publishVersionCode = it.filter { ch -> ch.isDigit() } },
+                                                label = { Text("Code version") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            OutlinedTextField(
+                                                value = publishVersionName,
+                                                onValueChange = { publishVersionName = it },
+                                                label = { Text("Nom (ex: 1.0.5)") },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1.4f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        OutlinedTextField(
+                                            value = publishReleaseNotes,
+                                            onValueChange = { publishReleaseNotes = it },
+                                            label = { Text("Nouveautés de cette version") },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+
+                                        Spacer(modifier = Modifier.height(12.dp))
+
+                                        LiquidGlassButton(
+                                            text = if (isPublishingUpdate) "Publication..." else "Publier l'alerte Play Store",
+                                            icon = if (isPublishingUpdate) null else Icons.Filled.Publish,
+                                            isLoading = isPublishingUpdate,
+                                            onClick = {
+                                                val codeInt = publishVersionCode.toIntOrNull()
+                                                if (codeInt == null || codeInt < 1 || publishVersionName.isBlank()) {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.showSnackbar("Veuillez saisir un code et un nom de version valides.")
+                                                    }
+                                                    return@LiquidGlassButton
+                                                }
+                                                isPublishingUpdate = true
+                                                coroutineScope.launch {
+                                                    val res = com.example.util.AppUpdateChecker.publishPlayStoreVersion(
+                                                        context = context,
+                                                        latestVersionCode = codeInt,
+                                                        latestVersionName = publishVersionName,
+                                                        releaseNotes = publishReleaseNotes
+                                                    )
+                                                    isPublishingUpdate = false
+                                                    res.fold(
+                                                        onSuccess = {
+                                                            snackbarHostState.showSnackbar("Version ${publishVersionName.trim()} ($codeInt) publiée pour les mises à jour !")
+                                                        },
+                                                        onFailure = { err ->
+                                                            snackbarHostState.showSnackbar(err.message ?: "Erreur lors de la publication.")
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

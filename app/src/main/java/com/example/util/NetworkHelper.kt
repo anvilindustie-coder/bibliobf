@@ -30,9 +30,14 @@ object NetworkHelper {
     fun isOnline(context: Context): Boolean {
         return try {
             val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-            val activeNetwork = connectivityManager.activeNetwork ?: return false
-            val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-            hasUsableCapabilities(capabilities)
+            val activeNetwork = connectivityManager.activeNetwork
+            if (activeNetwork != null) {
+                val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
+                if (hasUsableCapabilities(capabilities)) return true
+            }
+            connectivityManager.allNetworks.any { network ->
+                hasUsableCapabilities(connectivityManager.getNetworkCapabilities(network))
+            }
         } catch (_: Exception) {
             false
         }

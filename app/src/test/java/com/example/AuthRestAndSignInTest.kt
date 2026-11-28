@@ -151,4 +151,76 @@ class AuthRestAndSignInTest {
         assertEquals("local_abdoul_1", res.getOrNull()?.id)
         assertEquals("local_abdoul_1", authRepository.currentUserId.value)
     }
+
+    @Test
+    fun signUpSimple_doesNotSaveLocallyWhenOffline() = runBlocking {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val shadowCm = org.robolectric.Shadows.shadowOf(cm)
+        @Suppress("DEPRECATION")
+        shadowCm.setActiveNetworkInfo(null)
+
+        val countBefore = db.userDao().getAllUsersDirect().size
+        val res = authRepository.signUpSimple(
+            fullName = "Mariam Kaboré",
+            gradeLevel = "3e",
+            schoolName = "Lycée Privé Naaba Koanga de Kaya",
+            password = "secret123",
+            city = "Kaya"
+        )
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()?.message.orEmpty()
+        assertFalse(msg.contains("VPN", ignoreCase = true))
+        assertFalse(msg.contains("serveur", ignoreCase = true))
+        assertEquals(countBefore, db.userDao().getAllUsersDirect().size)
+    }
+
+    @Test
+    fun appUpdateChecker_neverPromptsUpToDateUsersAndRespectsCooldown() {
+        val now = 1_700_000_000_000L
+        assertFalse(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 4,
+                currentCode = 4,
+                dismissedVersionCode = 0,
+                dismissedAtMillis = 0L,
+                nowMillis = now
+            )
+        )
+        assertFalse(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 3,
+                currentCode = 4,
+                dismissedVersionCode = 0,
+                dismissedAtMillis = 0L,
+                nowMillis = now
+            )
+        )
+        assertTrue(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 5,
+                currentCode = 4,
+                dismissedVersionCode = 0,
+                dismissedAtMillis = 0L,
+                nowMillis = now
+            )
+        )
+        assertFalse(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 5,
+                currentCode = 4,
+                dismissedVersionCode = 5,
+                dismissedAtMillis = now - 60_000L,
+                nowMillis = now
+            )
+        )
+        assertTrue(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 6,
+                currentCode = 4,
+                dismissedVersionCode = 5,
+                dismissedAtMillis = now - 60_000L,
+                nowMillis = now
+            )
+        )
+    }
 }

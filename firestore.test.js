@@ -196,6 +196,23 @@ test("valid document, comment, notification, reading session succeed and unknown
     })
   );
 
+  await assertSucceeds(
+    db.collection("bibliobf_meta").doc("app_version").set({
+      latestVersionCode: 5,
+      latestVersionName: "1.0.5",
+      releaseNotes: "Améliorations de performance.",
+      playStoreUrl: "https://play.google.com/store/apps/details?id=com.mhdsissaogo.bibliobf.com",
+      updatedAt: 1700000000000,
+    })
+  );
+
+  await assertFails(
+    db.collection("bibliobf_meta").doc("app_version").set({
+      latestVersionCode: 0,
+      latestVersionName: "",
+    })
+  );
+
   await assertFails(
     db.collection("unknown_collection").doc("x").set({ hello: "world" })
   );

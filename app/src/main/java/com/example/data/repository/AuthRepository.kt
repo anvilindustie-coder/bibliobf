@@ -523,14 +523,17 @@ class AuthRepository(
             com.example.data.firebase.FirestoreSyncResult(succeeded = false, errorMessage = e.message)
         }
 
-        if (!syncResult.succeeded && syncResult.isPermissionDenied) {
-            return@withContext Result.failure(
-                Exception("Accès au serveur temporairement refusé. Veuillez réessayer dans quelques instants.")
-            )
+        if (!syncResult.succeeded) {
+            val userMessage = when {
+                syncResult.isQuotaExceeded ->
+                    "Service momentanément saturé. Veuillez réessayer dans quelques instants."
+                else ->
+                    "Aucune connexion Internet. Veuillez vérifier votre connexion réseau et réessayer."
+            }
+            return@withContext Result.failure(Exception(userMessage))
         }
 
-        // Robust offline/VPN/weak connection fallback: save locally and queue background cloud sync
-        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, !syncResult.succeeded)
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, false)
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
         recordFreshAuthSession(uid, isNewUser = true)
@@ -620,7 +623,7 @@ class AuthRepository(
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
             return@withContext Result.failure(
-                Exception("Connexion au serveur trop lente ou interrompue. Vérifiez votre réseau (ou désactivez votre VPN) et réessayez.")
+                Exception("Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer.")
             )
         }
 
@@ -696,7 +699,7 @@ class AuthRepository(
             }
             if (cloudResult.isFailure && localMatches.isEmpty()) {
                 return@withContext Result.failure(
-                    Exception("Connexion au serveur trop lente ou interrompue. Vérifiez votre réseau (ou désactivez votre VPN) et réessayez.")
+                    Exception("Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer.")
                 )
             }
             val cloudMatches = cloudResult.getOrDefault(emptyList())
@@ -987,7 +990,7 @@ class AuthRepository(
         val syncSuccess = syncToBothCloudsBestEffort(newUser)
         if (!syncSuccess) {
             return@withContext Result.failure(
-                Exception("Aucune connexion Internet ou serveur injoignable. Veuillez vérifier votre réseau.")
+                Exception("Aucune connexion Internet. Veuillez vérifier votre connexion réseau et réessayer.")
             )
         }
 

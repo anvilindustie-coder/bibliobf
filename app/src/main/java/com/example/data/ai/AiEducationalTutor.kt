@@ -135,7 +135,7 @@ class AiEducationalTutor {
                 "je", "tu", "il", "elle", "nous", "vous", "ils", "elles", "oui", "non", "fais", "peux", "veux",
                 "montre", "mon5re", "moi", "mo8", "affiche", "donne", "cherche", "trouve", "dis", "aide",
                 "image", "limage", "photo", "president", "pres8dent", "pays", "capitale", "exercice", "corrige",
-                "merci", "bonjour", "salut", "bonsoir", "burkina", "ivoire", "divoit", "divoire", "resume", "sujet",
+                "merci", "bonjour", "salut", "bonsoir", "ivoire", "divoit", "divoire", "resume", "sujet",
                 "explique", "calcul", "cours", "classe", "svp", "plait", "definir", "definition", "exemple"
             )
             val englishMarkers = setOf(
@@ -153,8 +153,8 @@ class AiEducationalTutor {
 
             return when {
                 frScore > enScore && frScore > deScore && frScore >= 1 -> "fr"
-                enScore > frScore && enScore > deScore && enScore >= 2 && frScore == 0 -> "en"
-                deScore > frScore && deScore > enScore && deScore >= 2 && frScore == 0 -> "de"
+                enScore > frScore && enScore > deScore && enScore >= 2 -> "en"
+                deScore > frScore && deScore > enScore && deScore >= 2 -> "de"
                 hasFrenchAccents -> "fr"
                 else -> fallbackLang
             }

@@ -141,6 +141,19 @@
         "createdAt": { "type": "integer" }
       },
       "required": ["id", "fileKey", "chunkIndex", "totalChunks", "mimeType", "data", "createdAt"]
+    },
+    "AppVersionMeta": {
+      "title": "AppVersionMeta",
+      "description": "Play Store app update metadata (latestVersionCode, latestVersionName, releaseNotes, playStoreUrl).",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "releaseNotes": { "type": "string" },
+        "playStoreUrl": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["latestVersionCode", "latestVersionName"]
     }
   },
   "firestore": {
@@ -167,6 +180,10 @@
     "/bibliobf_file_chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/FileChunk" },
       "description": "Chunked binary storage for PDFs and scanned pages on Firestore Spark plan."
+    },
+    "/bibliobf_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/AppVersionMeta" },
+      "description": "Application metadata including latest Play Store version for update prompts."
     }
   }
 }

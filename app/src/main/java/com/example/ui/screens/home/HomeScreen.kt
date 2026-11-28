@@ -416,7 +416,10 @@ fun HomeScreen(
                                     // Brand info with clean light blue accents
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.clickable { onOpenGradePicker() }
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp)
+                                            .clickable { onOpenGradePicker() }
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -440,7 +443,7 @@ fun HomeScreen(
                                             )
                                         }
 
-                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Spacer(modifier = Modifier.width(10.dp))
 
                                         Column(modifier = Modifier.weight(1f, fill = false)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -448,15 +451,17 @@ fun HomeScreen(
                                                     text = "Biblio",
                                                     fontWeight = FontWeight.Black,
                                                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                    fontSize = 20.sp,
-                                                    letterSpacing = (-0.5).sp
+                                                    fontSize = 19.sp,
+                                                    letterSpacing = (-0.5).sp,
+                                                    maxLines = 1
                                                 )
                                                 Text(
                                                     text = "BF",
                                                     fontWeight = FontWeight.Black,
                                                     color = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                    fontSize = 20.sp,
-                                                    letterSpacing = (-0.5).sp
+                                                    fontSize = 19.sp,
+                                                    letterSpacing = (-0.5).sp,
+                                                    maxLines = 1
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Surface(
@@ -469,6 +474,8 @@ fun HomeScreen(
                                                         fontSize = 10.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = if (isDark) SkyBlueLight else SkyBlueOnContainer,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                     )
                                                 }

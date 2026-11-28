@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -137,7 +138,7 @@ fun WelcomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             )
 
             // 2. PAGER FLUIDE AVEC PARALLAXE SUR LES 4 ÉCRANS
@@ -205,7 +206,7 @@ fun WelcomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             )
         }
     }
@@ -222,7 +223,12 @@ private fun OnboardingHeaderBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Surface(
                 shape = RoundedCornerShape(11.dp),
                 color = if (isDark) OnboardingPalette.CardBgDark else Color.White,
@@ -237,17 +243,21 @@ private fun OnboardingHeaderBar(
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "BiblioBF",
-                    fontSize = 18.sp,
+                    fontSize = 17.5.sp,
                     fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
                 )
                 Text(
                     text = "Bibliothèque éducative",
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (isDark) OnboardingPalette.TextSecondaryDark else OnboardingPalette.TextSecondaryLight
                 )
             }
@@ -265,13 +275,15 @@ private fun OnboardingHeaderBar(
             modifier = Modifier.testTag("onboarding_skip_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Passer",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
                 )
                 Spacer(modifier = Modifier.width(4.dp))
@@ -315,30 +327,26 @@ private fun OnboardingSlideContent(
         modifier = Modifier
             .fillMaxSize()
             .widthIn(max = 560.dp)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        val compactHeight = maxHeight < 540.dp
-        val veryCompact = maxHeight < 420.dp
+        val fontScale = LocalDensity.current.fontScale
+        val narrowWidth = maxWidth < 360.dp
+        val compactHeight = maxHeight < 580.dp || narrowWidth || fontScale > 1.12f
+        val veryCompact = maxHeight < 440.dp
         val illustrationHeight: Dp = if (compactHeight) {
-            (maxHeight * 0.35f).coerceIn(110.dp, 200.dp)
+            (maxHeight * 0.33f).coerceIn(115.dp, if (narrowWidth) 195.dp else 220.dp)
         } else {
-            (maxHeight * 0.46f).coerceIn(240.dp, 315.dp)
-        }
-
-        val scrollModifier = if (compactHeight) {
-            Modifier.verticalScroll(rememberScrollState())
-        } else {
-            Modifier
+            (maxHeight * 0.43f).coerceIn(210.dp, 300.dp)
         }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(scrollModifier)
-                .padding(bottom = if (veryCompact) 2.dp else if (compactHeight) 4.dp else 6.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = if (veryCompact) 4.dp else 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = if (compactHeight) Arrangement.spacedBy(if (veryCompact) 6.dp else 8.dp) else Arrangement.SpaceEvenly
+            verticalArrangement = if (compactHeight) Arrangement.spacedBy(if (veryCompact) 6.dp else 10.dp) else Arrangement.SpaceEvenly
         ) {
             val (drawableRes, imgDescription) = when (pageIndex) {
                 0 -> R.drawable.img_onboarding_library to "Jeune lycéen africain bien coiffé utilisant BiblioBF sur smartphone entouré de livres"
@@ -751,31 +759,35 @@ private fun Feature2DHorizontalCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = if (compact) 8.dp else 10.dp),
+                .padding(
+                    horizontal = if (compact) 8.dp else 10.dp,
+                    vertical = if (compact) 8.dp else 10.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 34.dp else 38.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(if (compact) 32.dp else 38.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(badgeBackground(item.tone, isDark)),
                 contentAlignment = Alignment.Center
             ) {
                 Onboarding2DIcon(
                     type = item.iconType,
                     isDark = isDark,
-                    size = if (compact) 22.dp else 24.dp
+                    size = if (compact) 20.dp else 24.dp
                 )
             }
-            Spacer(modifier = Modifier.width(9.dp))
+            Spacer(modifier = Modifier.width(if (compact) 7.dp else 9.dp))
             Text(
                 text = item.label,
-                fontSize = if (compact) 12.5.sp else 13.sp,
-                lineHeight = 16.sp,
+                fontSize = if (compact) 11.5.sp else 13.sp,
+                lineHeight = if (compact) 14.5.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -844,24 +856,24 @@ private fun Feature2DVerticalTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = if (compact) 10.dp else 12.dp),
+                .padding(horizontal = 6.dp, vertical = if (compact) 8.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 36.dp else 40.dp)
+                    .size(if (compact) 34.dp else 40.dp)
                     .clip(CircleShape)
                     .background(badgeBackground(item.tone, isDark)),
                 contentAlignment = Alignment.Center
             ) {
-                Onboarding2DIcon(type = item.iconType, isDark = isDark, size = 23.dp)
+                Onboarding2DIcon(type = item.iconType, isDark = isDark, size = if (compact) 20.dp else 23.dp)
             }
-            Spacer(modifier = Modifier.height(7.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = item.label,
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
+                fontSize = if (compact) 11.sp else 12.sp,
+                lineHeight = if (compact) 14.sp else 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
                 textAlign = TextAlign.Center,
@@ -926,9 +938,12 @@ private fun OnboardingBottomControls(
         // Boutons discrets et compacts (Retour absent sur l'écran 1)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = if (currentPage == 0) Arrangement.End else Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (currentPage == 0) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
             if (currentPage > 0) {
                 Surface(
                     onClick = onBack,
@@ -961,6 +976,7 @@ private fun OnboardingBottomControls(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.weight(1f))
             }
 
             Surface(
