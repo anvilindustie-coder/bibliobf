@@ -118,6 +118,7 @@ object OcrScannerHelper {
         Regex("""\bwend[\s-]?manegda\b""") to "Lycée Privé Wend-Manegda",
         Regex("""\bbethanie\b""") to "Lycée Privé Béthanie de Kaya",
         Regex("""\bevangeli?que\s+de\s+kaya\b""") to "Lycée Privé Évangélique de Kaya",
+        Regex("""\bnaaba\s+koanga\b""") to "Lycée Privé Naaba Koanga de Kaya",
         Regex("""\bal[\s-]?houda\b""") to "Lycée Privé Franco-Arabe Al-Houda",
         Regex("""\bbangre\b""") to "Lycée Privé Bangré",
         Regex("""\b(?:lycee|college|ceg).*boussouma\b""") to "Lycée Départemental de Boussouma",

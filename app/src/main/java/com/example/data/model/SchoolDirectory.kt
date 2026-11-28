@@ -27,6 +27,7 @@ object SchoolDirectory {
         "Lycée Privé Wend-Manegda de Kaya",
         "Lycée Privé Béthanie de Kaya",
         "Lycée Privé Évangélique de Kaya",
+        "Lycée Privé Naaba Koanga de Kaya",
         "Lycée Privé Franco-Arabe Al-Houda de Kaya",
         "Lycée Privé Bangré de Kaya",
         "Lycée Départemental de Boussouma",

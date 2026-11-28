@@ -523,26 +523,14 @@ class AuthRepository(
             com.example.data.firebase.FirestoreSyncResult(succeeded = false, errorMessage = e.message)
         }
 
-        if (!syncResult.succeeded) {
-            if (syncResult.isQuotaExceeded) {
-                // Daily Firestore write quota temporarily reached: allow immediate access locally and queue automatic cloud sync
-                com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, true)
-                userDao.insertUser(newUser)
-                setCurrentUserId(uid)
-                recordFreshAuthSession(uid, isNewUser = true)
-                return@withContext Result.success(newUser)
-            }
-            if (syncResult.isPermissionDenied) {
-                return@withContext Result.failure(
-                    Exception("Accès au serveur temporairement refusé. Veuillez réessayer dans quelques instants.")
-                )
-            }
+        if (!syncResult.succeeded && syncResult.isPermissionDenied) {
             return@withContext Result.failure(
-                Exception("Connexion trop faible ou interrompue. Veuillez vérifier votre réseau (ou désactiver le VPN) et réessayer.")
+                Exception("Accès au serveur temporairement refusé. Veuillez réessayer dans quelques instants.")
             )
         }
 
-        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, false)
+        // Robust offline/VPN/weak connection fallback: save locally and queue background cloud sync
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, uid, !syncResult.succeeded)
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
         recordFreshAuthSession(uid, isNewUser = true)
@@ -997,10 +985,9 @@ class AuthRepository(
 
         // Automatically sync to Supabase & Firestore Cloud
         val syncSuccess = syncToBothCloudsBestEffort(newUser)
-
         if (!syncSuccess) {
             return@withContext Result.failure(
-                Exception("Connexion trop faible ou interrompue. Veuillez vérifier votre réseau et réessayer.")
+                Exception("Aucune connexion Internet ou serveur injoignable. Veuillez vérifier votre réseau.")
             )
         }
 
