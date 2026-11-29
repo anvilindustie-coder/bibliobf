@@ -1,8 +1,10 @@
 package com.example.ui.screens.assistant
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
@@ -13,6 +15,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +99,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -181,6 +187,8 @@ fun AiAssistantScreen(
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var selectedImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var selectedImageBase64 by remember { mutableStateOf<String?>(null) }
+    var isPreparingImage by remember { mutableStateOf(false) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
 
     // Lightbox / Fullscreen Image Dialog State
@@ -251,51 +259,61 @@ fun AiAssistantScreen(
         }
     }
 
-    // Launchers for Image Selection
-    val pickMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            selectedImageUri = uri
-            selectedImageBitmap = null
-            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    val stream = context.contentResolver.openInputStream(uri)
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    stream?.close()
-                    if (bmp != null) {
-                        val maxDim = 1560
-                        val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
-                            val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
-                            Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt(), (bmp.height * ratio).toInt(), true)
-                        } else bmp
-                        val out = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                        selectedImageBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    fun processSelectedImageUri(uri: Uri) {
+        selectedImageUri = uri
+        selectedImageBitmap = null
+        selectedImageBase64 = null
+        isPreparingImage = true
+        coroutineScope.launch(Dispatchers.IO) {
+            val prepared = decodeAssistantImageForVision(context, uri)
+            withContext(Dispatchers.Main) {
+                if (selectedImageUri == uri) {
+                    if (prepared != null) {
+                        selectedImageBitmap = prepared.first
+                        selectedImageBase64 = prepared.second
+                    } else {
+                        selectedImageUri = null
+                        selectedImageBitmap = null
+                        selectedImageBase64 = null
+                        Toast.makeText(
+                            context,
+                            "Impossible de charger cette image. Veuillez réessayer.",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
-                } catch (_: Exception) {
-                    selectedImageBase64 = null
+                    isPreparingImage = false
                 }
             }
         }
     }
 
+    // Launchers for Image Selection
+    val pickMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            processSelectedImageUri(uri)
+        }
+    }
+
     val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { bitmap: Bitmap? ->
-        if (bitmap != null) {
-            selectedImageBitmap = bitmap
-            selectedImageUri = null
-            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val maxDim = 1560
-                val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
-                    val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
-                    Bitmap.createScaledBitmap(bitmap, (bitmap.width * ratio).toInt(), (bitmap.height * ratio).toInt(), true)
-                } else bitmap
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                selectedImageBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            }
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val capturedUri = pendingCameraUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        pendingCameraUriString = null
+        if (success && capturedUri != null) {
+            processSelectedImageUri(capturedUri)
+        }
+    }
+
+    val launchCameraCapture: () -> Unit = {
+        runCatching {
+            val tempUri = createAssistantCameraUri(context)
+            pendingCameraUriString = tempUri.toString()
+            takePictureLauncher.launch(tempUri)
+        }.onFailure {
+            pendingCameraUriString = null
+            Toast.makeText(context, "Impossible d'ouvrir l'appareil photo.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -313,7 +331,7 @@ fun AiAssistantScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            takePictureLauncher.launch(null)
+            launchCameraCapture()
         } else {
             Toast.makeText(context, "Permission caméra nécessaire pour prendre une photo", Toast.LENGTH_SHORT).show()
         }
@@ -531,7 +549,7 @@ fun AiAssistantScreen(
     }
 
     val onSendMessage: () -> Unit = {
-        val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
+        val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading && !isPreparingImage
         if (canSend) {
             val q = inputText.trim()
             val sentImageBase64 = selectedImageBase64
@@ -541,6 +559,7 @@ fun AiAssistantScreen(
             selectedImageUri = null
             selectedImageBitmap = null
             selectedImageBase64 = null
+            isPreparingImage = false
 
             keyboardController?.hide()
             focusManager.clearFocus()
@@ -776,6 +795,7 @@ fun AiAssistantScreen(
                             selectedImageUri = null
                             selectedImageBitmap = null
                             selectedImageBase64 = null
+                            isPreparingImage = false
                             Toast.makeText(context, "Nouvelle discussion commencée", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.testTag("btn_new_chat")
@@ -842,8 +862,8 @@ fun AiAssistantScreen(
                 }
 
                 // BARRE D'ENTRÉE STYLE CHATGPT : PILULE COMPACTE (~44dp) SUR UNE SEULE LIGNE PAR DÉFAUT
-                val isExpandedInput = inputText.contains('\n') || inputText.length > 48 || selectedImageBase64 != null || selectedImageUri != null || sttManager.isListening
-                val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading
+                val isExpandedInput = inputText.contains('\n') || inputText.length > 48 || selectedImageBase64 != null || selectedImageUri != null || isPreparingImage || sttManager.isListening
+                val canSend = (inputText.isNotBlank() || selectedImageBase64 != null) && !isLoading && !isPreparingImage
 
                 Box(
                     modifier = Modifier
@@ -912,6 +932,7 @@ fun AiAssistantScreen(
                                                     selectedImageUri = null
                                                     selectedImageBitmap = null
                                                     selectedImageBase64 = null
+                                                    isPreparingImage = false
                                                 }
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
@@ -926,7 +947,7 @@ fun AiAssistantScreen(
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "Photo jointe pour l'exercice",
+                                        text = if (isPreparingImage) "Préparation de la photo..." else "Photo jointe pour l'exercice",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = if (isDark) DarkTextSecondary else LightTextSecondary
@@ -1551,7 +1572,7 @@ fun AiAssistantScreen(
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
                 if (hasCamPerm) {
-                    takePictureLauncher.launch(null)
+                    launchCameraCapture()
                 } else {
                     cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
                 }
@@ -2436,21 +2457,30 @@ private fun StructuredChatBubble(
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 // USER ATTACHED IMAGE PREVIEW IN BUBBLE
                 if (message.isUser && (message.imageUri != null || message.imageBase64 != null)) {
+                    var uriLoadFailed by remember(message.imageUri) { mutableStateOf(false) }
                     val imageModifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 220.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                         .clickable {
-                            onImageClick(message.imageUri, message.imageBase64)
+                            onImageClick(
+                                if (uriLoadFailed) null else message.imageUri,
+                                message.imageBase64
+                            )
                         }
 
-                    if (message.imageUri != null) {
+                    if (message.imageUri != null && !uriLoadFailed) {
                         AsyncImage(
                             model = message.imageUri,
                             contentDescription = "Photo jointe (cliquer pour agrandir)",
                             modifier = imageModifier,
-                            contentScale = ContentScale.Crop
+                            contentScale = ContentScale.Crop,
+                            onError = {
+                                if (message.imageBase64 != null) {
+                                    uriLoadFailed = true
+                                }
+                            }
                         )
                     } else if (message.imageBase64 != null) {
                         val bitmap = remember(message.imageBase64) {
@@ -3993,4 +4023,101 @@ private fun buildPersonalizedWelcomeMessage(
     val combined = if (habitOptions.isNotEmpty()) habitOptions + genericVaried else genericVaried
     val selectedBody = combined[seed % combined.size]
     return "$timeGreeting\n\n$selectedBody"
+}
+
+private fun createAssistantCameraUri(context: Context): Uri {
+    val tempDir = File(context.cacheDir, "camera_temp")
+    if (!tempDir.exists()) tempDir.mkdirs()
+    val tempFile = File(tempDir, "assistant_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+    return FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        tempFile
+    )
+}
+
+private fun decodeAssistantImageForVision(
+    context: Context,
+    uri: Uri,
+    maxDim: Int = 1600,
+    jpegQuality: Int = 88
+): Pair<Bitmap, String>? {
+    return try {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val rawW = boundsOpts.outWidth
+        val rawH = boundsOpts.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        var sampleSize = 1
+        while ((rawW / sampleSize) >= maxDim * 2 && (rawH / sampleSize) >= maxDim * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { exStream ->
+                ExifInterface(exStream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = Matrix()
+        var needsTransform = true
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> needsTransform = false
+        }
+
+        val oriented = if (needsTransform) {
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (rotated !== decoded) decoded.recycle()
+            rotated
+        } else {
+            decoded
+        }
+
+        val finalBitmap = if (oriented.width > maxDim || oriented.height > maxDim) {
+            val ratio = minOf(maxDim.toFloat() / oriented.width, maxDim.toFloat() / oriented.height)
+            val targetW = (oriented.width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (oriented.height * ratio).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+            if (scaled !== oriented) oriented.recycle()
+            scaled
+        } else {
+            oriented
+        }
+
+        val out = ByteArrayOutputStream()
+        finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+        val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        Pair(finalBitmap, base64)
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (_: Exception) {
+        null
+    }
 }
