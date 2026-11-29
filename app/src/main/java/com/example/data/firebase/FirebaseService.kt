@@ -29,6 +29,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -38,8 +39,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 
 data class FirestoreSyncResult(
@@ -786,21 +791,91 @@ class FirebaseService(private val context: Context) {
         val body: String
     )
 
-    private val restHttpClient: OkHttpClient by lazy {
+    private sealed class RestUsersOutcome {
+        data class Success(val users: List<UserEntity>) : RestUsersOutcome()
+        data class HttpError(val code: Int, val body: String) : RestUsersOutcome()
+        data object NetworkError : RestUsersOutcome()
+    }
+
+    private fun resolveViaDoH(hostname: String): List<InetAddress> {
+        val cleanHost = hostname.trim()
+        if (cleanHost.isBlank()) return emptyList()
+        val dohEndpoints = listOf(
+            "https://1.1.1.1/dns-query?name=${URLEncoder.encode(cleanHost, "UTF-8")}&type=A",
+            "https://8.8.8.8/resolve?name=${URLEncoder.encode(cleanHost, "UTF-8")}&type=A"
+        )
+        for (urlStr in dohEndpoints) {
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4_000
+                    readTimeout = 4_000
+                    useCaches = false
+                    setRequestProperty("Accept", "application/dns-json")
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val out = mutableListOf<InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type", 0) == 1) {
+                            val ip = ans.optString("data", "").trim()
+                            if (ip.isNotBlank()) {
+                                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { out.add(it) }
+                            }
+                        }
+                    }
+                    if (out.isNotEmpty()) return out
+                } else {
+                    conn.disconnect()
+                }
+            } catch (_: Throwable) {
+                // Try next DoH endpoint
+            }
+        }
+        return emptyList()
+    }
+
+    private val ipv4FirstDns: Dns by lazy {
+        object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val systemAddresses = try {
+                    Dns.SYSTEM.lookup(hostname)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (systemAddresses.isNotEmpty()) {
+                    val ipv4 = systemAddresses.filterIsInstance<Inet4Address>()
+                    val ipv6 = systemAddresses.filterIsInstance<Inet6Address>()
+                    return if (ipv4.isNotEmpty()) ipv4 + ipv6 else systemAddresses
+                }
+                val doh = resolveViaDoH(hostname)
+                if (doh.isNotEmpty()) return doh
+                return Dns.SYSTEM.lookup(hostname)
+            }
+        }
+    }
+
+    // HTTP/1.1 primary client with IPv4-first DNS (mirrors Supabase HTTPS transport, immune to VPN HTTP/2 & IPv6 stalls)
+    private val restHttp11Client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(18, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .dns(ipv4FirstDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(35, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
 
-    private val restHttp11Client: OkHttpClient by lazy {
+    private val restHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .connectTimeout(18, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
+            .dns(ipv4FirstDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(35, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -841,31 +916,34 @@ class FirebaseService(private val context: Context) {
         endpoint: String,
         jsonBody: String? = null
     ): RestResponse? {
+        val upperMethod = method.uppercase()
         fun tryClient(client: OkHttpClient): RestResponse? {
             return try {
-                val builder = Request.Builder().url(endpoint)
-                when (method.uppercase()) {
+                val builder = Request.Builder()
+                    .url(endpoint)
+                    .header("Accept", "application/json")
+                when (upperMethod) {
                     "POST" -> builder.post((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                     "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    "DELETE" -> builder.delete()
                     else -> builder.get()
                 }
                 client.newCall(builder.build()).execute().use { resp ->
                     RestResponse(resp.code, resp.body?.string().orEmpty())
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "OkHttp REST $method failed: ${e.message}")
+                Log.w(TAG, "OkHttp REST $upperMethod failed: ${e.message}")
                 null
             }
         }
 
-        // 1. Primary OkHttp call (connection pooled)
-        tryClient(restHttpClient)?.let { return it }
-
-        // 2. Fallback to HTTP/1.1 OkHttp (bypasses VPN HTTP/2 ALPN stalls)
+        // 1. HTTP/1.1 OkHttp first (avoids VPN HTTP/2 ALPN stalls, resolves IPv4 first + DoH fallback)
         tryClient(restHttp11Client)?.let { return it }
 
-        // 3. Fallback to HttpURLConnection for legacy/VPN TLS stacks (supports PATCH via X-HTTP-Method-Override)
-        val upperMethod = method.uppercase()
+        // 2. Standard HTTP/2 + HTTP/1.1 OkHttp fallback
+        tryClient(restHttpClient)?.let { return it }
+
+        // 3. HttpURLConnection fallback for legacy TLS stacks (supports PATCH via X-HTTP-Method-Override)
         return try {
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 if (upperMethod == "PATCH") {
@@ -874,11 +952,11 @@ class FirebaseService(private val context: Context) {
                 } else {
                     requestMethod = upperMethod
                 }
-                connectTimeout = 18_000
-                readTimeout = 25_000
+                connectTimeout = 15_000
+                readTimeout = 30_000
                 useCaches = false
                 setRequestProperty("Accept", "application/json")
-                if (jsonBody != null) {
+                if (jsonBody != null && (upperMethod == "POST" || upperMethod == "PATCH")) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
@@ -890,7 +968,7 @@ class FirebaseService(private val context: Context) {
             conn.disconnect()
             RestResponse(code, body)
         } catch (e: Throwable) {
-            Log.w(TAG, "HttpURLConnection REST $method failed: ${e.message}")
+            Log.w(TAG, "HttpURLConnection REST $upperMethod failed: ${e.message}")
             null
         }
     }
@@ -1047,9 +1125,16 @@ class FirebaseService(private val context: Context) {
             "dailyActivityMap" to dailyMap
         )
 
+        // 1. Direct HTTPS REST first (matches Supabase behavior, immune to AppCheck/gRPC stalls)
+        val restRes = syncUserViaRest(user.id, userData)
+        if (restRes.succeeded || restRes.isQuotaExceeded) {
+            return@withContext restRes
+        }
+
+        // 2. Fallback to Firestore SDK if REST failed
         if (db != null) {
             try {
-                val completed = withTimeoutOrNull(4_500L) {
+                val completed = withTimeoutOrNull(6_000L) {
                     db.collection(COLLECTION_USERS)
                         .document(user.id)
                         .set(userData, SetOptions.merge())
@@ -1060,7 +1145,7 @@ class FirebaseService(private val context: Context) {
                     return@withContext FirestoreSyncResult(succeeded = true)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Firestore SDK user sync failed: ${e.message}")
+                Log.w(TAG, "Firestore SDK user sync fallback failed: ${e.message}")
                 val fsException = generateSequence<Throwable>(e) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
@@ -1087,8 +1172,7 @@ class FirebaseService(private val context: Context) {
             }
         }
 
-        // HTTPS REST fallback when Firestore SDK gRPC/AppCheck stalls over VPN or weak links
-        syncUserViaRest(user.id, userData)
+        restRes
     }
 
     suspend fun fetchUserFromFirestore(
@@ -1099,6 +1183,37 @@ class FirebaseService(private val context: Context) {
         val clean = identifierOrEmail.trim().replace(Regex("\\s+"), " ")
         if (clean.isBlank()) return@withContext null
 
+        // 1. Direct HTTPS REST first (instant & immune to gRPC/AppCheck hangs)
+        if (!clean.contains("@") && !clean.contains(" ")) {
+            val restById = runRestFetchUserById(clean, restoreProgressToLocal = true)
+            if (restById != null) return@withContext restById
+        }
+        val queryField = if (clean.contains("@")) "email" else "fullNameLower"
+        val queryVal = clean.lowercase()
+        val restList = runRestUsersNameQuery(queryField, queryVal, lightweightProjection = false, restoreProgressToLocal = true)
+        if (!restList.isNullOrEmpty()) return@withContext restList.first()
+        if (!clean.contains("@")) {
+            val restExact = runRestUsersNameQuery("fullName", clean, lightweightProjection = false, restoreProgressToLocal = true)
+            if (!restExact.isNullOrEmpty()) return@withContext restExact.first()
+
+            // Supabase-style accent/order-insensitive fallback via lightweight scan + full doc hydration
+            val fuzzyOutcome = runRestAllUsersProjectionQuery()
+            if (fuzzyOutcome is RestUsersOutcome.Success) {
+                val matched = fuzzyOutcome.users
+                    .mapNotNull { u ->
+                        val score = matchScoreSupabaseStyle(u.fullName, clean, allowSubstring = true)
+                        if (score > 0) score to u else null
+                    }
+                    .sortedByDescending { it.first }
+                    .firstOrNull()
+                    ?.second
+                if (matched != null) {
+                    return@withContext runRestFetchUserById(matched.id, restoreProgressToLocal = true) ?: matched
+                }
+            }
+        }
+
+        // 2. Fallback to Firestore SDK if REST failed or missed
         val sdkTimeout = timeoutMs.coerceIn(3_000L, 12_000L)
         if (db != null) {
             try {
@@ -1137,23 +1252,10 @@ class FirebaseService(private val context: Context) {
                     return@withContext parseUserDocument(doc, restoreProgressToLocal = true)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "SDK fetchUserFromFirestore failed, trying REST fallback: ${e.message}")
+                Log.w(TAG, "SDK fetchUserFromFirestore fallback failed: ${e.message}")
             }
         }
 
-        // HTTPS REST fallback
-        if (!clean.contains("@") && !clean.contains(" ")) {
-            val restById = runRestFetchUserById(clean, restoreProgressToLocal = true)
-            if (restById != null) return@withContext restById
-        }
-        val queryField = if (clean.contains("@")) "email" else "fullNameLower"
-        val queryVal = clean.lowercase()
-        val restList = runRestUsersNameQuery(queryField, queryVal, lightweightProjection = false, restoreProgressToLocal = true)
-        if (!restList.isNullOrEmpty()) return@withContext restList.first()
-        if (!clean.contains("@")) {
-            val restExact = runRestUsersNameQuery("fullName", clean, lightweightProjection = false, restoreProgressToLocal = true)
-            if (!restExact.isNullOrEmpty()) return@withContext restExact.first()
-        }
         null
     }
 
@@ -1262,6 +1364,37 @@ class FirebaseService(private val context: Context) {
         )
     }
 
+    internal fun normalizeLookupText(raw: String): String {
+        val decomposed = Normalizer.normalize(raw.trim(), Normalizer.Form.NFD)
+        val noMarks = decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return noMarks.lowercase().replace(Regex("\\s+"), " ").trim()
+    }
+
+    internal fun matchScoreSupabaseStyle(
+        candidateName: String,
+        queryName: String,
+        allowSubstring: Boolean = true
+    ): Int {
+        val normCandidate = normalizeLookupText(candidateName)
+        val normQuery = normalizeLookupText(queryName)
+        if (normCandidate.isBlank() || normQuery.isBlank()) return 0
+        if (normCandidate == normQuery) return 3
+
+        val candTokens = normCandidate.split(" ").filter { it.isNotBlank() }
+        val queryTokens = normQuery.split(" ").filter { it.isNotBlank() }
+        if (candTokens.isNotEmpty() && candTokens.sorted() == queryTokens.sorted()) {
+            return 2
+        }
+
+        if (allowSubstring && normQuery.length >= 3) {
+            if (normCandidate.contains(normQuery)) return 1
+            if (queryTokens.all { qt -> candTokens.any { ct -> ct == qt || ct.startsWith(qt) } }) {
+                return 1
+            }
+        }
+        return 0
+    }
+
     private fun runRestFetchUserById(userId: String, restoreProgressToLocal: Boolean): UserEntity? {
         val cfg = resolveFirestoreRestConfig() ?: return null
         val (projectId, apiKey, dbId) = cfg
@@ -1278,32 +1411,32 @@ class FirebaseService(private val context: Context) {
         }
     }
 
-    private fun runRestUsersNameQuery(
+    private fun lightweightUserProjectedFieldsJson(): JSONArray {
+        val projectedFields = listOf(
+            "id", "email", "fullName", "fullNameLower", "password",
+            "gradeLevel", "schoolName", "city", "seriesOrOption",
+            "preferredSubjects", "readingGoalPagesPerWeek",
+            "secretQuestion", "secretAnswerHash", "role",
+            "isVerified", "isProfileCompleted", "createdAt"
+        )
+        return JSONArray().apply {
+            projectedFields.forEach { f -> put(JSONObject().put("fieldPath", f)) }
+        }
+    }
+
+    private fun runRestUsersNameQueryDetailed(
         fieldPath: String,
         value: String,
         lightweightProjection: Boolean = true,
         restoreProgressToLocal: Boolean = false
-    ): List<UserEntity>? {
-        val cfg = resolveFirestoreRestConfig() ?: return null
+    ): RestUsersOutcome {
+        val cfg = resolveFirestoreRestConfig() ?: return RestUsersOutcome.NetworkError
         val (projectId, apiKey, dbId) = cfg
         return try {
             val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
             val structuredQuery = JSONObject().apply {
                 if (lightweightProjection) {
-                    val projectedFields = listOf(
-                        "id", "email", "fullName", "fullNameLower", "password",
-                        "gradeLevel", "schoolName", "city", "seriesOrOption",
-                        "preferredSubjects", "readingGoalPagesPerWeek",
-                        "secretQuestion", "secretAnswerHash", "role",
-                        "isVerified", "isProfileCompleted", "createdAt"
-                    )
-                    put("select", JSONObject().apply {
-                        put("fields", JSONArray().apply {
-                            projectedFields.forEach { f ->
-                                put(JSONObject().put("fieldPath", f))
-                            }
-                        })
-                    })
+                    put("select", JSONObject().put("fields", lightweightUserProjectedFieldsJson()))
                 }
                 put("from", JSONArray().apply {
                     put(JSONObject().apply { put("collectionId", COLLECTION_USERS) })
@@ -1318,13 +1451,14 @@ class FirebaseService(private val context: Context) {
                 put("limit", 20)
             }
             val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
-            val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
+            val resp = executeRestRequest("POST", endpoint, bodyJson.toString())
+                ?: return RestUsersOutcome.NetworkError
             if (resp.code !in 200..299) {
-                Log.w(TAG, "REST user query failed HTTP ${resp.code}")
-                return null
+                Log.w(TAG, "REST user query failed HTTP ${resp.code}: ${resp.body.take(200)}")
+                return RestUsersOutcome.HttpError(resp.code, resp.body)
             }
             val raw = resp.body.trim()
-            if (raw.isBlank() || !raw.startsWith("[")) return emptyList()
+            if (raw.isBlank() || !raw.startsWith("[")) return RestUsersOutcome.Success(emptyList())
             val arr = JSONArray(raw)
             val out = mutableListOf<UserEntity>()
             for (i in 0 until arr.length()) {
@@ -1332,39 +1466,143 @@ class FirebaseService(private val context: Context) {
                 val docObj = item.optJSONObject("document") ?: continue
                 parseRestUserDocument(docObj, restoreProgressToLocal = restoreProgressToLocal)?.let { out.add(it) }
             }
-            out
+            RestUsersOutcome.Success(out)
         } catch (e: Throwable) {
             Log.w(TAG, "REST user query exception: ${e.message}")
-            null
+            RestUsersOutcome.NetworkError
         }
     }
 
-    suspend fun fetchUsersByNameDetailedFromFirestore(fullName: String): Result<List<UserEntity>> = withContext(Dispatchers.IO) {
+    private fun runRestUsersNameQuery(
+        fieldPath: String,
+        value: String,
+        lightweightProjection: Boolean = true,
+        restoreProgressToLocal: Boolean = false
+    ): List<UserEntity>? {
+        return when (val res = runRestUsersNameQueryDetailed(fieldPath, value, lightweightProjection, restoreProgressToLocal)) {
+            is RestUsersOutcome.Success -> res.users
+            else -> null
+        }
+    }
+
+    private fun runRestAllUsersProjectionQuery(
+        lightweightProjection: Boolean = true,
+        restoreProgressToLocal: Boolean = false,
+        limit: Int = 500
+    ): RestUsersOutcome {
+        val cfg = resolveFirestoreRestConfig() ?: return RestUsersOutcome.NetworkError
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val structuredQuery = JSONObject().apply {
+                if (lightweightProjection) {
+                    put("select", JSONObject().put("fields", lightweightUserProjectedFieldsJson()))
+                }
+                put("from", JSONArray().apply {
+                    put(JSONObject().apply { put("collectionId", COLLECTION_USERS) })
+                })
+                put("limit", limit)
+            }
+            val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
+            val resp = executeRestRequest("POST", endpoint, bodyJson.toString())
+                ?: return RestUsersOutcome.NetworkError
+            if (resp.code !in 200..299) {
+                Log.w(TAG, "REST users scan failed HTTP ${resp.code}")
+                return RestUsersOutcome.HttpError(resp.code, resp.body)
+            }
+            val raw = resp.body.trim()
+            if (raw.isBlank() || !raw.startsWith("[")) return RestUsersOutcome.Success(emptyList())
+            val arr = JSONArray(raw)
+            val out = mutableListOf<UserEntity>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val docObj = item.optJSONObject("document") ?: continue
+                parseRestUserDocument(docObj, restoreProgressToLocal = restoreProgressToLocal)?.let { out.add(it) }
+            }
+            RestUsersOutcome.Success(out)
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST users scan exception: ${e.message}")
+            RestUsersOutcome.NetworkError
+        }
+    }
+
+    suspend fun fetchUsersByNameDetailedFromFirestore(
+        fullName: String,
+        allowFuzzyMatch: Boolean = true
+    ): Result<List<UserEntity>> = withContext(Dispatchers.IO) {
         val db = firestore
         val clean = fullName.trim().replace(Regex("\\s+"), " ")
         if (clean.isBlank()) return@withContext Result.success(emptyList())
 
-        coroutineScope {
-            val sdkDeferred = async {
-                if (db == null) return@async null
-                try {
-                    val lowerSnap = withTimeoutOrNull(6_000L) {
-                        db.collection(COLLECTION_USERS)
-                            .whereEqualTo("fullNameLower", clean.lowercase())
-                            .limit(20)
-                            .get()
-                            .await()
+        // 1. Direct HTTPS REST lookup (mirrors Supabase ilike + *ilike* without AppCheck/gRPC stalls)
+        var lastRestFailure: RestUsersOutcome? = null
+
+        val primaryField = if (clean.contains("@")) "email" else "fullNameLower"
+        val primaryOutcome = runRestUsersNameQueryDetailed(primaryField, clean.lowercase(), lightweightProjection = true)
+        when (primaryOutcome) {
+            is RestUsersOutcome.Success -> {
+                if (primaryOutcome.users.isNotEmpty()) {
+                    return@withContext Result.success(primaryOutcome.users)
+                }
+                if (!clean.contains("@")) {
+                    // Check exact-case fullName (for any legacy docs without fullNameLower)
+                    val exactOutcome = runRestUsersNameQueryDetailed("fullName", clean, lightweightProjection = true)
+                    if (exactOutcome is RestUsersOutcome.Success && exactOutcome.users.isNotEmpty()) {
+                        return@withContext Result.success(exactOutcome.users)
                     }
-                    if (lowerSnap != null) {
-                        if (!lowerSnap.isEmpty) {
-                            return@async lowerSnap.documents.mapNotNull { doc ->
-                                try {
-                                    if (!doc.exists()) null else parseUserDocument(doc, restoreProgressToLocal = false)
-                                } catch (_: Exception) {
-                                    null
-                                }
+
+                    // Supabase-style case/accent/word-order/substring fallback via lightweight projection
+                    val scanOutcome = runRestAllUsersProjectionQuery(lightweightProjection = true, restoreProgressToLocal = false)
+                    if (scanOutcome is RestUsersOutcome.Success) {
+                        val scored = scanOutcome.users.mapNotNull { u ->
+                            val score = matchScoreSupabaseStyle(u.fullName, clean, allowSubstring = allowFuzzyMatch)
+                            if (score > 0) score to u else null
+                        }.sortedByDescending { it.first }
+                        val bestExactOrReordered = scored.filter { it.first >= 2 }.map { it.second }
+                        if (bestExactOrReordered.isNotEmpty()) {
+                            return@withContext Result.success(bestExactOrReordered)
+                        }
+                        if (allowFuzzyMatch) {
+                            val fuzzyMatches = scored.filter { it.first == 1 }.map { it.second }
+                            if (fuzzyMatches.isNotEmpty()) {
+                                return@withContext Result.success(fuzzyMatches)
                             }
                         }
+                        return@withContext Result.success(emptyList())
+                    } else {
+                        lastRestFailure = scanOutcome
+                    }
+                } else {
+                    return@withContext Result.success(emptyList())
+                }
+            }
+            is RestUsersOutcome.HttpError, is RestUsersOutcome.NetworkError -> {
+                lastRestFailure = primaryOutcome
+            }
+        }
+
+        // 2. Fallback to Firestore SDK only if REST could not complete
+        if (db != null) {
+            try {
+                val lowerSnap = withTimeoutOrNull(6_000L) {
+                    db.collection(COLLECTION_USERS)
+                        .whereEqualTo(primaryField, clean.lowercase())
+                        .limit(20)
+                        .get()
+                        .await()
+                }
+                if (lowerSnap != null) {
+                    if (!lowerSnap.isEmpty) {
+                        val parsed = lowerSnap.documents.mapNotNull { doc ->
+                            try {
+                                if (!doc.exists()) null else parseUserDocument(doc, restoreProgressToLocal = false)
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        return@withContext Result.success(parsed)
+                    }
+                    if (!clean.contains("@")) {
                         val exactSnap = withTimeoutOrNull(4_000L) {
                             db.collection(COLLECTION_USERS)
                                 .whereEqualTo("fullName", clean)
@@ -1373,52 +1611,34 @@ class FirebaseService(private val context: Context) {
                                 .await()
                         }
                         if (exactSnap != null) {
-                            return@async exactSnap.documents.mapNotNull { doc ->
+                            val parsed = exactSnap.documents.mapNotNull { doc ->
                                 try {
                                     if (!doc.exists()) null else parseUserDocument(doc, restoreProgressToLocal = false)
                                 } catch (_: Exception) {
                                     null
                                 }
                             }
+                            return@withContext Result.success(parsed)
                         }
-                        return@async emptyList()
                     }
-                    null
-                } catch (e: Exception) {
-                    Log.w(TAG, "SDK fetchUsersByName failed: ${e.message}")
-                    null
+                    return@withContext Result.success(emptyList())
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "SDK fallback fetchUsersByName failed: ${e.message}")
             }
-
-            val restDeferred = async {
-                val restLower = runRestUsersNameQuery("fullNameLower", clean.lowercase(), lightweightProjection = true)
-                if (restLower != null) {
-                    if (restLower.isNotEmpty()) return@async restLower
-                    val restExact = runRestUsersNameQuery("fullName", clean, lightweightProjection = true)
-                    if (restExact != null) return@async restExact
-                }
-                null
-            }
-
-            // Race SDK & projected HTTPS REST: whichever returns a definitive list first wins immediately
-            val firstTag = select<Pair<String, List<UserEntity>?>> {
-                restDeferred.onAwait { "rest" to it }
-                sdkDeferred.onAwait { "sdk" to it }
-            }
-            val firstRes = firstTag.second
-            if (firstRes != null) {
-                sdkDeferred.cancel()
-                restDeferred.cancel()
-                return@coroutineScope Result.success(firstRes)
-            }
-
-            val secondRes = if (firstTag.first == "rest") sdkDeferred.await() else restDeferred.await()
-            if (secondRes != null) {
-                return@coroutineScope Result.success(secondRes)
-            }
-
-            Result.failure(Exception("Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."))
         }
+
+        val errMsg = when (val fail = lastRestFailure) {
+            is RestUsersOutcome.HttpError -> {
+                if (fail.code == 429 || fail.body.contains("RESOURCE_EXHAUSTED", ignoreCase = true)) {
+                    "Service momentanément saturé. Veuillez réessayer dans quelques instants."
+                } else {
+                    "Connexion impossible pour le moment. Veuillez réessayer."
+                }
+            }
+            else -> "Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."
+        }
+        Result.failure(Exception(errMsg))
     }
 
     suspend fun fetchUsersByNameFromFirestore(fullName: String): List<UserEntity> {
@@ -1426,6 +1646,17 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchAllUsersFromFirestore(): List<UserEntity> = withContext(Dispatchers.IO) {
+        // 1. REST runQuery first (reliable over VPN & weak networks)
+        val restRes = runRestAllUsersProjectionQuery(
+            lightweightProjection = false,
+            restoreProgressToLocal = false,
+            limit = 500
+        )
+        if (restRes is RestUsersOutcome.Success) {
+            return@withContext restRes.users
+        }
+
+        // 2. Firestore SDK fallback
         val db = firestore ?: return@withContext emptyList()
         try {
             val snapshot = withTimeoutOrNull(12_000L) {
@@ -1435,7 +1666,7 @@ class FirebaseService(private val context: Context) {
             snapshot.documents.mapNotNull { doc ->
                 try {
                     if (!doc.exists()) return@mapNotNull null
-                    parseUserDocument(doc, restoreProgressToLocal = true)
+                    parseUserDocument(doc, restoreProgressToLocal = false)
                 } catch (_: Exception) {
                     null
                 }
@@ -1447,6 +1678,16 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun deleteUserFromFirestore(userId: String): Boolean = withContext(Dispatchers.IO) {
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val encodedId = URLEncoder.encode(userId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_USERS/$encodedId?key=$apiKey"
+            val resp = executeRestRequest("DELETE", endpoint)
+            if (resp != null && (resp.code in 200..299 || resp.code == 404)) {
+                return@withContext true
+            }
+        }
         val db = firestore ?: return@withContext false
         try {
             withTimeoutOrNull(8_000L) {
@@ -1464,6 +1705,19 @@ class FirebaseService(private val context: Context) {
      * Returns null on network/timeout errors so the client does not erroneously sign users out offline.
      */
     suspend fun checkUserExistsInFirestore(userId: String): Boolean? = withContext(Dispatchers.IO) {
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val encodedId = URLEncoder.encode(userId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_USERS/$encodedId?mask.fieldPaths=id&key=$apiKey"
+            val resp = executeRestRequest("GET", endpoint)
+            if (resp != null) {
+                when (resp.code) {
+                    in 200..299 -> return@withContext true
+                    404 -> return@withContext false
+                }
+            }
+        }
         val db = firestore
         if (db != null) {
             try {
@@ -1475,16 +1729,7 @@ class FirebaseService(private val context: Context) {
                 Log.d(TAG, "SDK checkUserExistsInFirestore failed: ${e.message}")
             }
         }
-        val cfg = resolveFirestoreRestConfig() ?: return@withContext null
-        val (projectId, apiKey, dbId) = cfg
-        val encodedId = URLEncoder.encode(userId, "UTF-8")
-        val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_USERS/$encodedId?mask.fieldPaths=id&key=$apiKey"
-        val resp = executeRestRequest("GET", endpoint) ?: return@withContext null
-        when (resp.code) {
-            in 200..299 -> true
-            404 -> false
-            else -> null
-        }
+        null
     }
 
     suspend fun updateUserRoleAndGradeInFirestore(
@@ -1492,14 +1737,19 @@ class FirebaseService(private val context: Context) {
         role: String,
         grade: String
     ): Boolean = withContext(Dispatchers.IO) {
+        val safeRole = role.trim().uppercase().let { if (it == "ADMIN") "ADMIN" else "USER" }
+        val cleanGrade = grade.trim().take(80)
+        val now = System.currentTimeMillis()
+        val patch = hashMapOf<String, Any?>(
+            "role" to safeRole,
+            "gradeLevel" to cleanGrade,
+            "updatedAt" to now
+        )
+        if (syncUserViaRest(userId, patch).succeeded) {
+            return@withContext true
+        }
         val db = firestore ?: return@withContext false
         try {
-            val safeRole = role.trim().uppercase().let { if (it == "ADMIN") "ADMIN" else "USER" }
-            val patch = hashMapOf<String, Any>(
-                "role" to safeRole,
-                "gradeLevel" to grade.trim().take(80),
-                "updatedAt" to System.currentTimeMillis()
-            )
             withTimeoutOrNull(8_000L) {
                 db.collection(COLLECTION_USERS)
                     .document(userId)

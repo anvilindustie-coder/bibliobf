@@ -223,4 +223,49 @@ class AuthRestAndSignInTest {
             )
         )
     }
+
+    @Test
+    fun normalizeAndMatchScoreSupabaseStyle_handlesAccentsSpacesOrderAndSubstrings() {
+        assertEquals("abdoul sana", firebaseService.normalizeLookupText("  Abdoul   SANA "))
+        assertEquals("awa ouedraogo", firebaseService.normalizeLookupText("Awa Ouédraogo"))
+
+        // Exact normalized match -> score 3
+        assertEquals(3, firebaseService.matchScoreSupabaseStyle("Awa Ouédraogo", "awa   ouedraogo", allowSubstring = false))
+        // Reversed word order -> score 2
+        assertEquals(2, firebaseService.matchScoreSupabaseStyle("Abdoul SANA", "SANA Abdoul", allowSubstring = false))
+        // Partial / substring -> score 1 only when allowSubstring = true
+        assertEquals(1, firebaseService.matchScoreSupabaseStyle("Abdoul SANA", "Abdoul", allowSubstring = true))
+        assertEquals(0, firebaseService.matchScoreSupabaseStyle("Abdoul SANA", "Abdoul", allowSubstring = false))
+    }
+
+    @Test
+    fun signInSimple_supportsAccentsAndReversedNamesOfflineLikeSupabase() = runBlocking {
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("12345".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+        val localUser = UserEntity(
+            id = "local_awa_1",
+            email = "awa@bibliobf.bf",
+            fullName = "Awa Ouédraogo",
+            password = hash,
+            gradeLevel = "3e",
+            schoolName = "Lycée Zinda",
+            city = "Ouagadougou",
+            seriesOrOption = "Enseignement Général",
+            isProfileCompleted = true
+        )
+        db.userDao().insertUser(localUser)
+
+        // Login with reversed order and no accent
+        val resReordered = authRepository.signInSimple("ouedraogo   awa", "12345")
+        assertTrue(resReordered.isSuccess)
+        assertEquals("local_awa_1", resReordered.getOrNull()?.id)
+
+        // Login with partial first name (fuzzy match like Supabase *ilike*)
+        val resPartial = authRepository.signInSimple("Awa", "12345")
+        assertTrue(resPartial.isSuccess)
+        assertEquals("local_awa_1", resPartial.getOrNull()?.id)
+    }
 }
+

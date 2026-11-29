@@ -378,6 +378,28 @@ class AuthRepository(
         Result.success(newUser)
     }
 
+    private suspend fun findLocalUsersSupabaseStyle(
+        cleanName: String,
+        allowFuzzyMatch: Boolean
+    ): List<UserEntity> {
+        val exact = userDao.getUsersByNameDirect(cleanName)
+        if (exact.isNotEmpty()) return exact
+
+        val allLocal = userDao.getAllUsersDirect()
+        val scored = allLocal.mapNotNull { u ->
+            val score = firebaseService.matchScoreSupabaseStyle(
+                candidateName = u.fullName,
+                queryName = cleanName,
+                allowSubstring = allowFuzzyMatch
+            )
+            if (score > 0) score to u else null
+        }.sortedByDescending { it.first }
+
+        val exactOrReordered = scored.filter { it.first >= 2 }.map { it.second }
+        if (exactOrReordered.isNotEmpty()) return exactOrReordered
+        return if (allowFuzzyMatch) scored.map { it.second } else emptyList()
+    }
+
     // -------------------------------------------------------------
     // SIMPLE SIGN UP (NOM + CLASSE + ETABLISSEMENT + MOT DE PASSE)
     // -------------------------------------------------------------
@@ -421,12 +443,12 @@ class AuthRepository(
             return@withContext Result.failure(UserAlreadyExistsException(cleanName, "Cet identifiant est réservé. Veuillez vous connecter directement."))
         }
 
-        // 1. Check if user with this name already exists in local DB
-        val existingLocal = userDao.getUsersByNameDirect(cleanName)
+        // 1. Check if user with this name already exists in local DB (accent/order-insensitive, no substring collision)
+        val existingLocal = findLocalUsersSupabaseStyle(cleanName, allowFuzzyMatch = false)
         val hashed = hashPassword(cleanPass)
         val matchedLocal = existingLocal.firstOrNull {
-            it.password.isBlank() || it.password == hashed || it.password == cleanPass
-        }
+            it.password == hashed || it.password == cleanPass
+        } ?: existingLocal.firstOrNull { it.password.isBlank() }
         if (matchedLocal != null) {
             val updatedUser = matchedLocal.copy(
                 gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else matchedLocal.gradeLevel,
@@ -443,15 +465,16 @@ class AuthRepository(
             return@withContext Result.success(updatedUser)
         }
 
-        // 2. Check if user exists in Firestore Cloud (checking all homonyms, with REST fallback)
+        // 2. Check if user exists in Firestore Cloud (exact/accent/order match, no substring collision)
         val cloudCandidatesRes = try {
-            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName)
+            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = false)
         } catch (e: Throwable) {
             Result.failure(e)
         }
-        val existingCloud = cloudCandidatesRes.getOrNull()?.firstOrNull {
-            it.password.isBlank() || it.password == hashed || it.password == cleanPass
-        }
+        val cloudList = cloudCandidatesRes.getOrNull().orEmpty()
+        val existingCloud = cloudList.firstOrNull {
+            it.password == hashed || it.password == cleanPass
+        } ?: cloudList.firstOrNull { it.password.isBlank() }
         if (existingCloud != null) {
             val hydrated = try {
                 firebaseService.fetchUserFromFirestore(existingCloud.id, timeoutMs = 6_000L) ?: existingCloud
@@ -574,12 +597,12 @@ class AuthRepository(
             return@withContext Result.success(adminUser)
         }
 
-        // 1. Check local database first (supports homonyms and works even offline or on weak 2G/3G networks)
-        val localMatches = userDao.getUsersByNameDirect(cleanName)
+        // 1. Check local database first (supports homonyms, accents, reversed names, and offline login)
+        val localMatches = findLocalUsersSupabaseStyle(cleanName, allowFuzzyMatch = true)
         if (localMatches.isNotEmpty()) {
             val localUser = localMatches.firstOrNull {
-                it.password.isBlank() || it.password == hashed || it.password == cleanPass
-            }
+                it.password == hashed || it.password == cleanPass
+            } ?: localMatches.firstOrNull { it.password.isBlank() }
             if (localUser != null) {
                 val online = NetworkHelper.isOnline(context)
                 val remoteFire = if (online) try {
@@ -611,9 +634,9 @@ class AuthRepository(
             )
         }
 
-        // 2. Query Firestore Cloud by name (e.g. connecting from another phone, after reinstall, or homonym in cloud)
+        // 2. Query Firestore Cloud by name (Supabase-parity HTTPS REST lookup with fuzzy/accent/order support)
         val cloudResult = try {
-            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName)
+            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = true)
         } catch (e: Throwable) {
             Result.failure(e)
         }
@@ -622,16 +645,18 @@ class AuthRepository(
             if (localMatches.isNotEmpty()) {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
-            return@withContext Result.failure(
-                Exception("Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer.")
-            )
+            val errMsg = cloudResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                ?: "Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."
+            return@withContext Result.failure(Exception(errMsg))
         }
 
         val cloudCandidates = cloudResult.getOrDefault(emptyList())
 
         if (cloudCandidates.isNotEmpty()) {
             val matchedCloudUser = cloudCandidates.firstOrNull { candidate ->
-                candidate.password.isBlank() || candidate.password == hashed || candidate.password == cleanPass
+                candidate.password == hashed || candidate.password == cleanPass
+            } ?: cloudCandidates.firstOrNull { candidate ->
+                candidate.password.isBlank()
             }
             if (matchedCloudUser != null) {
                 val hydratedCloud = try {
@@ -684,23 +709,23 @@ class AuthRepository(
         }
 
         // 1. Check local database first
-        val localMatches = userDao.getUsersByNameDirect(cleanName)
+        val localMatches = findLocalUsersSupabaseStyle(cleanName, allowFuzzyMatch = true)
         val localWithQuestion = localMatches.firstOrNull { it.secretQuestion.isNotBlank() && it.secretAnswerHash.isNotBlank() }
         if (localWithQuestion != null) {
             return@withContext Result.success(localWithQuestion)
         }
 
-        // 2. Query Firestore Cloud if online (checking all homonyms)
+        // 2. Query Firestore Cloud if online (checking all homonyms, accent/order/fuzzy parity with Supabase)
         if (NetworkHelper.isOnline(context)) {
             val cloudResult = try {
-                firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName)
+                firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = true)
             } catch (e: Throwable) {
                 Result.failure(e)
             }
             if (cloudResult.isFailure && localMatches.isEmpty()) {
-                return@withContext Result.failure(
-                    Exception("Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer.")
-                )
+                val errMsg = cloudResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                    ?: "Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."
+                return@withContext Result.failure(Exception(errMsg))
             }
             val cloudMatches = cloudResult.getOrDefault(emptyList())
             val cloudWithQuestion = cloudMatches.firstOrNull {
