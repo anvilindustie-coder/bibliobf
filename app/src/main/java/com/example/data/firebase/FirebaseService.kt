@@ -565,15 +565,22 @@ class FirebaseService(private val context: Context) {
         }
         val title = doc.getString("title")?.trim() ?: return null to false
 
+        val desc = doc.getString("description") ?: ""
         val isTestDoc = title.contains("Test Document", ignoreCase = true) ||
             title.contains("BiblioBF Test", ignoreCase = true) ||
+            title.contains("sentinelle", ignoreCase = true) ||
+            desc.contains("sentinelle", ignoreCase = true) ||
+            title.contains("grand inventeur", ignoreCase = true) ||
+            title.startsWith("Doc Admin", ignoreCase = true) ||
             title.startsWith("Doc 17") ||
             title.startsWith("Doc 18") ||
             title.startsWith("Doc 19") ||
             (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
             title.equals("Test", ignoreCase = true) ||
             title.equals("Untitled", ignoreCase = true)
-        if (isTestDoc) return null to false
+        if (isTestDoc) {
+            return null to false
+        }
 
         val author = doc.getString("authorName") ?: "Éducation Nationale BF"
         val authorId = doc.getString("authorId") ?: "cloud_admin"
@@ -583,7 +590,6 @@ class FirebaseService(private val context: Context) {
         val category = doc.getString("category") ?: "Général"
         val year = (doc.get("year") as? Number)?.toInt() ?: 2025
         val sessionTour = doc.getString("sessionTour") ?: "1er Tour"
-        val desc = doc.getString("description") ?: ""
         val pages = (doc.get("pageCount") as? Number)?.toInt() ?: 4
         val durationOrCoeff = doc.getString("durationOrCoeff") ?: "Durée: 2h00 • Coeff: 3"
         val fileSize = doc.getString("fileSizeFormatted") ?: "1.5 Mo"

@@ -61,28 +61,26 @@ class HomeViewModel(
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    private val _refreshSeed = MutableStateFlow(0L)
+
     private val isOnlineFlow: Flow<Boolean> = NetworkHelper.observeNetwork(context)
+    private val onlineWithSeedFlow = combine(isOnlineFlow, _refreshSeed) { isOnline, seed -> isOnline to seed }
 
     // Combine de manière réactive toutes les données locales Room et l'état réseau (entièrement sur Dispatchers.Default)
     val uiState: StateFlow<HomeUiState> = combine(
         authRepository.getCurrentUserFlow().catch { emit(null) },
         repository.getAllVisibleDocuments().catch { emit(emptyList<DocumentEntity>()) },
         repository.getAllDownloads().catch { emit(emptyList<DownloadEntity>()) },
-        isOnlineFlow,
+        onlineWithSeedFlow,
         repository.networkErrorState
-    ) { user: UserEntity?, rawDocs: List<DocumentEntity>, downloads: List<DownloadEntity>, isOnline: Boolean, networkError: String? ->
+    ) { user: UserEntity?, rawDocs: List<DocumentEntity>, downloads: List<DownloadEntity>, (isOnline, refreshSeed), networkError: String? ->
         val allDocs = rawDocs.filter { doc ->
-            val t = doc.title.trim()
-            val isTest = t.contains("Test Document", ignoreCase = true) ||
-                         t.contains("BiblioBF Test", ignoreCase = true) ||
-                         t.startsWith("Doc 17") ||
-                         t.startsWith("Doc 18") ||
-                         t.startsWith("Doc 19") ||
-                         (t.startsWith("Doc ") && t.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
-                         t.equals("Test", ignoreCase = true) ||
-                         t.equals("Untitled", ignoreCase = true)
-            !isTest
+            !BibliobfRepository.isTestOrJunkDocument(doc.title, doc.description, doc.contentKeywords)
         }
+        val random = if (refreshSeed > 0L) java.util.Random(refreshSeed) else null
         val userGrade = user?.gradeLevel ?: "3e"
         val userSeries = user?.seriesOrOption ?: "Enseignement Général"
         val downloadedDocIds = downloads.mapTo(HashSet()) { it.docId }
@@ -318,27 +316,50 @@ class HomeViewModel(
                 if (doc.docType in listOf("Examen", "Sujet", "Annales", "Cours", "Devoir", "Fiche")) s += 10f
                 s += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
                 doc to s
-            }.sortedByDescending { it.second }.map { it.first }.take(24)
+            }.sortedByDescending { it.second }.map { it.first }.let { list ->
+                if (random != null && list.size > 6) {
+                    val anchor = list.take(3)
+                    val rotated = list.drop(3).shuffled(random)
+                    (anchor + rotated).take(24)
+                } else {
+                    list.take(24)
+                }
+            }
 
-            val tabExam = allCatalogDocs.filter { doc ->
+            val examList = allCatalogDocs.filter { doc ->
                 doc.category.contains("Examen", ignoreCase = true) ||
                 doc.category.contains("Sujet", ignoreCase = true) ||
                 doc.category.contains("BEPC", ignoreCase = true) ||
                 doc.category.contains("BAC", ignoreCase = true) ||
                 doc.category.contains("Composition", ignoreCase = true) ||
                 doc.docType in listOf("Sujet", "Examen", "Devoir", "Composition", "Corrigé")
-            }.take(24)
+            }
+            val tabExam = if (random != null && examList.size > 6) {
+                examList.shuffled(random).take(24)
+            } else {
+                examList.take(24)
+            }
 
-            val tabScanned = allCatalogDocs.filter { doc ->
+            val scannedList = allCatalogDocs.filter { doc ->
                 doc.imageUrisJson != null ||
                 doc.id.startsWith("doc_scan_") ||
                 doc.docType in listOf("Devoir", "Composition", "Examen Blanc")
-            }.sortedByDescending { it.publicationDateMillis }.take(24)
+            }.sortedByDescending { it.publicationDateMillis }
+            val tabScanned = if (random != null && scannedList.size > 6) {
+                scannedList.shuffled(random).take(24)
+            } else {
+                scannedList.take(24)
+            }
 
-            val tabCourses = allCatalogDocs.filter { doc ->
+            val coursesList = allCatalogDocs.filter { doc ->
                 doc.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
                 doc.category in listOf("Cours", "Leçon", "Exercices", "Général")
-            }.take(24)
+            }
+            val tabCourses = if (random != null && coursesList.size > 6) {
+                coursesList.shuffled(random).take(24)
+            } else {
+                coursesList.take(24)
+            }
 
             val tabTopRated = allCatalogDocs
                 .sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount })
@@ -348,7 +369,7 @@ class HomeViewModel(
 
             HomeUiState.Success(
                 currentUser = user,
-                recommendedDocs = recommended,
+                recommendedDocs = if (random != null && recommended.size > 6) recommended.shuffled(random).take(20) else recommended,
                 popularDocs = popular,
                 recentDocs = recent,
                 interestDocs = interestDocs,
@@ -380,6 +401,21 @@ class HomeViewModel(
         started = SharingStarted.Lazily,
         initialValue = cachedSuccessByUser?.takeIf { it.first == authRepository.currentUserId.value }?.second ?: HomeUiState.Loading
     )
+
+    fun refreshHomeContent() {
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            _refreshSeed.value = System.currentTimeMillis()
+            try {
+                if (NetworkHelper.isOnline(context)) {
+                    repository.syncFromCloud(force = true)
+                }
+            } finally {
+                kotlinx.coroutines.delay(450)
+                _isRefreshing.value = false
+            }
+        }
+    }
 
     fun triggerCloudSync(force: Boolean = false) {
         viewModelScope.launch {

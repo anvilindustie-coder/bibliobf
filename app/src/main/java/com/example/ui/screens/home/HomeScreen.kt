@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ private sealed interface HomeModalPopup {
     data object CompositionPromo : HomeModalPopup
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     repository: BibliobfRepository,
@@ -101,7 +103,8 @@ fun HomeScreen(
     onNavigateToScan: () -> Unit = {},
     onNavigateToNotifications: () -> Unit,
     onNavigateToNovels: (String?) -> Unit = {},
-    onOpenGradePicker: () -> Unit = {}
+    onOpenGradePicker: () -> Unit = {},
+    onNavigateToLibrary: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val viewModel: HomeViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
@@ -393,15 +396,22 @@ fun HomeScreen(
                         },
                         containerColor = Color.Transparent
                     ) { paddingValues ->
-                        LazyColumn(
-                            state = homeListState,
+                        val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+                        PullToRefreshBox(
+                            isRefreshing = isRefreshing,
+                            onRefresh = { viewModel.refreshHomeContent() },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(paddingValues)
-                                .statusBarsPadding()
-                                .testTag("screen_home"),
-                            contentPadding = PaddingValues(bottom = 96.dp)
                         ) {
+                            LazyColumn(
+                                state = homeListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .statusBarsPadding()
+                                    .testTag("screen_home"),
+                                contentPadding = PaddingValues(bottom = 96.dp)
+                            ) {
                             // -------------------------------------------------------------
                             // 1. TOP HEADER: BRANDING + CLASS BADGE + NOTIFICATIONS
                             // -------------------------------------------------------------
@@ -1291,10 +1301,82 @@ fun HomeScreen(
                             }
 
                             item {
-                                Spacer(modifier = Modifier.height(24.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isDark) Color(0xFF1E293B) else Color(0xFFF0FDF4),
+                                    border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBBF7D0))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isDark) Color(0xFF0F2642) else Color(0xFFDCFCE7)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MenuBook,
+                                                contentDescription = null,
+                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text(
+                                            text = "Toute la bibliothèque à portée de main",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "Découvrez des centaines de cours, devoirs, sujets et corrigés organisés par classe et par matière.",
+                                            fontSize = 12.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                            textAlign = TextAlign.Center,
+                                            lineHeight = 17.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        Button(
+                                            onClick = onNavigateToLibrary,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("btn_navigate_library_from_home"),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                contentColor = if (isDark) IndigoDark else Color.White
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.LocalLibrary,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Explorer toute la bibliothèque",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(32.dp))
                             }
                         }
                     }
+                }
                 }
             }
 

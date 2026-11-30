@@ -152,16 +152,7 @@ fun SearchScreen(
         value = value.first to true
         val resolved = withContext(Dispatchers.Default) {
             var base = rawDocs.filter { doc ->
-                val title = doc.title.trim()
-                val isTest = title.contains("Test Document", ignoreCase = true) ||
-                             title.contains("BiblioBF Test", ignoreCase = true) ||
-                             title.startsWith("Doc 17") ||
-                             title.startsWith("Doc 18") ||
-                             title.startsWith("Doc 19") ||
-                             (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
-                             title.equals("Test", ignoreCase = true) ||
-                             title.equals("Untitled", ignoreCase = true)
-                !isTest
+                !BibliobfRepository.isTestOrJunkDocument(doc.title, doc.description, doc.contentKeywords)
             }
 
             fun isNovelDoc(doc: DocumentEntity): Boolean {

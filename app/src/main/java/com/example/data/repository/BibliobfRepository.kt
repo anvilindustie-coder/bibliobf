@@ -71,10 +71,28 @@ class BibliobfRepository(
         private val SEARCH_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
         private val SEARCH_NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]")
         private val SEARCH_WS_REGEX = Regex("\\s+")
+        fun isTestOrJunkDocument(title: String, description: String = "", keywords: String = ""): Boolean {
+            val t = title.trim().lowercase()
+            val d = description.trim().lowercase()
+            val k = keywords.trim().lowercase()
+            val full = "$t $d $k"
+            if (full.contains("sentinelle") || full.contains("grand inventeur")) return true
+            if (t.contains("test document") || t.contains("bibliobf test") || t.equals("test") || t.equals("untitled")) return true
+            if (title.startsWith("Doc Admin", ignoreCase = true) ||
+                title.startsWith("Doc 17") || title.startsWith("Doc 18") || title.startsWith("Doc 19") ||
+                (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true)
+            ) {
+                return true
+            }
+            return false
+        }
     }
 
     init {
         CoroutineScope(Dispatchers.IO).launch {
+            try {
+                documentDao.deleteTestAndJunkDocuments()
+            } catch (_: Exception) {}
             seedDefaultSubjects()
         }
     }
@@ -276,9 +294,9 @@ class BibliobfRepository(
     }
 
     // -------------------------------------------------------------
-    // DOCUMENTS & RECOMMENDATIONS
-    // -------------------------------------------------------------
-    fun getAllVisibleDocuments(): Flow<List<DocumentEntity>> = documentDao.getAllVisibleDocuments()
+    fun getAllVisibleDocuments(): Flow<List<DocumentEntity>> = documentDao.getAllVisibleDocuments().map { list ->
+        list.filter { !isTestOrJunkDocument(it.title, it.description, it.contentKeywords) }
+    }
 
     fun getRecommendedDocuments(gradeLevel: String, limit: Int = 10): Flow<List<DocumentEntity>> {
         return documentDao.getRecommendedForGrade(gradeLevel, limit)

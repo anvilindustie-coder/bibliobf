@@ -18,8 +18,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -164,6 +166,10 @@ Règles essentielles :
 - LANGUE OBLIGATOIRE : Utilise la langue active de l'application indiquée dans le contexte ([LANGUE OBLIGATOIRE: ...]), par défaut le FRANÇAIS. Ne réponds en anglais (ou une autre langue) QUE si l'élève rédige une question entière dans cette autre langue. Ne bascule jamais vers l'anglais pour une formule, un mot isolé, un acronyme, un terme technique ou une photo.
 - Va droit au but sans saluer à chaque message (salue uniquement si l'utilisateur ne fait que te saluer).
 - Analyse fidèlement les photos d'exercices transmises et résous-les étape par étape.
+- RÈGLE ABSOLUE DE COMPLÉTUDE ET DE FINITION DE RÉDACTION :
+  • Termine TOUJOURS complètement chaque phrase, chaque calcul, chaque étape et chaque paragraphe sans jamais couper un mot ou laisser une phrase inachevée.
+  • Ne termine JAMAIS une réponse sur un deux-points (:), une virgule ou des points de suspension en suspens.
+  • Si tu suggères des fiches ou documents ([DOC_CARD:id]), écris TOUJOURS d'abord ton paragraphe d'introduction complet, insère ensuite les cartes [DOC_CARD:id], et conclus TOUJOURS par une phrase de conclusion complète (ex: « Tu peux toucher ces documents ci-dessus pour ouvrir immédiatement leurs cours ou leurs corrigés ! »).
 - Utilise des balises vectorielles si pertinent : [DIAGRAM:thales:Théorème de Thalès], [DIAGRAM:pythagoras:Théorème de Pythagore], [DIAGRAM:technical_drawing:Dessin Technique - Cartouche A4], [DIAGRAM:electric_circuit:Circuit Électrique Série], [DIAGRAM:optics:Lentille Convergente], [DIAGRAM:cartesian_grid:Repère Orthonormé].
 - N'utilise JAMAIS '$' ou '$$' : écris les formules en gras sur une ligne dédiée (ex: **P = U × I**).
 - N'inclus d'image ([IMAGE_SEARCH:sujet:Légende]) QUE si le contexte l'autorise explicitement ; n'invente jamais d'URL Markdown d'image.
@@ -183,7 +189,7 @@ Règles essentielles :
 
         private val fastTextChatModel by lazy {
             Firebase.ai.generativeModel(
-                modelName = "gemini-3.5-flash-lite",
+                modelName = "gemini-3.8-flash",
                 generationConfig = defaultGenConfig,
                 systemInstruction = sharedSystemInstruction
             )
@@ -461,29 +467,82 @@ Règles essentielles :
 
         if (firebaseContents != null) {
             for (aiModel in firebaseModels) {
+                var receivedToken = false
                 try {
-                    var receivedToken = false
-                    withTimeout(30_000L) {
-                        aiModel.generateContentStream(firebaseContents).collect { chunk ->
-                            val rawChunk = chunk.text.orEmpty()
-                            val cleaned = cleanAiToken(rawChunk)
+                    withTimeout(45_000L) {
+                        val chunkChannel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+                        val streamJob = kotlinx.coroutines.CoroutineScope(coroutineContext).launch {
+                            try {
+                                aiModel.generateContentStream(firebaseContents).collect { chunk ->
+                                    val rawChunk = chunk.text.orEmpty()
+                                    if (rawChunk.isNotEmpty()) {
+                                        chunkChannel.send(rawChunk)
+                                    }
+                                }
+                                chunkChannel.close()
+                            } catch (t: Throwable) {
+                                chunkChannel.close(t)
+                            }
+                        }
+
+                        while (true) {
+                            val idleLimit = if (!receivedToken) 12_000L else 4_200L
+                            val chunkText = withTimeoutOrNull(idleLimit) {
+                                chunkChannel.receiveCatching().getOrNull()
+                            }
+                            if (chunkText == null) {
+                                break
+                            }
+                            val cleaned = cleanAiToken(chunkText)
                             if (cleaned.isNotEmpty()) {
                                 receivedToken = true
                                 accumulatedSoFar.append(cleaned)
                                 emit(cleaned)
                             }
                         }
+                        streamJob.cancel()
                     }
                     if (receivedToken) {
                         streamedSuccess = true
                         break
                     }
                 } catch (e: TimeoutCancellationException) {
-                    Log.e("AiEducationalTutor", "Firebase AI streaming timed out", e)
+                    Log.w("AiEducationalTutor", "Firebase AI streaming reached idle boundary, receivedToken=$receivedToken")
+                    if (receivedToken) {
+                        streamedSuccess = true
+                        break
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     Log.e("AiEducationalTutor", "Firebase AI streaming failed [${t.javaClass.simpleName}]: ${t.message}", t)
+                }
+            }
+
+            // Direct non-streaming generation fallback if streaming failed or emitted 0 tokens
+            if (!streamedSuccess) {
+                for (aiModel in firebaseModels) {
+                    try {
+                        val directResult = withTimeout(15_000L) {
+                            aiModel.generateContent(firebaseContents).text.orEmpty()
+                        }
+                        val cleaned = cleanAiResponse(directResult)
+                        if (cleaned.isNotBlank()) {
+                            val words = cleaned.split(" ")
+                            for (i in words.indices) {
+                                val token = if (i == 0) words[i] else " ${words[i]}"
+                                accumulatedSoFar.append(token)
+                                emit(token)
+                                delay(10)
+                            }
+                            streamedSuccess = true
+                            break
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w("AiEducationalTutor", "Direct AI generation fallback failed: ${t.message}")
+                    }
                 }
             }
         }

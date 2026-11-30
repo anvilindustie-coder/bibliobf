@@ -30,8 +30,17 @@ object ResponseTextSanitizer {
         }
 
         val lastChar = trimmed.last()
+        // If it terminates on a dangling colon ':', handle gracefully
+        if (lastChar == ':') {
+            return if (trimmed.contains("[DOC_CARD:") || trimmed.contains("[ASTUCE_CARD:")) {
+                Pair(trimmed.dropLast(1).trimEnd() + " :\n\nTouchez un document pour l'ouvrir immédiatement !", false)
+            } else {
+                Pair(trimmed.dropLast(1).trimEnd() + ".", true)
+            }
+        }
+
         // If it already terminates with normal punctuation or bracket, it's clean and complete
-        if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == ':' || lastChar == '■' || lastChar == ']' || lastChar == ')') {
+        if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '■' || lastChar == ']' || lastChar == ')') {
             return Pair(trimmed, hadIncompleteTag)
         }
 

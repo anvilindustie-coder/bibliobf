@@ -243,6 +243,12 @@ interface DocumentDao {
         DELETE FROM documents 
         WHERE title LIKE '%Test Document%' 
            OR title LIKE 'BiblioBF Test%' 
+           OR LOWER(title) LIKE '%sentinelle%'
+           OR LOWER(description) LIKE '%sentinelle%'
+           OR LOWER(contentKeywords) LIKE '%sentinelle%'
+           OR LOWER(title) LIKE '%grand inventeur%'
+           OR LOWER(description) LIKE '%grand inventeur%'
+           OR title LIKE 'Doc Admin%'
            OR title LIKE 'Doc 178%' 
            OR title LIKE 'Doc 179%'
            OR title LIKE 'Doc 17%'

@@ -371,6 +371,12 @@ fun BibliobfNavGraph(
                         },
                         onOpenGradePicker = {
                             showGradePicker = true
+                        },
+                        onNavigateToLibrary = {
+                            navController.navigate(Screen.Library.route) {
+                                popUpTo(Screen.Home.route)
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }

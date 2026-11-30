@@ -1025,8 +1025,13 @@ class SupabaseService(private val context: Context) {
                 val rawTitle = doc.optString("title", doc.optString("titre", doc.optString("name", "Document"))).trim()
                 val docId = doc.optString("id", "doc_${System.currentTimeMillis()}_$i")
 
+                val desc = doc.optString("description", "")
                 val isTestDoc = rawTitle.contains("Test Document", ignoreCase = true) ||
                                 rawTitle.contains("BiblioBF Test", ignoreCase = true) ||
+                                rawTitle.contains("sentinelle", ignoreCase = true) ||
+                                desc.contains("sentinelle", ignoreCase = true) ||
+                                rawTitle.contains("grand inventeur", ignoreCase = true) ||
+                                rawTitle.startsWith("Doc Admin", ignoreCase = true) ||
                                 rawTitle.startsWith("Doc 17") ||
                                 rawTitle.startsWith("Doc 18") ||
                                 rawTitle.startsWith("Doc 19") ||
