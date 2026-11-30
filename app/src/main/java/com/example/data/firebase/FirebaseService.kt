@@ -71,9 +71,7 @@ class FirebaseService(private val context: Context) {
 
     init {
         try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context)
-            }
+            com.example.util.ensureFirebaseApp(context)
         } catch (e: Throwable) {
             Log.w(TAG, "FirebaseApp init caught: ${e.message}")
         }
@@ -90,11 +88,12 @@ class FirebaseService(private val context: Context) {
 
     private val firestore: FirebaseFirestore? by lazy {
         try {
+            com.example.util.ensureFirebaseApp(context)
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
                 ""
-            }
+            }.ifBlank { "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53" }
             if (dbId.isNotBlank()) {
                 FirebaseFirestore.getInstance(dbId)
             } else {
@@ -882,32 +881,32 @@ class FirebaseService(private val context: Context) {
 
     private fun resolveFirestoreRestConfig(): Triple<String, String, String>? {
         return try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context)
-            }
-            val app = try {
-                FirebaseApp.getInstance()
-            } catch (_: Throwable) {
-                null
-            }
+            val app = com.example.util.ensureFirebaseApp(context)
             val projectId = app?.options?.projectId?.trim()?.takeIf { it.isNotBlank() }
                 ?: run {
                     val resId = context.resources.getIdentifier("project_id", "string", context.packageName)
                     if (resId != 0) context.getString(resId).trim() else ""
-                }
+                }.takeIf { it.isNotBlank() } ?: com.example.util.FIREBASE_FALLBACK_PROJECT_ID
+
             val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
                 ?: run {
                     val resId = context.resources.getIdentifier("google_api_key", "string", context.packageName)
                     if (resId != 0) context.getString(resId).trim() else ""
-                }
+                }.takeIf { it.isNotBlank() } ?: com.example.util.FIREBASE_FALLBACK_API_KEY
+
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
                 ""
-            }.ifBlank { "(default)" }
-            if (projectId.isBlank() || apiKey.isBlank()) null else Triple(projectId, apiKey, dbId)
+            }.ifBlank { "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53" }
+
+            Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            null
+            Triple(
+                com.example.util.FIREBASE_FALLBACK_PROJECT_ID,
+                com.example.util.FIREBASE_FALLBACK_API_KEY,
+                "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53"
+            )
         }
     }
 

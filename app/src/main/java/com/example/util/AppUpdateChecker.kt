@@ -89,22 +89,23 @@ object AppUpdateChecker {
 
     private fun resolveRestConfig(context: Context): Triple<String, String, String>? {
         return try {
-            val app = try {
-                FirebaseApp.getInstance()
-            } catch (_: Throwable) {
-                FirebaseApp.initializeApp(context) ?: return null
-            }
-            val projectId = app.options.projectId?.trim().orEmpty()
-            val apiKey = app.options.apiKey.trim()
+            val app = ensureFirebaseApp(context)
+            val projectId = app?.options?.projectId?.trim()?.takeIf { it.isNotBlank() }
+                ?: FIREBASE_FALLBACK_PROJECT_ID
+            val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
+                ?: FIREBASE_FALLBACK_API_KEY
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
                 ""
-            }
-            if (projectId.isBlank() || apiKey.isBlank() || dbId.isBlank()) null
-            else Triple(projectId, apiKey, dbId)
+            }.ifBlank { "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53" }
+            Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            null
+            Triple(
+                FIREBASE_FALLBACK_PROJECT_ID,
+                FIREBASE_FALLBACK_API_KEY,
+                "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53"
+            )
         }
     }
 

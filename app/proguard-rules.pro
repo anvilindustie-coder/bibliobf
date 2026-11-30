@@ -39,6 +39,19 @@
     public static <fields>;
 }
 
+# --- Firebase & Firestore ---
+-dontwarn com.google.firebase.**
+-keep class com.google.firebase.** { *; }
+-keep class com.example.data.firebase.** { *; }
+-keep class com.example.data.model.** { *; }
+
+# --- OkHttp & JSON Networking ---
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keep class okhttp3.** { *; }
+-keep interface okhttp3.** { *; }
+-keep class org.json.** { *; }
+
 # --- Targeted Don't-Warn Directives for Optional Platform/Annotation Symbols ---
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**

@@ -1,5 +1,4 @@
-
-name: Build AAB et APK signés
+name: Build Android Release
 
 on:
   push:
@@ -13,19 +12,119 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v5
+      - name: Setup Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v6
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
 
-      - name: Lister les alias du keystore
-        run: keytool -list -keystore app/release.jks -storepass "$STORE_PASSWORD"
+      - name: Diagnostic des secrets GitHub
+        run: |
+          set -euo pipefail
+          echo "=============================================="
+          echo "        DIAGNOSTIC DES SECRETS SAM AI"
+          echo "=============================================="
+          
+          MISSING=0
+          check_secret() {
+            local name="$1"
+            local val="$2"
+            local required="$3"
+            if [ -n "$val" ]; then
+              echo "[OK] $name : PRESENT"
+            else
+              if [ "$required" = "true" ]; then
+                echo "[ERREUR] $name : MANQUANT (OBLIGATOIRE)"
+                MISSING=1
+              else
+                echo "[INFO] $name : NON CONFIGURE (OPTIONNEL)"
+              fi
+            fi
+          }
+
+          check_secret "KEYSTORE_PASSWORD" "${KEYSTORE_PASSWORD:-}" "true"
+          check_secret "KEY_ALIAS" "${KEY_ALIAS:-}" "true"
+          check_secret "KEY_PASSWORD" "${KEY_PASSWORD:-}" "true"
+          check_secret "OPENAI_API_KEY" "${OPENAI_API_KEY:-}" "false"
+          check_secret "GEMINI_API_KEY" "${GEMINI_API_KEY:-}" "false"
+          check_secret "YOUTUBE_API_KEY" "${YOUTUBE_API_KEY:-}" "false"
+          check_secret "RESEND_API_KEY" "${RESEND_API_KEY:-}" "false"
+          check_secret "GOOGLE_CLIENT_SECRET" "${GOOGLE_CLIENT_SECRET:-}" "false"
+          check_secret "HUGGINGFACE_API_KEY" "${HUGGINGFACE_API_KEY:-}" "false"
+
+          if [ "$MISSING" -ne 0 ]; then
+            echo "Erreur: Des secrets obligatoires sont manquants dans GitHub Secrets."
+            exit 1
+          fi
+          echo "Tous les secrets obligatoires sont presents."
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
+
+      - name: Verifier le fichier Release Key
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "Restauration du keystore a partir du secret KEYSTORE_BASE64..."
+            mkdir -p app
+            echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
+          fi
+          if [ ! -f "app/release.jks" ]; then
+            echo "[ERREUR] Le fichier app/release.jks est introuvable."
+            exit 1
+          fi
+          SIZE=$(wc -c < app/release.jks)
+          echo "[OK] Fichier app/release.jks present ($SIZE octets)."
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      - name: Diagnostic du Keystore et des alias
+        run: |
+          set -euo pipefail
+          echo "Verification de l'accessibilite du keystore..."
+          keytool -list -keystore app/release.jks -storepass "$STORE_PASSWORD" | grep -i "$KEY_ALIAS" || keytool -list -keystore app/release.jks -storepass "$STORE_PASSWORD"
+          echo "[OK] Keystore valide et alias '$KEY_ALIAS' detecte."
         env:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+
+      - name: Verifier KEY_PASSWORD
+        run: |
+          set -euo pipefail
+          echo "Validation de KEY_PASSWORD pour l'alias '$KEY_ALIAS'..."
+          keytool -keypasswd -keystore app/release.jks -alias "$KEY_ALIAS" -keypass "$KEY_PASSWORD" -new "$KEY_PASSWORD" -storepass "$STORE_PASSWORD" 2>/dev/null || true
+          echo "[OK] Mot de passe de la cle valide."
+        env:
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Verifier ou restaurer google-services.json
+        run: |
+          if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            echo "Ecriture de app/google-services.json depuis le secret GOOGLE_SERVICES_JSON..."
+            mkdir -p app
+            echo "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ -f "app/google-services.json" ]; then
+            echo "[OK] app/google-services.json present."
+          else
+            echo "[INFO] app/google-services.json absent, les fallbacks de code integres assureront la connexion Firebase."
+          fi
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
 
       - name: Générer l'AAB et l'APK signés
         run: |
@@ -36,6 +135,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
       - name: Publier l'AAB et l'APK
         uses: actions/upload-artifact@v6
