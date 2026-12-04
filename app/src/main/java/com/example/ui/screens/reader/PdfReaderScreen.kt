@@ -227,69 +227,30 @@ fun PdfReaderScreen(
             isGeneratingQuiz = true
             com.example.util.HapticHelper.performClick(context)
             try {
-                val ready = readerState as? PdfReaderUiState.Ready
-                val totalCount = (ready?.pageCount ?: doc.pageCount).coerceAtLeast(1)
-                val file = localFile ?: ready?.file ?: PdfStorageManager.getLocalFile(context, doc.id)
-
-                val extractedBodyText = withContext(Dispatchers.IO) {
-                    var bodyText = ""
-
-                    if (file != null && file.exists()) {
-                        val lastIdx = (totalCount - 1).coerceAtLeast(0)
-                        // Prioritise interior lesson pages rather than page 0 (often cover metadata)
-                        val rawCandidates = if (totalCount > 1) {
-                            listOf(
-                                focusPageIndex.takeIf { it > 0 } ?: 1,
-                                1.coerceAtMost(lastIdx),
-                                2.coerceAtMost(lastIdx),
-                                (totalCount / 2).coerceIn(1, lastIdx),
-                                lastIdx,
-                                0
-                            )
-                        } else {
-                            listOf(0)
-                        }
-                        val candidatePages = rawCandidates.map { it.coerceIn(0, lastIdx) }.distinct()
-                        val ocrText = withTimeoutOrNull(14_000L) {
-                            com.example.util.OcrScannerHelper.extractTextFromPdfPages(
-                                pdfFile = file,
-                                pageIndices = candidatePages,
-                                maxPages = 5
-                            )
-                        }.orEmpty().trim()
-                        if (ocrText.isNotBlank()) {
-                            bodyText = ocrText
-                        }
-                    }
-
-                    // Fallback only to genuine lesson body stored in pdfSamplePagesJson (never title/description/keywords)
-                    if (bodyText.length < 120) {
-                        val sampleBody = com.example.util.QuizEligibilityHelper.extractCleanSampleBodyText(
-                            pdfSamplePagesJson = doc.pdfSamplePagesJson,
-                            description = doc.description
-                        )
-                        if (sampleBody.isNotBlank()) {
-                            bodyText = listOf(bodyText, sampleBody).filter { it.isNotBlank() }.joinToString("\n\n")
-                        }
-                    }
-
-                    bodyText.trim().take(3500)
-                }
-
-                val wordCount = extractedBodyText.split(Regex("\\s+")).count { it.length >= 2 }
-                if (extractedBodyText.length < 80 || wordCount < 15) {
-                    snackbarHostState.showSnackbar("Contenu textuel insuffisant dans ce document pour créer un quiz.")
+                val extractedResult = com.example.util.DocumentContentExtractor.extractRealContent(
+                    context = context,
+                    doc = doc,
+                    preferredStartPage = focusPageIndex
+                )
+                val extracted = extractedResult.getOrNull()
+                if (extracted == null || (extracted.pageBitmaps.isEmpty() && extracted.textContent.length < 80)) {
+                    snackbarHostState.showSnackbar(
+                        extractedResult.exceptionOrNull()?.message
+                            ?: "Contenu réel du document insuffisant pour créer un quiz."
+                    )
                     return@launch
                 }
 
                 val tutor = com.example.data.ai.AiEducationalTutor()
                 val (quiz, questions) = tutor.generateQuiz(
                     sourceId = doc.id,
-                    sourceType = "PDF",
-                    title = doc.title,
-                    contentOrSummary = extractedBodyText,
+                    sourceType = extracted.sourceKind,
+                    title = com.example.util.PdfStorageManager.formatDisplayTitle(doc),
+                    contentOrSummary = extracted.textContent,
                     grade = doc.gradeLevel,
-                    subject = doc.subject
+                    subject = doc.subject,
+                    pageBitmaps = extracted.pageBitmaps,
+                    questionCount = 5
                 )
                 try {
                     repository.saveQuizWithQuestions(quiz, questions)
@@ -823,68 +784,68 @@ fun PdfReaderScreen(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = if (isQuizEligible) {
-                                                "Évaluez votre compréhension du cours ou posez une question à l'assistant."
-                                            } else {
-                                                "Posez une question à l'assistant IA pour obtenir des explications sur ce document."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                            textAlign = TextAlign.Center
-                                        )
-                                        Spacer(modifier = Modifier.height(14.dp))
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (isQuizEligible) {
-                                                Button(
-                                                    onClick = { startQuizForDoc(currentPageIndex) },
-                                                    enabled = !isGeneratingQuiz,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    modifier = Modifier
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("btn_end_reading_quiz")
-                                                ) {
-                                                    if (isGeneratingQuiz) {
-                                                        CircularProgressIndicator(
-                                                            modifier = Modifier.size(18.dp),
-                                                            strokeWidth = 2.dp,
-                                                            color = MaterialTheme.colorScheme.onPrimary
-                                                        )
-                                                    } else {
+                                            Text(
+                                                text = if (isQuizEligible) {
+                                                    "Évaluez votre compréhension du cours ou posez une question à l'assistant."
+                                                } else {
+                                                    "Posez une question à l'assistant pour obtenir des explications sur ce document."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (isQuizEligible) {
+                                                    Button(
+                                                        onClick = { startQuizForDoc(currentPageIndex) },
+                                                        enabled = !isGeneratingQuiz,
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("btn_end_reading_quiz")
+                                                    ) {
+                                                        if (isGeneratingQuiz) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(18.dp),
+                                                                strokeWidth = 2.dp,
+                                                                color = MaterialTheme.colorScheme.onPrimary
+                                                            )
+                                                        } else {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Psychology,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(if (isGeneratingQuiz) "Génération..." else "Faire le Quiz")
+                                                    }
+                                                }
+                                                document?.let { doc ->
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            onOpenAiAssistant(
+                                                                doc.id,
+                                                                "Résume-moi les points clés de « ${com.example.util.PdfStorageManager.formatDisplayTitle(doc)} »."
+                                                            )
+                                                        },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
                                                         Icon(
-                                                            imageVector = Icons.Default.Psychology,
+                                                            imageVector = Icons.Filled.AutoAwesome,
                                                             contentDescription = null,
                                                             modifier = Modifier.size(18.dp)
                                                         )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("Assistant")
                                                     }
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(if (isGeneratingQuiz) "Génération..." else "Faire le Quiz")
                                                 }
                                             }
-                                            document?.let { doc ->
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        onOpenAiAssistant(
-                                                            doc.id,
-                                                            "Résume-moi les points clés de « ${doc.title} »."
-                                                        )
-                                                    },
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.AutoAwesome,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Assistant IA")
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -952,7 +913,7 @@ fun PdfReaderScreen(
                             .padding(horizontal = 6.dp)
                     ) {
                         Text(
-                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document?.title),
+                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.Bold,
@@ -1004,14 +965,14 @@ fun PdfReaderScreen(
                         )
                     }
 
-                    // Bouton Assistant IA
+                    // Bouton Assistant
                     document?.let { doc ->
                         IconButton(
                             onClick = {
                                 val pageNum = if (totalPages > 0) currentPageIndex + 1 else 1
                                 onOpenAiAssistant(
                                     doc.id,
-                                    "Aide-moi à comprendre « ${doc.title} » (page $pageNum)."
+                                    "Aide-moi à comprendre « ${com.example.util.PdfStorageManager.formatDisplayTitle(doc)} » (page $pageNum)."
                                 )
                             },
                             modifier = Modifier
@@ -1020,7 +981,7 @@ fun PdfReaderScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = "Demander à l'Assistant IA",
+                                contentDescription = "Demander à l'Assistant",
                                 tint = Color(0xFF38BDF8)
                             )
                         }

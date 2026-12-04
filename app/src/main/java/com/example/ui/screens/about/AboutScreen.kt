@@ -398,7 +398,7 @@ fun AboutScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Je suis Mohamed Mahi Sissaogo, un jeune élève de Kaya, au Burkina Faso, passionné par l'informatique, l'intelligence artificielle, la robotique et les nouvelles technologies. Je développe cette application avec l'objectif de créer un assistant intelligent, utile et accessible.",
+                                    text = "Je suis Mohamed Mahi Sissaogo, un jeune élève de Kaya, au Burkina Faso, passionné par l'informatique, la robotique, la programmation et les nouvelles technologies. Je développe cette application avec l'objectif de créer un outil d'étude utile, fiable et accessible.",
                                     fontSize = 13.5.sp,
                                     lineHeight = 20.sp,
                                     color = if (isDark) DarkTextPrimary else LightTextPrimary,

@@ -4,7 +4,6 @@ import android.content.Context
 import com.example.data.firebase.FirebaseService
 import com.example.data.local.UserDao
 import com.example.data.model.UserEntity
-import com.example.data.supabase.SupabaseService
 import com.example.util.NetworkHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -22,8 +21,7 @@ class UserAlreadyExistsException(val fullName: String, message: String) : Except
 class AuthRepository(
     private val userDao: UserDao,
     private val context: Context,
-    val firebaseService: FirebaseService = FirebaseService(context),
-    val supabaseService: SupabaseService? = null
+    val firebaseService: FirebaseService = FirebaseService(context)
 ) {
     private val prefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
     private val legacyPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
@@ -293,7 +291,7 @@ class AuthRepository(
     // -------------------------------------------------------------
     // GOOGLE SIGN-IN & AUTHENTICATION
     // -------------------------------------------------------------
-    // GOOGLE ONE-TAP LOGIN (REAL OAUTH VIA SUPABASE)
+    // GOOGLE ONE-TAP LOGIN (FIREBASE AUTH)
     // -------------------------------------------------------------
     suspend fun signInWithGoogleToken(idToken: String, displayName: String?, photoUrl: String?): Result<UserEntity> = withContext(Dispatchers.IO) {
         // 1. Authenticate with Firebase Auth using the Google ID Token
@@ -378,7 +376,7 @@ class AuthRepository(
         Result.success(newUser)
     }
 
-    private suspend fun findLocalUsersSupabaseStyle(
+    private suspend fun findLocalUsersFlexible(
         cleanName: String,
         allowFuzzyMatch: Boolean
     ): List<UserEntity> {
@@ -387,7 +385,7 @@ class AuthRepository(
 
         val allLocal = userDao.getAllUsersDirect()
         val scored = allLocal.mapNotNull { u ->
-            val score = firebaseService.matchScoreSupabaseStyle(
+            val score = firebaseService.matchScoreFlexibleName(
                 candidateName = u.fullName,
                 queryName = cleanName,
                 allowSubstring = allowFuzzyMatch
@@ -444,7 +442,7 @@ class AuthRepository(
         }
 
         // 1. Check if user with this name already exists in local DB (accent/order-insensitive, no substring collision)
-        val existingLocal = findLocalUsersSupabaseStyle(cleanName, allowFuzzyMatch = false)
+        val existingLocal = findLocalUsersFlexible(cleanName, allowFuzzyMatch = false)
         val hashed = hashPassword(cleanPass)
         val matchedLocal = existingLocal.firstOrNull {
             it.password == hashed || it.password == cleanPass
@@ -598,7 +596,7 @@ class AuthRepository(
         }
 
         // 1. Check local database first (supports homonyms, accents, reversed names, and offline login)
-        val localMatches = findLocalUsersSupabaseStyle(cleanName, allowFuzzyMatch = true)
+        val localMatches = findLocalUsersFlexible(cleanName, allowFuzzyMatch = true)
         if (localMatches.isNotEmpty()) {
             val localUser = localMatches.firstOrNull {
                 it.password == hashed || it.password == cleanPass
@@ -634,7 +632,7 @@ class AuthRepository(
             )
         }
 
-        // 2. Query Firestore Cloud by name (Supabase-parity HTTPS REST lookup with fuzzy/accent/order support)
+        // 2. Query Firestore Cloud by name (HTTPS REST lookup with fuzzy/accent/order support)
         val cloudResult = try {
             firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = true)
         } catch (e: Throwable) {
@@ -709,13 +707,13 @@ class AuthRepository(
         }
 
         // 1. Check local database first
-        val localMatches = findLocalUsersSupabaseStyle(cleanName, allowFuzzyMatch = true)
+        val localMatches = findLocalUsersFlexible(cleanName, allowFuzzyMatch = true)
         val localWithQuestion = localMatches.firstOrNull { it.secretQuestion.isNotBlank() && it.secretAnswerHash.isNotBlank() }
         if (localWithQuestion != null) {
             return@withContext Result.success(localWithQuestion)
         }
 
-        // 2. Query Firestore Cloud if online (checking all homonyms, accent/order/fuzzy parity with Supabase)
+        // 2. Query Firestore Cloud if online (checking all homonyms with accent/order/fuzzy matching)
         if (NetworkHelper.isOnline(context)) {
             val cloudResult = try {
                 firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = true)
@@ -830,7 +828,7 @@ class AuthRepository(
     }
 
     // -------------------------------------------------------------
-    // EMAIL & PASSWORD LOGIN (SUPABASE FIRST, FALLBACK LOCAL/FIREBASE)
+    // EMAIL & PASSWORD LOGIN (LOCAL CACHE + FIREBASE CLOUD)
     // -------------------------------------------------------------
     suspend fun signIn(email: String, pass: String): Result<UserEntity> = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
@@ -954,7 +952,7 @@ class AuthRepository(
     }
 
     // -------------------------------------------------------------
-    // SIGN UP WITH EMAIL (SUPABASE AUTH INTEGRATED)
+    // SIGN UP WITH EMAIL (FIREBASE AUTH + FIRESTORE)
     // -------------------------------------------------------------
     suspend fun signUp(
         fullName: String,
@@ -1011,7 +1009,7 @@ class AuthRepository(
             isProfileCompleted = false
         )
 
-        // Automatically sync to Supabase & Firestore Cloud
+        // Automatically sync to Firestore Cloud
         val syncSuccess = syncToBothCloudsBestEffort(newUser)
         if (!syncSuccess) {
             return@withContext Result.failure(
@@ -1076,7 +1074,7 @@ class AuthRepository(
 
         userDao.insertUser(updated)
 
-        // Automatically sync profile and photo to Supabase and Firestore
+        // Automatically sync profile and photo to Firestore Cloud
         try {
             if (!persistentPhotoPath.isNullOrBlank()) {
                 val f = java.io.File(persistentPhotoPath)
@@ -1274,7 +1272,6 @@ class AuthRepository(
 
     fun signOut() {
         setCurrentUserId(null)
-        supabaseService?.signOut()
         firebaseService.signOut()
     }
 
@@ -1283,11 +1280,16 @@ class AuthRepository(
             val userId = _currentUserId.value ?: return@withContext Result.failure(Exception("Non connecté"))
             val user = userDao.getUserDirect(userId)
 
-            // 1. Delete from Firestore
+            // 1. Delete from Firestore & Firebase Auth
             try {
                 firebaseService.deleteUserFromFirestore(userId)
             } catch (e: Exception) {
                 android.util.Log.w("AuthRepository", "Remote deleteUser Firestore error: ${e.message}")
+            }
+            try {
+                firebaseService.deleteCurrentAuthUser()
+            } catch (e: Exception) {
+                android.util.Log.w("AuthRepository", "Remote deleteCurrentAuthUser error: ${e.message}")
             }
 
             // 2. Delete local user database entry

@@ -525,23 +525,26 @@ fun AiAssistantScreen(
                         }
                     }
 
-                    saveUserMsgJob.join()
-                    val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
-                    val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
-                    if (textToSave.isNotBlank()) {
-                        repository.saveChatMessageInSession(
-                            userId = userId,
-                            sessionId = currentSessionId,
-                            text = textToSave,
-                            isUser = false
-                        )
-                    }
-                    lastTruncatedMessageId = if (wasCut) "latest_assistant" else null
-                    streamingResponse = null
-                    isLoading = false
-                    activeGenerationJob = null
-                    if (messages.isNotEmpty()) {
-                        launch { listState.animateScrollToItem(messages.size) }
+                    try {
+                        saveUserMsgJob.join()
+                        val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
+                        val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                        if (textToSave.isNotBlank()) {
+                            repository.saveChatMessageInSession(
+                                userId = userId,
+                                sessionId = currentSessionId,
+                                text = textToSave,
+                                isUser = false
+                            )
+                        }
+                        lastTruncatedMessageId = if (wasCut) "latest_assistant" else null
+                        if (messages.isNotEmpty()) {
+                            launch { runCatching { listState.animateScrollToItem(messages.size) } }
+                        }
+                    } finally {
+                        streamingResponse = null
+                        isLoading = false
+                        activeGenerationJob = null
                     }
                 }
             }
@@ -642,7 +645,7 @@ fun AiAssistantScreen(
                         }
                     }
                 } catch (_: kotlinx.coroutines.CancellationException) {
-                    // cancelled by stop button
+                    // cancelled by user via stop button
                 } catch (t: Throwable) {
                     android.util.Log.e("AiAssistantScreen", "Send AI stream error: ${t.message}", t)
                     if (accumulated.isEmpty()) {
@@ -662,25 +665,30 @@ fun AiAssistantScreen(
                             }
                         )
                     }
-                }
-
-                saveUserMsgJob?.join()
-                val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
-                val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
-                if (textToSave.isNotBlank() && userId.isNotEmpty()) {
-                    repository.saveChatMessageInSession(
-                        userId = userId,
-                        sessionId = currentSessionId,
-                        text = textToSave,
-                        isUser = false
-                    )
-                }
-                lastTruncatedMessageId = if (wasCut) "latest_assistant" else null
-                streamingResponse = null
-                isLoading = false
-                activeGenerationJob = null
-                if (messages.isNotEmpty()) {
-                    launch { runCatching { listState.animateScrollToItem(messages.size) } }
+                } finally {
+                    try {
+                        saveUserMsgJob?.join()
+                        val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
+                        val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                        if (textToSave.isNotBlank() && userId.isNotEmpty()) {
+                            repository.saveChatMessageInSession(
+                                userId = userId,
+                                sessionId = currentSessionId,
+                                text = textToSave,
+                                isUser = false
+                            )
+                        }
+                        lastTruncatedMessageId = if (wasCut) "latest_assistant" else null
+                    } catch (e: Exception) {
+                        android.util.Log.e("AiAssistantScreen", "Error saving assistant response: ${e.message}")
+                    } finally {
+                        streamingResponse = null
+                        isLoading = false
+                        activeGenerationJob = null
+                        if (messages.isNotEmpty()) {
+                            launch { runCatching { listState.animateScrollToItem(messages.size) } }
+                        }
+                    }
                 }
             }
         }
@@ -1249,20 +1257,24 @@ fun AiAssistantScreen(
                                         throw ce
                                     } catch (t: Throwable) {
                                         android.util.Log.e("AiAssistantScreen", "Continue AI stream error: ${t.message}", t)
+                                    } finally {
+                                        try {
+                                            val (finalContinued, stillCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
+                                            val updatedText = if (finalContinued.isNotBlank()) finalContinued else accumulated.toString().trim()
+                                            if (updatedText.isNotBlank() && userId.isNotEmpty()) {
+                                                repository.updateChatMessageText(msg.id, updatedText)
+                                            }
+                                            lastTruncatedMessageId = if (stillCut) "latest_assistant" else null
+                                        } catch (e: Exception) {
+                                            android.util.Log.e("AiAssistantScreen", "Error updating continued message: ${e.message}")
+                                        }
+                                        streamingResponse = null
+                                        isLoading = false
                                     }
-
-                                    val (finalContinued, stillCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
-                                    val updatedText = if (finalContinued.isNotBlank()) finalContinued else accumulated.toString().trim()
-                                    if (updatedText.isNotBlank() && userId.isNotEmpty()) {
-                                        repository.updateChatMessageText(msg.id, updatedText)
-                                    }
-                                    lastTruncatedMessageId = if (stillCut) "latest_assistant" else null
-                                    streamingResponse = null
-                                    isLoading = false
 
                                     // Centrage final sur le nouveau contenu complété
                                     if (messages.isNotEmpty()) {
-                                        listState.animateScrollToItem(messages.size - 1, scrollOffset = 400)
+                                        runCatching { listState.animateScrollToItem(messages.size - 1, scrollOffset = 400) }
                                     }
                                 }
                             }

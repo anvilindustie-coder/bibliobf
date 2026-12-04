@@ -63,6 +63,7 @@ import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.StudentAvatar
 import com.example.ui.theme.*
 import com.example.util.DocumentEdgeCropper
+import com.example.util.ExternalPdfLauncher
 import com.example.util.PdfThumbnailHelper
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
@@ -129,6 +130,7 @@ fun AdminDashboardScreen(
     // --- Search and filter state for documents tab ---
     var searchQuery by remember { mutableStateOf("") }
     var selectedGradeFilter by remember { mutableStateOf("Tous") }
+    var selectedDocTypeFilter by remember { mutableStateOf("Tous") }
     var documentToDelete by remember { mutableStateOf<DocumentEntity?>(null) }
     var documentToEdit by remember { mutableStateOf<DocumentEntity?>(null) }
     var isDeleting by remember { mutableStateOf(false) }
@@ -276,15 +278,76 @@ fun AdminDashboardScreen(
         }
     }
 
+    // Classification helpers for detailed document breakdown
+    fun isNovelDoc(doc: DocumentEntity): Boolean {
+        return doc.docType.equals("Roman", ignoreCase = true) ||
+                doc.category.contains("Roman", ignoreCase = true) ||
+                doc.category in EducationTaxonomy.NOVEL_GENRES
+    }
+
+    fun isExamDoc(doc: DocumentEntity): Boolean {
+        return doc.docType.contains("Sujet", ignoreCase = true) ||
+                doc.docType.contains("Examen", ignoreCase = true) ||
+                doc.docType.contains("Corrigé", ignoreCase = true) ||
+                doc.category.contains("BEPC", ignoreCase = true) ||
+                doc.category.contains("BAC", ignoreCase = true) ||
+                doc.category.contains("Examen", ignoreCase = true) ||
+                doc.category.contains("Concours", ignoreCase = true)
+    }
+
+    fun isCourseDoc(doc: DocumentEntity): Boolean {
+        return !isNovelDoc(doc) && (
+            doc.docType.contains("Cours", ignoreCase = true) ||
+            doc.docType.contains("Livre", ignoreCase = true) ||
+            doc.docType.contains("Manuel", ignoreCase = true) ||
+            doc.category.contains("Cours", ignoreCase = true) ||
+            doc.category.contains("Leçon", ignoreCase = true)
+        )
+    }
+
+    fun isExerciseDoc(doc: DocumentEntity): Boolean {
+        return doc.docType.contains("Exercice", ignoreCase = true) ||
+                doc.docType.contains("Fiche", ignoreCase = true) ||
+                doc.docType.contains("TD", ignoreCase = true) ||
+                doc.docType.contains("TP", ignoreCase = true)
+    }
+
+    fun isHomeworkDoc(doc: DocumentEntity): Boolean {
+        return doc.docType.contains("Devoir", ignoreCase = true) ||
+                doc.docType.contains("Composition", ignoreCase = true) ||
+                doc.category.contains("Composition", ignoreCase = true) ||
+                doc.category.contains("Devoir", ignoreCase = true)
+    }
+
+    fun isScannedDoc(doc: DocumentEntity): Boolean {
+        return ExternalPdfLauncher.isScannedDocument(doc)
+    }
+
+    val novelDocsCount = remember(allDocs) { allDocs.count { isNovelDoc(it) } }
+    val examDocsCount = remember(allDocs) { allDocs.count { isExamDoc(it) } }
+    val courseDocsCount = remember(allDocs) { allDocs.count { isCourseDoc(it) } }
+    val exerciseDocsCount = remember(allDocs) { allDocs.count { isExerciseDoc(it) } }
+    val homeworkDocsCount = remember(allDocs) { allDocs.count { isHomeworkDoc(it) } }
+    val scannedDocsCount = remember(allDocs) { allDocs.count { isScannedDoc(it) } }
+
     // Filtered Documents
-    val filteredDocs = remember(allDocs, searchQuery, selectedGradeFilter) {
+    val filteredDocs = remember(allDocs, searchQuery, selectedGradeFilter, selectedDocTypeFilter) {
         allDocs.filter { doc ->
             val matchesQuery = searchQuery.isBlank() ||
                     doc.title.contains(searchQuery, ignoreCase = true) ||
                     doc.subject.contains(searchQuery, ignoreCase = true) ||
                     doc.gradeLevel.contains(searchQuery, ignoreCase = true)
             val matchesGrade = selectedGradeFilter == "Tous" || doc.gradeLevel.equals(selectedGradeFilter, ignoreCase = true)
-            matchesQuery && matchesGrade
+            val matchesType = when (selectedDocTypeFilter) {
+                "Romans" -> isNovelDoc(doc)
+                "Sujets" -> isExamDoc(doc)
+                "Cours" -> isCourseDoc(doc)
+                "Exercices" -> isExerciseDoc(doc)
+                "Devoirs" -> isHomeworkDoc(doc)
+                "Scannés" -> isScannedDoc(doc)
+                else -> true
+            }
+            matchesQuery && matchesGrade && matchesType
         }
     }
 
@@ -615,6 +678,125 @@ fun AdminDashboardScreen(
                                         color = Color(0xFF14B8A6),
                                         icon = Icons.Filled.Download,
                                         modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            // SECTION RÉPARTITION DU CATALOGUE PAR TYPE
+                            item {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Répartition des Documents par Type",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = ElectricBlueGlow.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            "${allDocs.size} au total",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                            color = ElectricBlueGlow,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Romans & Littérature",
+                                        value = "$novelDocsCount",
+                                        color = Color(0xFFF59E0B),
+                                        icon = Icons.Filled.AutoStories,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            selectedDocTypeFilter = "Romans"
+                                            selectedTab = 4
+                                        }
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Sujets d'Examens & Corrigés",
+                                        value = "$examDocsCount",
+                                        color = Color(0xFF0284C7),
+                                        icon = Icons.Filled.School,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            selectedDocTypeFilter = "Sujets"
+                                            selectedTab = 4
+                                        }
+                                    )
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Cours & Manuels",
+                                        value = "$courseDocsCount",
+                                        color = Color(0xFF10B981),
+                                        icon = Icons.Filled.MenuBook,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            selectedDocTypeFilter = "Cours"
+                                            selectedTab = 4
+                                        }
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Fiches & Exercices (TD/TP)",
+                                        value = "$exerciseDocsCount",
+                                        color = Color(0xFF8B5CF6),
+                                        icon = Icons.Filled.EditNote,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            selectedDocTypeFilter = "Exercices"
+                                            selectedTab = 4
+                                        }
+                                    )
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Devoirs & Compositions",
+                                        value = "$homeworkDocsCount",
+                                        color = Color(0xFFEC4899),
+                                        icon = Icons.Filled.Assignment,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            selectedDocTypeFilter = "Devoirs"
+                                            selectedTab = 4
+                                        }
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Documents Scannés (Photos)",
+                                        value = "$scannedDocsCount",
+                                        color = Color(0xFF14B8A6),
+                                        icon = Icons.Filled.PhotoLibrary,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            selectedDocTypeFilter = "Scannés"
+                                            selectedTab = 4
+                                        }
                                     )
                                 }
                             }
@@ -2137,6 +2319,42 @@ fun AdminDashboardScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
 
+                            // Type filter chips with live counts
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val typeFilters = listOf(
+                                    "Tous" to allDocs.size,
+                                    "Romans" to novelDocsCount,
+                                    "Sujets" to examDocsCount,
+                                    "Cours" to courseDocsCount,
+                                    "Exercices" to exerciseDocsCount,
+                                    "Devoirs" to homeworkDocsCount,
+                                    "Scannés" to scannedDocsCount
+                                )
+                                items(typeFilters) { (type, count) ->
+                                    val isSelected = selectedDocTypeFilter == type
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { selectedDocTypeFilter = type },
+                                        label = {
+                                            Text(
+                                                "$type ($count)",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = ElectricBluePrimary,
+                                            selectedLabelColor = Color.White
+                                        )
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
                             // Grade filter
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val grades = listOf("Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BAC", "CAP", "BEP")
@@ -2156,12 +2374,30 @@ fun AdminDashboardScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            Text(
-                                "${filteredDocs.size} document(s) trouvé(s)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${filteredDocs.size} document(s) trouvé(s) sur ${allDocs.size}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                                if (selectedDocTypeFilter != "Tous" || selectedGradeFilter != "Tous" || searchQuery.isNotBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            searchQuery = ""
+                                            selectedDocTypeFilter = "Tous"
+                                            selectedGradeFilter = "Tous"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Réinitialiser", fontSize = 11.5.sp, color = ElectricBlueGlow)
+                                    }
+                                }
+                            }
 
                             Spacer(modifier = Modifier.height(8.dp))
 
@@ -3674,12 +3910,19 @@ private fun AdminGlassStatCard(
     value: String,
     color: Color,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     val isDark = ThemeState.isDarkMode
 
     LiquidGlassCard(
-        modifier = modifier,
+        modifier = if (onClick != null) {
+            modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { onClick() }
+        } else {
+            modifier
+        },
         cornerRadius = 16.dp
     ) {
         Row(

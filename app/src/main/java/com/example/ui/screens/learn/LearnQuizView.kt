@@ -92,6 +92,7 @@ fun LearnQuizView(
     // Mode selection state before launching quiz
     var pendingQuizForModeChoice by remember { mutableStateOf<QuizEntity?>(null) }
     var pendingQuestionsForModeChoice by remember { mutableStateOf<List<QuizQuestionEntity>>(emptyList()) }
+    var showDocGeneratorSheet by remember { mutableStateOf(false) }
 
     // Active Quiz Session
     var activeQuizForPlay by remember { mutableStateOf<QuizEntity?>(null) }
@@ -983,6 +984,40 @@ fun LearnQuizView(
                     }
                 }
 
+                // Action principale : Créer un quiz depuis le contenu réel d'un document
+                item {
+                    Button(
+                        onClick = {
+                            HapticHelper.performClick(context)
+                            showDocGeneratorSheet = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDark) SkyBlueLight else Color(0xFF0284C7),
+                            contentColor = if (isDark) Color(0xFF0F172A) else Color.White
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .heightIn(min = 50.dp)
+                            .testTag("btn_quiz_create_from_doc")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoStories,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Créer depuis un document",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 // Filter chips
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1083,15 +1118,25 @@ fun LearnQuizView(
                                         color = primaryTextColor
                                     )
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Les quiz ajoutés depuis l'administration ou importés depuis un fichier JSON apparaîtront ici pour que les élèves puissent s'entraîner.",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = secondaryTextColor,
-                                        lineHeight = 18.sp
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Button(
+                                    onClick = {
+                                        HapticHelper.performClick(context)
+                                        showDocGeneratorSheet = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isDark) SkyBlueLight else Color(0xFF0284C7),
+                                        contentColor = if (isDark) Color(0xFF0F172A) else Color.White
                                     ),
-                                    textAlign = TextAlign.Center
-                                )
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_quiz_empty_create")
+                                ) {
+                                    Icon(Icons.Filled.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Choisir un document", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
                             }
                         }
                     }
@@ -1173,7 +1218,8 @@ fun LearnQuizView(
                                 Button(
                                     onClick = { openModeSelector() },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Lancer", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
                                 }
@@ -1310,6 +1356,21 @@ fun LearnQuizView(
                 TextButton(onClick = { pendingQuizForModeChoice = null }) {
                     Text("Annuler", color = secondaryTextColor)
                 }
+            }
+        )
+    }
+
+    if (showDocGeneratorSheet) {
+        DocumentGeneratorPickerSheet(
+            targetType = DocumentGeneratorTarget.QUIZ,
+            repository = repository,
+            userId = userId,
+            userGrade = initialGrade,
+            onDismiss = { showDocGeneratorSheet = false },
+            onQuizGenerated = { quiz, questions ->
+                showDocGeneratorSheet = false
+                pendingQuestionsForModeChoice = questions
+                pendingQuizForModeChoice = quiz
             }
         )
     }

@@ -22,8 +22,6 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    buildConfigField("String", "SUPABASE_URL", "\"https://eeurpptvecyyjbtodrwl.supabase.co\"")
-    buildConfigField("String", "SUPABASE_ANON_KEY", "\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVldXJwcHR2ZWN5eWpidG9kcndsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY4MjAzMzEsImV4cCI6MjEwMjM5NjMzMX0.2-Dljug_oB-wY8xjNohZjEaGOoDiQFSU2JIW4v9H9LM\"")
     val envGeminiKey = System.getenv("GEMINI_API_KEY") ?: ""
     buildConfigField("String", "GEMINI_API_KEY", "\"$envGeminiKey\"")
     val envGithubRelayUrl = System.getenv("GITHUB_UPLOAD_RELAY_URL")?.takeIf { it.isNotBlank() }
@@ -103,8 +101,6 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("GEMINI_API_KEY")
-  ignoreList.add("SUPABASE_URL")
-  ignoreList.add("SUPABASE_ANON_KEY")
   ignoreList.add("GITHUB_UPLOAD_RELAY_URL")
 }
 

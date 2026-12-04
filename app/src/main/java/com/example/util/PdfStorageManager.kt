@@ -156,6 +156,15 @@ object PdfStorageManager {
     }
 
     /**
+     * Résout intelligemment le titre affichable d'un [DocumentEntity], en remplaçant
+     * les libellés génériques ("Fiche d'exercices", "Cours", "Document") par un titre descriptif.
+     */
+    fun formatDisplayTitle(doc: DocumentEntity?): String {
+        if (doc == null) return "Document"
+        return DocumentTitleResolver.resolveDisplayTitle(doc)
+    }
+
+    /**
      * Nettoie un segment de nom de fichier en conservant les lettres accentuées et espaces lisibles
      * tout en supprimant les caractères interdits par les systèmes de fichiers et MediaStore.
      */
@@ -389,6 +398,102 @@ object PdfStorageManager {
         } catch (e: Exception) {
             Log.e(TAG, "Error in downloadOrLoadPdf", e)
             Result.failure(Exception("Le document PDF n'est pas disponible."))
+        }
+    }
+
+    /**
+     * Retrieves ONLY a genuine PDF file (local or remote HTTP / Firestore Storage chunks),
+     * NEVER calling [createEducationalPdfFallback]. Used for real-content quiz/flashcard extraction.
+     */
+    suspend fun downloadRealPdfOnly(
+        context: Context,
+        doc: DocumentEntity,
+        ignoreExistingLocalFile: Boolean = false,
+        onProgress: (Float) -> Unit = {}
+    ): File? = withContext(Dispatchers.IO) {
+        try {
+            if (!ignoreExistingLocalFile) {
+                val cachedFile = getLocalFile(context, doc.id)
+                if (cachedFile != null && isPdfValid(cachedFile)) {
+                    onProgress(1.0f)
+                    return@withContext cachedFile
+                }
+            }
+
+            val cleanId = sanitizeDocId(doc.id)
+            val downloadDir = File(context.filesDir, "downloads")
+            if (!downloadDir.exists()) downloadDir.mkdirs()
+            val targetFile = File(downloadDir, "${cleanId}.pdf")
+            val tempFile = File(downloadDir, "temp_real_${cleanId}_${System.currentTimeMillis()}.pdf")
+
+            val candidateUrls = buildCandidateUrls(doc)
+            if (candidateUrls.isNotEmpty()) {
+                for (candidateUrl in candidateUrls) {
+                    try {
+                        onProgress(0.25f)
+                        val req = Request.Builder()
+                            .url(candidateUrl)
+                            .addHeader("User-Agent", "BiblioBF-Android-Client")
+                            .build()
+                        client.newCall(req).execute().use { response ->
+                            val body = if (response.isSuccessful) response.body else null
+                            if (body != null) {
+                                FileOutputStream(tempFile).use { out ->
+                                    body.byteStream().copyTo(out)
+                                    out.flush()
+                                }
+                                if (isPdfValid(tempFile)) {
+                                    if (targetFile.exists()) targetFile.delete()
+                                    if (!tempFile.renameTo(targetFile)) {
+                                        tempFile.copyTo(targetFile, overwrite = true)
+                                        tempFile.delete()
+                                    }
+                                    onProgress(1.0f)
+                                    return@withContext targetFile
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "downloadRealPdfOnly HTTP failed: ${e.message}")
+                    } finally {
+                        if (tempFile.exists()) {
+                            try { tempFile.delete() } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+
+            try {
+                onProgress(0.55f)
+                val firebase = FirebaseService(context)
+                val rawUrl = doc.pdfUrl?.trim().orEmpty()
+                val storagePaths = buildList {
+                    if (rawUrl.isNotBlank() && !rawUrl.startsWith("http", ignoreCase = true)) {
+                        add(rawUrl)
+                    }
+                    add("pdf_$cleanId")
+                    val rawDocId = doc.id.trim().removeSuffix(".pdf")
+                    if (rawDocId.isNotBlank()) add("pdf_$rawDocId")
+                }.distinct()
+
+                for (storagePath in storagePaths) {
+                    val fbBytes = firebase.downloadStorageBytes(storagePath)
+                    if (fbBytes != null && fbBytes.size > 50) {
+                        val recovered = saveLocalPdfBytes(context, doc.id, fbBytes)
+                        if (isPdfValid(recovered)) {
+                            onProgress(1.0f)
+                            return@withContext recovered
+                        }
+                    }
+                }
+            } catch (fbEx: Exception) {
+                Log.w(TAG, "downloadRealPdfOnly Firestore failed: ${fbEx.message}")
+            }
+
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "downloadRealPdfOnly failed: ${e.message}")
+            null
         }
     }
 

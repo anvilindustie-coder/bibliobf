@@ -1,11 +1,8 @@
 package com.example.ui.screens.learn
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,7 +16,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,6 +50,14 @@ fun LearnFlashcardsView(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val isDark = ThemeState.isDarkMode
+
+    val bgColor = if (isDark) DarkGlassSurface else Color(0xFFF8FAFC)
+    val cardBg = if (isDark) Color(0xFF1E293B) else Color.White
+    val primaryTextColor = if (isDark) DarkTextPrimary else Color(0xFF0F172A)
+    val secondaryTextColor = if (isDark) DarkTextSecondary else Color(0xFF64748B)
+    val borderColorDefault = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)
+    val iconButtonBg = if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9)
 
     val allDecks by repository.getAllFlashcardDecks().collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -61,6 +65,7 @@ fun LearnFlashcardsView(
     var selectedSubjectFilter by remember { mutableStateOf("Tous") }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchVisible by remember { mutableStateOf(false) }
+    var showDocGeneratorSheet by remember { mutableStateOf(false) }
 
     // Active Deck Study Session
     var activeDeckForStudy by remember { mutableStateOf<FlashcardDeckEntity?>(null) }
@@ -68,8 +73,8 @@ fun LearnFlashcardsView(
     var currentCardIndex by remember { mutableIntStateOf(0) }
     var isAnswerRevealed by remember { mutableStateOf(false) }
 
-    val gradeFilters = listOf("Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale")
-    val subjectFilters = listOf("Tous", "Mathématiques", "Physique-Chimie", "SVT", "Français", "Histoire-Géo", "Anglais", "Philosophie")
+    val gradeFilters = listOf("Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BEP 1", "BEP 2", "Bac Pro 1", "Bac Pro 2")
+    val subjectFilters = listOf("Tous", "Mathématiques", "Physique-Chimie", "SVT", "Français", "Histoire-Géo", "Anglais", "Philosophie", "Électrotechnique", "Informatique")
 
     val filteredDecks = remember(allDecks, selectedGradeFilter, selectedSubjectFilter, searchQuery) {
         allDecks.filter { deck ->
@@ -86,7 +91,6 @@ fun LearnFlashcardsView(
     }
 
     if (activeDeckForStudy != null && activeCards.isNotEmpty()) {
-        // Flashcard Study Screen (faithfully reproducing file_0000000093cc8210b40ee153811be6e3_46ad0b00.png)
         FlashcardStudySessionView(
             deck = activeDeckForStudy!!,
             cards = activeCards,
@@ -133,7 +137,7 @@ fun LearnFlashcardsView(
             modifier = modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .background(if (ThemeState.isDarkMode) DarkGlassSurface else Color(0xFFF8FAFC))
+                .background(bgColor)
         ) {
             // Top Bar
             Row(
@@ -148,15 +152,15 @@ fun LearnFlashcardsView(
                         onBack()
                     },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFF1F5F9))
+                        .background(iconButtonBg)
                         .testTag("flashcards_back_btn")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Retour",
-                        tint = Color(0xFF1E293B)
+                        tint = primaryTextColor
                     )
                 }
 
@@ -167,12 +171,16 @@ fun LearnFlashcardsView(
                         text = "Flashcards",
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
-                        )
+                            color = primaryTextColor
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "Mémorise facilement et durablement !",
-                        style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF64748B))
+                        style = MaterialTheme.typography.bodySmall.copy(color = secondaryTextColor),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -182,14 +190,14 @@ fun LearnFlashcardsView(
                         isSearchVisible = !isSearchVisible
                     },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFF1F5F9))
+                        .background(iconButtonBg)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Search,
                         contentDescription = "Rechercher",
-                        tint = Color(0xFF1E293B)
+                        tint = primaryTextColor
                     )
                 }
             }
@@ -201,10 +209,13 @@ fun LearnFlashcardsView(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Rechercher un paquet de cartes...") },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = Color(0xFF10B981),
+                        unfocusedBorderColor = borderColorDefault
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -226,7 +237,11 @@ fun LearnFlashcardsView(
                             .clip(RoundedCornerShape(22.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFFE0F2FE), Color(0xFFBAE6FD), Color(0xFFD1FAE5))
+                                    if (isDark) {
+                                        listOf(Color(0xFF0C4A6E), Color(0xFF065F46))
+                                    } else {
+                                        listOf(Color(0xFFE0F2FE), Color(0xFFBAE6FD), Color(0xFFD1FAE5))
+                                    }
                                 )
                             )
                             .padding(20.dp)
@@ -237,16 +252,16 @@ fun LearnFlashcardsView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(60.dp)
+                                    .size(56.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White),
+                                    .background(if (isDark) Color.White.copy(alpha = 0.14f) else Color.White),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Layers,
                                     contentDescription = null,
-                                    tint = Color(0xFF0284C7),
-                                    modifier = Modifier.size(34.dp)
+                                    tint = if (isDark) Color(0xFF34D399) else Color(0xFF0284C7),
+                                    modifier = Modifier.size(30.dp)
                                 )
                             }
 
@@ -254,18 +269,18 @@ fun LearnFlashcardsView(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Des cartes intelligentes pour mieux retenir !",
+                                    text = "Des cartes ciblées pour mieux retenir !",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0369A1),
-                                        fontSize = 17.sp
+                                        color = if (isDark) Color.White else Color(0xFF0369A1),
+                                        fontSize = 16.5.sp
                                     )
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Révise tes cours en quelques minutes avec la répétition active.",
+                                    text = "Révise tes cours avec des cartes recto-verso issues de tes documents.",
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        color = Color(0xFF0C4A6E),
+                                        color = if (isDark) Color(0xFFE2E8F0) else Color(0xFF0C4A6E),
                                         lineHeight = 16.sp
                                     )
                                 )
@@ -274,10 +289,43 @@ fun LearnFlashcardsView(
                     }
                 }
 
+                // Action principale : Créer des flashcards depuis le contenu réel d'un document
+                item {
+                    Button(
+                        onClick = {
+                            HapticHelper.performClick(context)
+                            showDocGeneratorSheet = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF10B981),
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .heightIn(min = 50.dp)
+                            .testTag("btn_flashcards_create_from_doc")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoStories,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Créer depuis un document",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 // Filters
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Grade chips
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -292,12 +340,12 @@ fun LearnFlashcardsView(
                                             HapticHelper.performClick(context)
                                             selectedGradeFilter = g
                                         },
-                                    color = if (isSelected) Color(0xFF0284C7) else Color(0xFFE2E8F0),
+                                    color = if (isSelected) Color(0xFF0284C7) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
                                     Text(
                                         text = if (g == "Tous") "Tous niveaux" else g,
-                                        color = if (isSelected) Color.White else Color(0xFF334155),
+                                        color = if (isSelected) Color.White else primaryTextColor,
                                         fontSize = 12.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -306,7 +354,6 @@ fun LearnFlashcardsView(
                             }
                         }
 
-                        // Subject chips
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -321,12 +368,12 @@ fun LearnFlashcardsView(
                                             HapticHelper.performClick(context)
                                             selectedSubjectFilter = s
                                         },
-                                    color = if (isSelected) Color(0xFF10B981) else Color(0xFFE2E8F0),
+                                    color = if (isSelected) Color(0xFF10B981) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
                                     Text(
                                         text = s,
-                                        color = if (isSelected) Color.White else Color(0xFF334155),
+                                        color = if (isSelected) Color.White else primaryTextColor,
                                         fontSize = 12.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -343,22 +390,23 @@ fun LearnFlashcardsView(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 24.dp),
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
                             shape = RoundedCornerShape(20.dp),
-                            color = Color.White,
+                            color = cardBg,
+                            border = BorderStroke(1.dp, borderColorDefault),
                             shadowElevation = 1.dp
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(32.dp),
+                                    .padding(28.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(60.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFF10B981).copy(alpha = 0.12f)),
+                                        .background(Color(0xFF10B981).copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -373,18 +421,28 @@ fun LearnFlashcardsView(
                                     text = "Aucun paquet de flashcards",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF1E293B)
+                                        color = primaryTextColor
                                     )
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Les paquets de flashcards ajoutés depuis l'administration ou importés via un fichier JSON apparaîtront ici pour tous les élèves.",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = Color(0xFF64748B),
-                                        lineHeight = 18.sp
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Button(
+                                    onClick = {
+                                        HapticHelper.performClick(context)
+                                        showDocGeneratorSheet = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF10B981),
+                                        contentColor = Color.White
                                     ),
-                                    textAlign = TextAlign.Center
-                                )
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_flashcards_empty_create")
+                                ) {
+                                    Icon(Icons.Filled.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Choisir un document", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
                             }
                         }
                     }
@@ -392,6 +450,7 @@ fun LearnFlashcardsView(
                     items(filteredDecks, key = { it.id }) { deck ->
                         DeckCatalogCard(
                             deck = deck,
+                            isDark = isDark,
                             onClick = {
                                 HapticHelper.performClick(context)
                                 coroutineScope.launch {
@@ -410,6 +469,23 @@ fun LearnFlashcardsView(
             }
         }
     }
+
+    if (showDocGeneratorSheet) {
+        DocumentGeneratorPickerSheet(
+            targetType = DocumentGeneratorTarget.FLASHCARDS,
+            repository = repository,
+            userId = userId,
+            userGrade = initialGrade,
+            onDismiss = { showDocGeneratorSheet = false },
+            onFlashcardsGenerated = { deck, items ->
+                showDocGeneratorSheet = false
+                activeDeckForStudy = deck
+                activeCards = items
+                currentCardIndex = 0
+                isAnswerRevealed = false
+            }
+        )
+    }
 }
 
 /**
@@ -418,8 +494,14 @@ fun LearnFlashcardsView(
 @Composable
 private fun DeckCatalogCard(
     deck: FlashcardDeckEntity,
+    isDark: Boolean,
     onClick: () -> Unit
 ) {
+    val cardBg = if (isDark) Color(0xFF1E293B) else Color.White
+    val primaryText = if (isDark) DarkTextPrimary else Color(0xFF0F172A)
+    val secondaryText = if (isDark) DarkTextSecondary else Color(0xFF64748B)
+    val borderCol = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -428,7 +510,8 @@ private fun DeckCatalogCard(
             .clickable(onClick = onClick)
             .testTag("deck_card_${deck.id}"),
         shape = RoundedCornerShape(20.dp),
-        color = Color.White,
+        color = cardBg,
+        border = BorderStroke(1.dp, borderCol),
         shadowElevation = 2.dp
     ) {
         Row(
@@ -441,13 +524,13 @@ private fun DeckCatalogCard(
                 modifier = Modifier
                     .size(54.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFD1FAE5)),
+                    .background(if (isDark) Color(0xFF064E3B) else Color(0xFFD1FAE5)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Layers,
                     contentDescription = null,
-                    tint = Color(0xFF059669),
+                    tint = if (isDark) Color(0xFF34D399) else Color(0xFF059669),
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -459,36 +542,39 @@ private fun DeckCatalogCard(
                     text = deck.title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A),
+                        color = primaryText,
                         fontSize = 15.sp
                     ),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "${deck.gradeLevel} • ${deck.subject} • ${deck.cardCount} cartes",
                     style = MaterialTheme.typography.bodySmall.copy(
-                        color = Color(0xFF64748B),
+                        color = secondaryText,
                         fontSize = 12.sp
-                    )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Button(
                 onClick = onClick,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Réviser", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text("Réviser", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
             }
         }
     }
 }
 
-/**
- * Flashcard Study Screen reproducing file_0000000093cc8210b40ee153811be6e3_46ad0b00.png
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlashcardStudySessionView(
     deck: FlashcardDeckEntity,
@@ -503,14 +589,22 @@ private fun FlashcardStudySessionView(
 ) {
     val currentCard = cards.getOrNull(currentIndex) ?: return
     val progress = (currentIndex + 1).toFloat() / cards.size.toFloat()
+    val isDark = ThemeState.isDarkMode
+
+    val bgColor = if (isDark) DarkGlassSurface else Color(0xFFF8FAFC)
+    val cardBg = if (isDark) Color(0xFF1E293B) else Color.White
+    val primaryText = if (isDark) DarkTextPrimary else Color(0xFF0F172A)
+    val secondaryText = if (isDark) DarkTextSecondary else Color(0xFF64748B)
+    val borderCol = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)
+    val iconButtonBg = if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .background(if (ThemeState.isDarkMode) DarkGlassSurface else Color(0xFFF8FAFC))
+            .background(bgColor)
             .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = 24.dp)
+            .padding(top = 12.dp, bottom = 20.dp)
     ) {
         // Top Bar
         Row(
@@ -520,14 +614,14 @@ private fun FlashcardStudySessionView(
             IconButton(
                 onClick = onBackToCatalog,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFF1F5F9))
+                    .background(iconButtonBg)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Retour",
-                    tint = Color(0xFF1E293B)
+                    tint = primaryText
                 )
             }
 
@@ -535,74 +629,77 @@ private fun FlashcardStudySessionView(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Flashcards",
-                    style = MaterialTheme.typography.titleLarge.copy(
+                    text = deck.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
-                    )
+                        color = primaryText
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Mémorise facilement et durablement !",
-                    style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF64748B))
-                )
-            }
-
-            IconButton(
-                onClick = { /* bookmark deck */ },
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFF1F5F9))
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.BookmarkBorder,
-                    contentDescription = "Favori",
-                    tint = Color(0xFF1E293B)
+                    text = "${deck.gradeLevel} • ${deck.subject}",
+                    style = MaterialTheme.typography.bodySmall.copy(color = secondaryText),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Banner
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFFE0F2FE), Color(0xFFBAE6FD), Color(0xFFD1FAE5))
-                    )
-                )
-                .padding(16.dp)
+        // Responsive Badges Row
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                    contentAlignment = Alignment.Center
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isDark) Color(0xFF1E3A8A).copy(alpha = 0.45f) else Color(0xFFEFF6FF)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Layers,
+                        Icons.Filled.MenuBook,
                         contentDescription = null,
-                        tint = Color(0xFF0284C7),
-                        modifier = Modifier.size(28.dp)
+                        tint = if (isDark) SkyBlueLight else Color(0xFF2563EB),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = deck.subject,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDark) SkyBlueLight else Color(0xFF1D4ED8),
+                        maxLines = 1
                     )
                 }
-                Spacer(modifier = Modifier.width(14.dp))
-                Column {
-                    Text(
-                        text = "Des cartes intelligentes pour mieux retenir !",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0369A1)
-                        )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isDark) Color(0xFF064E3B).copy(alpha = 0.55f) else Color(0xFFF0FDF4)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.BarChart,
+                        contentDescription = null,
+                        tint = if (isDark) Color(0xFF34D399) else Color(0xFF16A34A),
+                        modifier = Modifier.size(14.dp)
                     )
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Générées à partir de vos cours.",
-                        style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF0C4A6E))
+                        text = "Niveau : ${deck.gradeLevel}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF15803D),
+                        maxLines = 1
                     )
                 }
             }
@@ -610,63 +707,7 @@ private fun FlashcardStudySessionView(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Badges row: 📖 Mathématiques | 📊 Niveau : Tous | ⏱ ~ 15 min
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFEFF6FF),
-                modifier = Modifier.weight(1.2f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Filled.MenuBook, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(text = deck.subject, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1D4ED8), maxLines = 1)
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFF0FDF4),
-                modifier = Modifier.weight(1f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Filled.BarChart, contentDescription = null, tint = Color(0xFF16A34A), modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(text = "Niveau : ${deck.gradeLevel}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF15803D), maxLines = 1)
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFFAF5FF),
-                modifier = Modifier.weight(0.9f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Filled.AccessTime, contentDescription = null, tint = Color(0xFF9333EA), modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(text = "~ 15 min", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF7E22CE))
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Progress Counter "1 / 10" and bar
+        // Progress Counter "1 / 8" and bar
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -675,23 +716,23 @@ private fun FlashcardStudySessionView(
                 text = "${currentIndex + 1} / ${cards.size}",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
+                color = primaryText
             )
             Spacer(modifier = Modifier.height(6.dp))
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier
-                    .fillMaxWidth(0.6f)
+                    .fillMaxWidth(0.65f)
                     .height(6.dp)
                     .clip(RoundedCornerShape(3.dp)),
-                color = Color(0xFF0284C7),
-                trackColor = Color(0xFFE2E8F0)
+                color = if (isDark) SkyBlueLight else Color(0xFF0284C7),
+                trackColor = borderCol
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Flashcard (Big White Box)
+        // Flashcard
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -699,31 +740,38 @@ private fun FlashcardStudySessionView(
                 .clip(RoundedCornerShape(24.dp))
                 .clickable(onClick = onToggleAnswer),
             shape = RoundedCornerShape(24.dp),
-            color = Color.White,
+            color = cardBg,
+            border = BorderStroke(1.dp, borderCol),
             shadowElevation = 3.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp),
+                    .padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Badge: Question or Réponse
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isAnswerRevealed) Color(0xFFD1FAE5) else Color(0xFFDBEAFE)
+                    color = if (isAnswerRevealed) {
+                        if (isDark) Color(0xFF064E3B) else Color(0xFFD1FAE5)
+                    } else {
+                        if (isDark) Color(0xFF1E3A8A) else Color(0xFFDBEAFE)
+                    }
                 ) {
                     Text(
                         text = if (isAnswerRevealed) "Réponse" else "Question",
-                        color = if (isAnswerRevealed) Color(0xFF059669) else Color(0xFF2563EB),
+                        color = if (isAnswerRevealed) {
+                            if (isDark) Color(0xFF6EE7B7) else Color(0xFF059669)
+                        } else {
+                            if (isDark) SkyBlueLight else Color(0xFF2563EB)
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
                 }
 
-                // Center Text: Question or Answer
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -735,26 +783,25 @@ private fun FlashcardStudySessionView(
                         text = if (isAnswerRevealed) currentCard.answer else currentCard.question,
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A),
-                            fontSize = 20.sp,
-                            lineHeight = 28.sp
+                            color = primaryText,
+                            fontSize = 19.sp,
+                            lineHeight = 27.sp
                         ),
                         textAlign = TextAlign.Center
                     )
                 }
 
-                // Hint
                 Text(
                     text = if (isAnswerRevealed) "Tapez pour revoir la question" else "Tapez pour révéler la réponse",
                     fontSize = 12.sp,
-                    color = Color(0xFF94A3B8)
+                    color = secondaryText
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Controls: (<) circle | 👁 "Voir la réponse" | (>) circle
+        // Controls
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -764,35 +811,42 @@ private fun FlashcardStudySessionView(
                 onClick = onPrevCard,
                 enabled = currentIndex > 0,
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFF1F5F9))
+                    .background(iconButtonBg)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     contentDescription = "Précédent",
-                    tint = if (currentIndex > 0) Color(0xFF1E293B) else Color(0xFFCBD5E1)
+                    tint = if (currentIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f)
                 )
             }
 
             Button(
                 onClick = onToggleAnswer,
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEFF6FF)),
-                modifier = Modifier.height(46.dp)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDark) Color(0xFF0C4A6E) else Color(0xFFEFF6FF)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(
                     imageVector = if (isAnswerRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                     contentDescription = null,
-                    tint = Color(0xFF2563EB),
+                    tint = if (isDark) SkyBlueLight else Color(0xFF2563EB),
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isAnswerRevealed) "Masquer la réponse" else "Voir la réponse",
-                    color = Color(0xFF2563EB),
+                    text = if (isAnswerRevealed) "Masquer" else "Voir la réponse",
+                    color = if (isDark) SkyBlueLight else Color(0xFF2563EB),
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -800,121 +854,89 @@ private fun FlashcardStudySessionView(
                 onClick = onNextCard,
                 enabled = currentIndex + 1 < cards.size,
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFF1F5F9))
+                    .background(iconButtonBg)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = "Suivant",
-                    tint = if (currentIndex + 1 < cards.size) Color(0xFF1E293B) else Color(0xFFCBD5E1)
+                    tint = if (currentIndex + 1 < cards.size) primaryText else secondaryText.copy(alpha = 0.35f)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Mode d'apprentissage Card with "Je sais" and "Je ne sais pas"
+        // Mastery row
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            color = Color(0xFFF8FAFC),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+            color = cardBg,
+            border = BorderStroke(1.dp, borderCol)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("🏆", fontSize = 20.sp)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Mode d'apprentissage",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A),
-                            fontSize = 13.sp
-                        )
-                    )
-                    Text(
-                        text = "Indique si tu connais la réponse pour suivre ta progression.",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = Color(0xFF64748B),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        )
-                    )
+                Button(
+                    onClick = { onMarkMastery(true) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Je sais", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // "Je sais" (green check)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Button(
+                    onClick = { onMarkMastery(false) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .clickable { onMarkMastery(true) }
-                        .padding(horizontal = 6.dp)
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF10B981)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.Check, contentDescription = "Je sais", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Je sais", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF10B981))
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // "Je ne sais pas" (red cross)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clickable { onMarkMastery(false) }
-                        .padding(horizontal = 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEF4444)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Je ne sais pas", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Je ne sais pas", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFEF4444))
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("À revoir", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Bottom Button: "Voir toutes mes flashcards >"
         Button(
             onClick = onBackToCatalog,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEDE9FE)),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isDark) Color(0xFF334155) else Color(0xFFEDE9FE)
+            ),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
         ) {
-            Icon(Icons.Filled.GridView, contentDescription = null, tint = Color(0xFF7C3AED), modifier = Modifier.size(18.dp))
+            Icon(
+                Icons.Filled.GridView,
+                contentDescription = null,
+                tint = if (isDark) Color(0xFFC4B5FD) else Color(0xFF7C3AED),
+                modifier = Modifier.size(18.dp)
+            )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "Voir toutes mes flashcards",
-                color = Color(0xFF7C3AED),
+                color = if (isDark) Color(0xFFC4B5FD) else Color(0xFF7C3AED),
                 fontWeight = FontWeight.Bold,
-                fontSize = 13.sp
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.width(4.dp))
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF7C3AED), modifier = Modifier.size(16.dp))
         }
     }
 }

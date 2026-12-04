@@ -362,7 +362,7 @@ fun HomeScreen(
                                 icon = {
                                     Icon(
                                         imageVector = Icons.Filled.SmartToy,
-                                        contentDescription = "Assistant IA",
+                                        contentDescription = "Assistant",
                                         modifier = Modifier.size(22.dp),
                                         tint = if (isDark) SkyBlueLight else Color.White
                                     )
@@ -402,7 +402,42 @@ fun HomeScreen(
                             onRefresh = { viewModel.refreshHomeContent() },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(paddingValues)
+                                .padding(paddingValues),
+                            indicator = {
+                                if (isRefreshing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 8.dp),
+                                        contentAlignment = Alignment.TopCenter
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = if (isDark) Color(0xFF0F2642) else Color(0xFFE0F2FE),
+                                            border = BorderStroke(1.dp, if (isDark) SkyBlueLight.copy(alpha = 0.5f) else AcademicBluePrimary.copy(alpha = 0.3f)),
+                                            shadowElevation = 4.dp
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(13.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Actualisation...",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         ) {
                             LazyColumn(
                                 state = homeListState,
@@ -632,7 +667,7 @@ fun HomeScreen(
                                                 )
                                                 Text(
                                                     text = if (downloadedDocs.isNotEmpty()) {
-                                                        "Vos ${downloadedDocs.size} documents téléchargés restent 100% accessibles hors-ligne."
+                                                        "Vos documents téléchargés restent 100% accessibles hors-ligne."
                                                     } else {
                                                         "Vérifiez votre crédit ou réseau mobile. Vous naviguez en mode hors-ligne."
                                                     },
@@ -1152,13 +1187,6 @@ fun HomeScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Text(
-                                            text = "Sélection personnalisée selon ta classe ($userGrade)",
-                                            fontSize = 11.5.sp,
-                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
 
                                     TextButton(
@@ -1302,74 +1330,36 @@ fun HomeScreen(
 
                             item {
                                 Spacer(modifier = Modifier.height(16.dp))
-                                Surface(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (isDark) Color(0xFF1E293B) else Color(0xFFF0FDF4),
-                                    border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBBF7D0))
+                                        .padding(horizontal = 24.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Column(
+                                    Button(
+                                        onClick = onNavigateToLibrary,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(20.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
+                                            .height(48.dp)
+                                            .testTag("btn_navigate_library_from_home"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                            contentColor = if (isDark) IndigoDark else Color.White
+                                        ),
+                                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 5.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(CircleShape)
-                                                .background(if (isDark) Color(0xFF0F2642) else Color(0xFFDCFCE7)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.MenuBook,
-                                                contentDescription = null,
-                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.LocalLibrary,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Toute la bibliothèque à portée de main",
+                                            text = "Explorer toute la bibliothèque",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp,
-                                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                            textAlign = TextAlign.Center
+                                            fontSize = 14.sp
                                         )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "Découvrez des centaines de cours, devoirs, sujets et corrigés organisés par classe et par matière.",
-                                            fontSize = 12.sp,
-                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                            textAlign = TextAlign.Center,
-                                            lineHeight = 17.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(14.dp))
-                                        Button(
-                                            onClick = onNavigateToLibrary,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("btn_navigate_library_from_home"),
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                contentColor = if (isDark) IndigoDark else Color.White
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.LocalLibrary,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Explorer toute la bibliothèque",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.5.sp
-                                            )
-                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(32.dp))
@@ -1767,7 +1757,7 @@ private fun HeroCarouselSlide(
     val title = when (currentIdx) {
         0 -> "Annales & Examens"
         1 -> "Romans & Lectures"
-        2 -> "Tuteur IA"
+        2 -> "Tuteur"
         3 -> "Manuels & Cours"
         else -> "Mode Hors-ligne"
     }

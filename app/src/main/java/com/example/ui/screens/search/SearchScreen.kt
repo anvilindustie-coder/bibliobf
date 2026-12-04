@@ -680,7 +680,7 @@ fun SearchScreen(
                                 icon = Icons.Filled.CloudOff,
                                 title = com.example.ui.i18n.AppStrings.t("no_internet_title"),
                                 description = if (allDownloads.isNotEmpty()) {
-                                    "${com.example.ui.i18n.AppStrings.t("no_internet_search_desc")} Aucun de tes ${allDownloads.size} documents téléchargés ne correspond à ces critères."
+                                    "${com.example.ui.i18n.AppStrings.t("no_internet_search_desc")} Aucun de tes documents téléchargés ne correspond à ces critères."
                                 } else {
                                     com.example.ui.i18n.AppStrings.t("no_internet_desc")
                                 },

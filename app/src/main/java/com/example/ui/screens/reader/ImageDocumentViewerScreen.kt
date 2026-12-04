@@ -142,7 +142,7 @@ fun ImageDocumentViewerScreen(
                 title = {
                     Column {
                         Text(
-                            text = document.title,
+                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.Bold,
@@ -371,7 +371,7 @@ fun ImageDocumentViewerScreen(
                         .align(Alignment.BottomEnd)
                         .padding(end = 16.dp, bottom = 16.dp)
                 ) {
-                    Icon(Icons.Filled.Psychology, contentDescription = "Tuteur IA", modifier = Modifier.size(24.dp))
+                    Icon(Icons.Filled.Psychology, contentDescription = "Tuteur", modifier = Modifier.size(24.dp))
                 }
             }
 
@@ -630,7 +630,7 @@ fun ImageDocumentViewerScreen(
                     ) {
                         Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Résoudre avec l'IA", fontSize = 13.sp)
+                        Text("Résoudre l'exercice", fontSize = 13.sp)
                     }
                 }
             }

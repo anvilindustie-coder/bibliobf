@@ -8,5 +8,4 @@
 <full-backup-content>
     <include domain="sharedpref" path="."/>
     <exclude domain="sharedpref" path="bibliobf_auth_prefs.xml"/>
-    <exclude domain="sharedpref" path="supabase_auth_tokens.xml"/>
 </full-backup-content>

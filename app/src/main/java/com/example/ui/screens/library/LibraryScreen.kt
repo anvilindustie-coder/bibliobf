@@ -185,6 +185,7 @@ fun LibraryScreen(
     // Filter states
     var selectedGradeFilter by remember { mutableStateOf("Ma classe") }
     var selectedSubjectFilter by remember { mutableStateOf("Toutes") }
+    var selectedTypeFilter by remember { mutableStateOf("Tous") }
 
     // Auto-sync on screen start when online
     LaunchedEffect(isOnline) {
@@ -209,6 +210,7 @@ fun LibraryScreen(
         isOnline,
         selectedGradeFilter,
         selectedSubjectFilter,
+        selectedTypeFilter,
         userGrade,
         userSeries,
         hasNovelReadingInterest,
@@ -232,7 +234,15 @@ fun LibraryScreen(
                             doc.category.contains(selectedGradeFilter, ignoreCase = true)
                 }
                 val matchSubject = selectedSubjectFilter == "Toutes" || doc.subject.contains(selectedSubjectFilter, ignoreCase = true)
-                matchGrade && matchSubject
+                val matchType = when (selectedTypeFilter) {
+                    "Romans" -> doc.docType.equals("Roman", ignoreCase = true) || doc.category.contains("Roman", ignoreCase = true) || doc.category in com.example.data.model.EducationTaxonomy.NOVEL_GENRES
+                    "Sujets" -> doc.docType.contains("Sujet", ignoreCase = true) || doc.docType.contains("Examen", ignoreCase = true) || doc.docType.contains("Corrigé", ignoreCase = true) || doc.category.contains("BEPC", ignoreCase = true) || doc.category.contains("BAC", ignoreCase = true) || doc.category.contains("Examen", ignoreCase = true) || doc.category.contains("Concours", ignoreCase = true)
+                    "Cours" -> !doc.docType.equals("Roman", ignoreCase = true) && (doc.docType.contains("Cours", ignoreCase = true) || doc.docType.contains("Livre", ignoreCase = true) || doc.docType.contains("Manuel", ignoreCase = true) || doc.category.contains("Cours", ignoreCase = true) || doc.category.contains("Leçon", ignoreCase = true))
+                    "Exercices" -> doc.docType.contains("Exercice", ignoreCase = true) || doc.docType.contains("Fiche", ignoreCase = true) || doc.docType.contains("TD", ignoreCase = true) || doc.docType.contains("TP", ignoreCase = true)
+                    "Devoirs" -> doc.docType.contains("Devoir", ignoreCase = true) || doc.docType.contains("Composition", ignoreCase = true) || doc.category.contains("Composition", ignoreCase = true) || doc.category.contains("Devoir", ignoreCase = true)
+                    else -> true
+                }
+                matchGrade && matchSubject && matchType
             }
 
             val activeGradeRef = if (selectedGradeFilter == "Ma classe") userGrade else if (selectedGradeFilter == "Tous") "" else selectedGradeFilter
@@ -517,17 +527,19 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
                             text = if (!isOnline) AppStrings.t("library_offline_mode") else AppStrings.t("library_title"),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1
                         )
                         Text(
                             text = if (!isOnline) "Consultation hors connexion" else "Ressources pédagogiques du Burkina Faso",
                             fontSize = 11.5.sp,
-                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                            maxLines = 1
                         )
                     }
 
@@ -681,6 +693,25 @@ fun LibraryScreen(
                             )
                         }
                     }
+
+                    // Type Filter Chips (Romans, Sujets, Cours, Exercices, Devoirs)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Tous types", "Romans", "Sujets", "Cours", "Exercices", "Devoirs").forEach { typeName ->
+                            val isSelected = (selectedTypeFilter == "Tous" && typeName == "Tous types") || selectedTypeFilter == typeName
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedTypeFilter = if (typeName == "Tous types") "Tous" else typeName },
+                                label = { Text(typeName, fontSize = 11.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                modifier = Modifier.heightIn(min = 32.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -717,7 +748,7 @@ fun LibraryScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
@@ -754,7 +785,7 @@ fun LibraryScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
@@ -941,7 +972,7 @@ fun LibraryScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
@@ -977,7 +1008,7 @@ fun LibraryScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()

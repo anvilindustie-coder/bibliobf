@@ -63,7 +63,6 @@ class CloudSyncWorker(
                 chatMessageDao = db.chatMessageDao(),
                 userSettingsDao = db.userSettingsDao(),
                 sentNotificationLogDao = db.sentNotificationLogDao(),
-                supabaseService = null,
                 subjectDao = db.subjectDao(),
                 documentRequestDao = db.documentRequestDao(),
                 documentCommentDao = db.documentCommentDao(),

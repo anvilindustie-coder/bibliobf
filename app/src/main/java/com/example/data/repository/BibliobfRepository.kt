@@ -5,7 +5,6 @@ import android.net.Uri
 import android.util.Log
 import com.example.data.local.*
 import com.example.data.model.*
-import com.example.data.supabase.SupabaseService
 import com.example.util.CloudUserStatsSnapshot
 import com.example.util.GradeMatcher
 import com.example.util.NotificationManagerHelper
@@ -35,7 +34,6 @@ class BibliobfRepository(
     private val chatMessageDao: ChatMessageDao,
     private val userSettingsDao: UserSettingsDao? = null,
     private val sentNotificationLogDao: SentNotificationLogDao? = null,
-    private val supabaseService: SupabaseService? = null,
     private val subjectDao: SubjectDao? = null,
     private val documentRequestDao: DocumentRequestDao? = null,
     private val documentCommentDao: DocumentCommentDao? = null,
@@ -296,6 +294,10 @@ class BibliobfRepository(
     // -------------------------------------------------------------
     fun getAllVisibleDocuments(): Flow<List<DocumentEntity>> = documentDao.getAllVisibleDocuments().map { list ->
         list.filter { !isTestOrJunkDocument(it.title, it.description, it.contentKeywords) }
+            .map { doc ->
+                val resolvedTitle = com.example.util.DocumentTitleResolver.resolveDisplayTitle(doc)
+                if (resolvedTitle != doc.title) doc.copy(title = resolvedTitle) else doc
+            }
     }
 
     fun getRecommendedDocuments(gradeLevel: String, limit: Int = 10): Flow<List<DocumentEntity>> {
@@ -401,24 +403,7 @@ class BibliobfRepository(
                     }
                 }
 
-                // Transition safety net only during full sync if Firestore somehow holds < 100 docs
-                val cloudDocs = if (!usedDelta && fireDocs.size < 100 && context != null) {
-                    val legacyDocs = try {
-                        SupabaseService(context).fetchAndClassifyCloudDocuments()
-                    } catch (_: Throwable) {
-                        emptyList()
-                    }
-                    if (legacyDocs.isEmpty()) {
-                        fireDocs
-                    } else {
-                        val byId = LinkedHashMap<String, DocumentEntity>(fireDocs.size + legacyDocs.size)
-                        legacyDocs.forEach { byId[it.id] = it }
-                        fireDocs.forEach { byId[it.id] = it }
-                        byId.values.toList()
-                    }
-                } else {
-                    fireDocs
-                }
+                val cloudDocs = fireDocs
 
                 if (cloudDocs.isNotEmpty()) {
                     val downloads = interactionDao.getAllDownloadsDirect()
@@ -913,7 +898,7 @@ class BibliobfRepository(
     }
 
     // -------------------------------------------------------------
-    // USER & ADMIN PUBLICATION / UPLOAD (LOCAL PERSISTENCE + SUPABASE STORAGE & DB SYNC)
+    // USER & ADMIN PUBLICATION / UPLOAD (LOCAL PERSISTENCE + FIREBASE CLOUD SYNC)
     // -------------------------------------------------------------
     private suspend fun processPendingCorrections(
         appContext: Context?,

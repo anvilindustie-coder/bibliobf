@@ -139,17 +139,20 @@ fun BibliobfBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
-                .clip(RoundedCornerShape(32.dp)),
-            shape = RoundedCornerShape(32.dp),
-            color = if (isDark) Color(0xF21E293B) else Color(0xF2FFFFFF),
-            shadowElevation = if (isDark) 4.dp else 10.dp
+                .height(64.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = if (isDark) Color(0xEE1E293B) else Color(0xF7FFFFFF),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isDark) Color(0x3338BDF8) else Color(0x220284C7)
+            ),
+            shadowElevation = 14.dp
         ) {
             Row(
                 modifier = Modifier
@@ -279,9 +282,11 @@ private fun BottomNavGlassItem(
 
     Column(
         modifier = Modifier
+            .fillMaxHeight()
+            .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -400,7 +405,7 @@ fun DocumentCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = PdfStorageManager.formatDisplayTitle(document.title),
+                    text = PdfStorageManager.formatDisplayTitle(document),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,

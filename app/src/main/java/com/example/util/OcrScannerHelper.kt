@@ -293,13 +293,28 @@ object OcrScannerHelper {
     }
 
     /**
+     * Runs on-device ML Kit OCR on a single bitmap and cleans the extracted text.
+     */
+    suspend fun extractTextFromBitmap(bitmap: Bitmap): String = withContext(Dispatchers.IO) {
+        try {
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val visionText = recognizer.process(inputImage).await()
+            cleanExtractedText(visionText.text)
+        } catch (e: Exception) {
+            Log.w(TAG, "extractTextFromBitmap error: ${e.message}")
+            ""
+        }
+    }
+
+    /**
      * Extracts readable text via on-device ML Kit OCR from specific page indices of an open PDF file.
      * Useful when generating quizzes or flashcards from scanned or text PDFs in the reader.
      */
     suspend fun extractTextFromPdfPages(
         pdfFile: File,
         pageIndices: List<Int>,
-        maxPages: Int = 5
+        maxPages: Int = 5,
+        maxChars: Int = 2400
     ): String = withContext(Dispatchers.IO) {
         if (!pdfFile.exists() || pageIndices.isEmpty()) return@withContext ""
         val pagesText = mutableListOf<String>()
@@ -322,7 +337,7 @@ object OcrScannerHelper {
                         if (cleaned.isNotBlank()) {
                             pagesText.add(cleaned)
                             totalChars += cleaned.length
-                            if (totalChars >= 2400 && pagesText.size >= 2) break
+                            if (totalChars >= maxChars && pagesText.size >= 2) break
                         }
                     } catch (e: Exception) {
                         Log.w(TAG, "OCR PDF page $p error: ${e.message}")
@@ -851,13 +866,13 @@ object OcrScannerHelper {
         }
 
         if (headerCandidates.isNotEmpty()) {
-            val mainHeader = headerCandidates.first()
-            detectedTitle = mainHeader
-            if (detectedTitle.length < 35 && grade.isNotBlank() && !detectedTitle.contains(grade, ignoreCase = true)) {
-                detectedTitle = "$detectedTitle ($grade)"
+            val specificHeader = headerCandidates.firstOrNull { !DocumentTitleResolver.isGenericTitle(it) }
+            if (specificHeader != null) {
+                detectedTitle = specificHeader
+                if (detectedTitle.length < 35 && grade.isNotBlank() && !detectedTitle.contains(grade, ignoreCase = true)) {
+                    detectedTitle = "$detectedTitle ($grade)"
+                }
             }
-        } else if (subject.isNotBlank() && grade.isNotBlank()) {
-            detectedTitle = "$docType de $subject - $grade"
         }
 
         // 6. School / Établissement Detection from scanned/PDF header
@@ -869,6 +884,18 @@ object OcrScannerHelper {
 
         // 8. Intelligent, Template-Free Content Description
         val smartDescription = buildSmartDocumentSummary(rawText, subject, grade, docType)
+
+        if (detectedTitle.isBlank() || DocumentTitleResolver.isGenericTitle(detectedTitle)) {
+            detectedTitle = DocumentTitleResolver.resolveDisplayTitle(
+                rawTitle = detectedTitle.ifBlank { headerCandidates.firstOrNull().orEmpty() },
+                subject = subject,
+                gradeLevel = grade,
+                docType = docType,
+                description = smartDescription,
+                contentKeywords = rawText.take(1500),
+                year = detectedYear
+            )
+        }
 
         return OcrAnalysisResult(
             fullExtractedText = rawText.trim(),

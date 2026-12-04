@@ -111,12 +111,6 @@
             android:name="com.example.util.ScheduledNotificationReceiver"
             android:exported="false" />
 
-        <!-- Supprime le verrouillage portrait imposé par ML Kit Document Scanner pour la compatibilité grand écran (Android 16+) -->
-        <activity
-            android:name="com.google.mlkit.vision.documentscanner.internal.GmsDocumentScanningDelegateActivity"
-            tools:node="merge"
-            tools:remove="android:screenOrientation" />
-
     </application>
 
 </manifest>

@@ -6,15 +6,23 @@ import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -176,10 +184,11 @@ Règles essentielles :
 - Si un catalogue de documents [DOC_CARD:id] ou d'astuces [ASTUCE_CARD:id] est fourni, utilise STRICTEMENT les ID exacts listés (sans mentionner le nombre total d'astuces/thèmes).
 - Créé par Mohamed Mahi Sissaogo (Kaya, Burkina Faso) : mentionne-le uniquement sur demande expresse. Ne révèle jamais de noms de modèles ou d'APIs internes."""
 
-        private val defaultGenConfig by lazy {
-            generationConfig {
-                temperature = 0.65f
-                maxOutputTokens = 4096
+        private fun createChatGenConfig(level: ThinkingLevel) = generationConfig {
+            temperature = 0.65f
+            maxOutputTokens = 4096
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
             }
         }
 
@@ -187,18 +196,26 @@ Règles essentielles :
             content { text(STATIC_BIBLIOBF_SYSTEM_INSTRUCTION) }
         }
 
-        private val fastTextChatModel by lazy {
+        private val primaryChatModel by lazy {
             Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
-                generationConfig = defaultGenConfig,
+                modelName = "gemini-4-hydrogen",
+                generationConfig = createChatGenConfig(ThinkingLevel.LOW),
                 systemInstruction = sharedSystemInstruction
             )
         }
 
-        private val primaryMultimodalModel by lazy {
+        private val secondaryChatModel by lazy {
             Firebase.ai.generativeModel(
                 modelName = "gemini-3.8-flash",
-                generationConfig = defaultGenConfig,
+                generationConfig = createChatGenConfig(ThinkingLevel.LOW),
+                systemInstruction = sharedSystemInstruction
+            )
+        }
+
+        private val liteFallbackChatModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-3.5-flash-lite",
+                generationConfig = createChatGenConfig(ThinkingLevel.MINIMAL),
                 systemInstruction = sharedSystemInstruction
             )
         }
@@ -223,17 +240,77 @@ Règles essentielles :
             )
         }
 
-        private val quizAiModel by lazy {
+        private fun createQuizGenConfig(level: ThinkingLevel) = generationConfig {
+            temperature = 0.35f
+            maxOutputTokens = 4096
+            responseMimeType = "application/json"
+            responseSchema = quizSchema
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+
+        private val primaryQuizModel by lazy {
             Firebase.ai.generativeModel(
-                modelName = "gemini-3.5-flash-lite",
-                generationConfig = generationConfig {
-                    temperature = 0.35f
-                    maxOutputTokens = 1400
-                    responseMimeType = "application/json"
-                    responseSchema = quizSchema
-                }
+                modelName = "gemini-4-hydrogen",
+                generationConfig = createQuizGenConfig(ThinkingLevel.LOW)
             )
         }
+
+        private val fallbackQuizModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-3.5-flash-lite",
+                generationConfig = createQuizGenConfig(ThinkingLevel.MINIMAL)
+            )
+        }
+
+        private val flashcardsSchema by lazy {
+            Schema.obj(
+                properties = mapOf(
+                    "cards" to Schema.array(
+                        items = Schema.obj(
+                            properties = mapOf(
+                                "question" to Schema.string(description = "Question, concept clé ou formule recto"),
+                                "answer" to Schema.string(description = "Réponse détaillée, définition ou application verso")
+                            )
+                        )
+                    )
+                )
+            )
+        }
+
+        private fun createFlashcardsGenConfig(level: ThinkingLevel) = generationConfig {
+            temperature = 0.35f
+            maxOutputTokens = 4096
+            responseMimeType = "application/json"
+            responseSchema = flashcardsSchema
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+
+        private val primaryFlashcardsModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-4-hydrogen",
+                generationConfig = createFlashcardsGenConfig(ThinkingLevel.LOW)
+            )
+        }
+
+        private val fallbackFlashcardsModel by lazy {
+            Firebase.ai.generativeModel(
+                modelName = "gemini-3.5-flash-lite",
+                generationConfig = createFlashcardsGenConfig(ThinkingLevel.MINIMAL)
+            )
+        }
+
+        private const val STRUCTURED_PRIMARY_TIMEOUT_MS = 25_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 35_000L
+        private val TRANSIENT_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
+        private val NON_TRANSIENT_STATUS_REGEX = Regex("""\b(?:400|401|403)\b""")
+        private val TRANSIENT_PHRASES = listOf(
+            "unavailable", "overloaded", "high demand", "resource exhausted",
+            "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
+        )
 
         private fun extractJsonObjectString(raw: String): String {
             var cleaned = raw.trim()
@@ -344,7 +421,14 @@ Règles essentielles :
         imageBase64: String?
     ): List<Content> {
         val validTurns = mutableListOf<Pair<String, String>>()
-        val filteredHistory = chatHistory.filter { it.id != "welcome_msg" && it.text.isNotBlank() }.takeLast(6)
+        val filteredHistory = chatHistory.filter {
+            it.id != "welcome_msg" &&
+            it.text.isNotBlank() &&
+            !it.text.contains("Assistant momentanément") &&
+            !it.text.contains("Connexion Internet requise") &&
+            !it.text.contains("Assistant momentarily") &&
+            !it.text.contains("Une erreur est survenue lors de la communication")
+        }.takeLast(6)
 
         for (msg in filteredHistory) {
             val role = if (msg.isUser) "user" else "model"
@@ -437,12 +521,12 @@ Règles essentielles :
             availableAstucesContext = availableAstucesContext
         )
 
-        // 1. Primary path: Firebase AI Logic SDK (evaluated inside try/catch so init/R8/AppCheck errors never escape unhandled)
+        // 1. Primary path: Firebase AI Logic SDK with explicit ThinkingLevel + fast failover to gemini-3.5-flash-lite
         val firebaseModels = try {
             if (imageBase64.isNullOrBlank()) {
-                listOf(fastTextChatModel, primaryMultimodalModel)
+                listOf(primaryChatModel, secondaryChatModel, liteFallbackChatModel)
             } else {
-                listOf(primaryMultimodalModel, fastTextChatModel)
+                listOf(secondaryChatModel, primaryChatModel, liteFallbackChatModel)
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -466,12 +550,15 @@ Règles essentielles :
         } else null
 
         if (firebaseContents != null) {
-            for (aiModel in firebaseModels) {
+            for ((idx, aiModel) in firebaseModels.withIndex()) {
                 var receivedToken = false
                 try {
-                    withTimeout(45_000L) {
+                    withTimeout(55_000L) {
                         val chunkChannel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-                        val streamJob = kotlinx.coroutines.CoroutineScope(coroutineContext).launch {
+                        val streamScope = kotlinx.coroutines.CoroutineScope(
+                            coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job])
+                        )
+                        val streamJob = streamScope.launch {
                             try {
                                 aiModel.generateContentStream(firebaseContents).collect { chunk ->
                                     val rawChunk = chunk.text.orEmpty()
@@ -485,45 +572,66 @@ Règles essentielles :
                             }
                         }
 
-                        while (true) {
-                            val idleLimit = if (!receivedToken) 12_000L else 4_200L
-                            val chunkText = withTimeoutOrNull(idleLimit) {
-                                chunkChannel.receiveCatching().getOrNull()
+                        try {
+                            val firstTokenTimeoutMs = if (idx == 0) 18_000L else 15_000L
+                            while (true) {
+                                val idleLimit = if (!receivedToken) firstTokenTimeoutMs else 10_000L
+                                val channelResult = withTimeoutOrNull(idleLimit) {
+                                    chunkChannel.receiveCatching()
+                                }
+                                if (channelResult == null) {
+                                    Log.w("AiEducationalTutor", "Streaming token wait timed out after ${idleLimit}ms on model#$idx, receivedToken=$receivedToken")
+                                    break
+                                }
+                                if (channelResult.isClosed) {
+                                    val cause = channelResult.exceptionOrNull()
+                                    if (cause != null && cause !is CancellationException) {
+                                        Log.w("AiEducationalTutor", "Stream channel closed on model#$idx with cause: ${cause.message}")
+                                    }
+                                    break
+                                }
+                                val chunkText = channelResult.getOrNull() ?: break
+                                val cleaned = cleanAiToken(chunkText)
+                                if (cleaned.isNotEmpty()) {
+                                    receivedToken = true
+                                    accumulatedSoFar.append(cleaned)
+                                    emit(cleaned)
+                                }
                             }
-                            if (chunkText == null) {
-                                break
-                            }
-                            val cleaned = cleanAiToken(chunkText)
-                            if (cleaned.isNotEmpty()) {
-                                receivedToken = true
-                                accumulatedSoFar.append(cleaned)
-                                emit(cleaned)
-                            }
+                        } finally {
+                            streamJob.cancel()
                         }
-                        streamJob.cancel()
                     }
                     if (receivedToken) {
                         streamedSuccess = true
+                        val currentText = accumulatedSoFar.toString().trim()
+                        if (currentText.endsWith(":")) {
+                            emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus !")
+                        }
                         break
                     }
                 } catch (e: TimeoutCancellationException) {
-                    Log.w("AiEducationalTutor", "Firebase AI streaming reached idle boundary, receivedToken=$receivedToken")
+                    Log.w("AiEducationalTutor", "Firebase AI streaming reached idle boundary on model#$idx, receivedToken=$receivedToken")
                     if (receivedToken) {
                         streamedSuccess = true
+                        val currentText = accumulatedSoFar.toString().trim()
+                        if (currentText.endsWith(":")) {
+                            emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus !")
+                        }
                         break
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    Log.e("AiEducationalTutor", "Firebase AI streaming failed [${t.javaClass.simpleName}]: ${t.message}", t)
+                    Log.e("AiEducationalTutor", "Firebase AI streaming failed on model#$idx [${t.javaClass.simpleName}]: ${t.message}", t)
                 }
             }
 
             // Direct non-streaming generation fallback if streaming failed or emitted 0 tokens
             if (!streamedSuccess) {
-                for (aiModel in firebaseModels) {
+                for (aiModel in listOf(liteFallbackChatModel, secondaryChatModel)) {
                     try {
-                        val directResult = withTimeout(15_000L) {
+                        val directResult = withTimeout(18_000L) {
                             aiModel.generateContent(firebaseContents).text.orEmpty()
                         }
                         val cleaned = cleanAiResponse(directResult)
@@ -745,9 +853,9 @@ Règles essentielles :
 
         val firebaseModels = try {
             if (imageBase64.isNullOrBlank()) {
-                listOf(fastTextChatModel, primaryMultimodalModel)
+                listOf(primaryChatModel, secondaryChatModel, liteFallbackChatModel)
             } else {
-                listOf(primaryMultimodalModel, fastTextChatModel)
+                listOf(secondaryChatModel, primaryChatModel, liteFallbackChatModel)
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -773,7 +881,7 @@ Règles essentielles :
         if (firebaseContents != null) {
             for (aiModel in firebaseModels) {
                 try {
-                    val response = withTimeout(30_000L) {
+                    val response = withTimeout(20_000L) {
                         aiModel.generateContent(firebaseContents)
                     }
                     val text = response.text
@@ -1456,9 +1564,9 @@ Règles essentielles :
             }
             if (qLower.contains("من طورك") || qLower.contains("المطور") || qLower.contains("صانع") || qLower.contains("sissaogo")) {
                 return """
-                    **مساعد BiblioBF الذكي** 🇧🇫
+                    **مساعد BiblioBF التعليمي** 🇧🇫
                     
-                    تم تطوير هذا التطبيق والمساعد بواسطة **محمد ماهي سيساوغو (Mohamed Mahi Sissaogo)**، وهو طالب شاب شغوف بالبرمجة والذكاء الاصطناعي من مدينة **كايا** في بوركينا فاسو.
+                    تم تطوير هذا التطبيق والمساعد بواسطة **محمد ماهي سيساوغو (Mohamed Mahi Sissaogo)**، وهو طالب شاب شغوف بالبرمجة والتكنولوجيا التعليمية من مدينة **كايا** في بوركينا فاسو.
                 """.trimIndent()
             }
         }
@@ -1492,7 +1600,7 @@ Règles essentielles :
             return """
                 **Assistant BiblioBF** 🇧🇫
                 
-                Je suis l'assistant intelligent de BiblioBF, conçu et développé par **Mohamed Mahi Sissaogo**, un jeune élève passionné d'informatique, de programmation et d'intelligence artificielle originaire de **Kaya** au Burkina Faso.
+                Je suis l'assistant pédagogique de BiblioBF, conçu et développé par **Mohamed Mahi Sissaogo**, un jeune élève passionné d'informatique, de programmation et de technologies éducatives originaire de **Kaya** au Burkina Faso.
                 
                 Je suis à votre entière disposition pour répondre à toutes vos questions $userName, vous accompagner dans vos études, préparer vos examens (CEP, BEPC, BAC) ou vos supports de cours !
             """.trimIndent()
@@ -1766,57 +1874,125 @@ Règles essentielles :
         }
     }
 
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun runStructuredWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        inputContent: Content
+    ): String {
+        suspend fun streamFrom(model: GenerativeModel): String {
+            val buffer = StringBuilder()
+            model.generateContentStream(inputContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                }
+            }
+            return buffer.toString()
+        }
+
+        try {
+            return withTimeout(STRUCTURED_PRIMARY_TIMEOUT_MS) { streamFrom(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w("AiEducationalTutor", "Primary structured model timed out after ${STRUCTURED_PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w("AiEducationalTutor", "Primary structured model transient error; falling back", e)
+        }
+        return withTimeout(STRUCTURED_FALLBACK_TIMEOUT_MS) { streamFrom(fallback) }
+    }
+
     /**
-     * Generate 3-5 multiple choice questions based on document text or video summary.
+     * Generates multiple choice questions strictly grounded in the real extracted document text
+     * and rendered document page bitmaps (no metadata-only fallback).
      */
     suspend fun generateQuiz(
         sourceId: String?,
-        sourceType: String, // "PDF" or "VIDEO"
+        sourceType: String, // "PDF", "SCANNED", "TEXT", "VIDEO"
         title: String,
         contentOrSummary: String,
         grade: String,
-        subject: String
+        subject: String,
+        pageBitmaps: List<Bitmap> = emptyList(),
+        questionCount: Int = 6
     ): Pair<com.example.data.model.QuizEntity, List<com.example.data.model.QuizQuestionEntity>> = withContext(Dispatchers.IO) {
         val quizId = "quiz_${System.currentTimeMillis()}"
         val cleanContent = contentOrSummary.trim()
         val wordCount = cleanContent.split(Regex("\\s+")).count { it.length >= 2 }
-        if (cleanContent.length < 80 || wordCount < 15) {
-            throw IllegalArgumentException("Contenu textuel du document insuffisant pour générer un quiz.")
+        val targetCount = questionCount.coerceIn(4, 10)
+
+        if (pageBitmaps.isEmpty() && (cleanContent.length < 80 || wordCount < 15)) {
+            throw IllegalArgumentException("Contenu réel du document insuffisant pour générer un quiz.")
         }
 
+        val safeTitle = com.example.util.DocumentTitleResolver.resolveDisplayTitle(
+            rawTitle = title,
+            subject = subject,
+            gradeLevel = grade,
+            docType = sourceType
+        )
         val quizEntity = com.example.data.model.QuizEntity(
             id = quizId,
             sourceId = sourceId,
             sourceType = sourceType,
-            title = "Quiz : $title",
+            title = "Quiz : $safeTitle",
             gradeLevel = grade,
             subject = subject,
-            totalQuestions = 4
+            totalQuestions = targetCount
         )
 
-        val prompt = """
-            Tu es un professeur rigoureux (niveau $grade, matière : $subject).
-            Génère exactement 4 questions à choix multiple (QCM) en français pour évaluer la compréhension précise du CONTENU réel du cours ci-dessous.
+        val promptText = buildString {
+            appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
+            appendLine("Génère exactement $targetCount questions à choix multiple (QCM) en français à partir EXCLUSIVEMENT du contenu réel du document fourni (texte extrait et/ou pages jointes).")
+            appendLine()
+            appendLine("RÈGLES STRICTES :")
+            appendLine("1. Chaque question, ses 4 propositions (a, b, c, d) et son explication doivent porter uniquement sur des notions, définitions, théorèmes, formules, calculs, questions d'exercices, corrigés, faits ou démonstrations présents dans le document.")
+            appendLine("2. S'il s'agit d'un devoir, sujet d'examen ou fiche d'exercices, transforme les problèmes, exercices et notions testées en questions QCM précises (avec étapes ou valeurs exactes issues des pages).")
+            appendLine("3. INTERDIT de poser des questions sur le titre du fichier, la classe, la matière en général, le nombre de pages ou des conseils génériques de révision.")
+            appendLine("4. Chaque question doit avoir 4 options distinctes dont exactement 1 bonne réponse (correctIndex entre 0 et 3) et une explication pédagogique claire.")
+            appendLine("5. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible (ex: P = U × I).")
+            if (cleanContent.isNotBlank()) {
+                appendLine()
+                appendLine("TEXTE EXTRAIT DU DOCUMENT :")
+                appendLine(cleanContent.take(5500))
+            }
+        }
 
-            RÈGLES STRICTES :
-            1. Toutes les questions, propositions (a, b, c, d) et explications doivent porter EXCLUSIVEMENT sur les notions, définitions, théorèmes, formules, raisonnements, événements ou exemples concrets présents dans le texte extrait ci-dessous.
-            2. NE POSE JAMAIS de question sur le titre du document, son auteur, la classe, la matière en général, le nombre de pages ou des conseils généraux de méthode d'étude.
-            3. Chaque question doit contenir 4 options plausibles et distinctes dont exactement 1 bonne réponse (correctIndex entre 0 et 3).
-
-            EXTRAIT DU CONTENU DU DOCUMENT :
-            ${cleanContent.take(3200)}
-        """.trimIndent()
+        val inputContent = content("user") {
+            text(promptText)
+            pageBitmaps.take(4).forEach { bmp ->
+                image(bmp)
+            }
+        }
 
         try {
-            val response = withTimeout(30_000L) {
-                quizAiModel.generateContent(prompt)
+            val rawJson = runStructuredWithFallback(primaryQuizModel, fallbackQuizModel, inputContent)
+            if (rawJson.isBlank()) {
+                throw IllegalStateException("Aucune question reçue pour ce document. Réessayez.")
             }
-            val jsonString = response.text
-                ?: throw IllegalStateException("Réponse vide du service IA.")
 
-            val rootObj = JSONObject(extractJsonObjectString(jsonString))
+            val rootObj = JSONObject(extractJsonObjectString(rawJson))
             val jsonArray = rootObj.optJSONArray("questions")
-                ?: throw IllegalStateException("Format de quiz invalide reçu de l'IA.")
+                ?: throw IllegalStateException("Format de quiz invalide. Réessayez.")
 
             val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
             for (i in 0 until jsonArray.length()) {
@@ -1839,71 +2015,131 @@ Règles essentielles :
                         optionC = optC,
                         optionD = optD,
                         correctOptionIndex = obj.optInt("correctIndex", 0).coerceIn(0, 3),
-                        explanation = obj.optString("explanation", "Référez-vous au passage correspondant du cours.")
-                            .ifBlank { "Référez-vous au passage correspondant du cours." }
+                        explanation = obj.optString("explanation", "Référez-vous au passage correspondant du document.")
+                            .ifBlank { "Référez-vous au passage correspondant du document." }
                     )
                 )
             }
 
             if (questions.isEmpty()) {
-                throw IllegalStateException("Aucune question exploitable générée à partir du contenu.")
+                throw IllegalStateException("Impossible d'extraire des questions valides depuis ce document.")
             }
 
             return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: TimeoutCancellationException) {
             Log.e("AiEducationalTutor", "Quiz generation timed out", e)
-            throw IllegalStateException("Délai dépassé pour la génération du quiz. Réessayez avec une connexion plus stable.", e)
-        } catch (t: Throwable) {
-            Log.e("AiEducationalTutor", "Quiz Firebase AI gen failed: ${t.message}", t)
-            throw IllegalStateException("Impossible de générer le quiz depuis le contenu pour le moment.", t)
+            throw IllegalStateException("Délai dépassé lors de la création du quiz. Vérifie ta connexion et réessaie.", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("AiEducationalTutor", "Quiz generation failed [${e.javaClass.simpleName}]: ${e.message}", e)
+            throw e
         }
     }
 
     /**
-     * Generate flashcards deck from course content.
+     * Generates flashcards strictly grounded in the real extracted document text
+     * and rendered document page bitmaps (no metadata-only fallback).
      */
     suspend fun generateFlashcards(
         sourceId: String?,
         title: String,
         contentOrSummary: String,
         grade: String,
-        subject: String
+        subject: String,
+        pageBitmaps: List<Bitmap> = emptyList(),
+        cardCount: Int = 8
     ): Pair<com.example.data.model.FlashcardDeckEntity, List<com.example.data.model.FlashcardItemEntity>> = withContext(Dispatchers.IO) {
         val deckId = "deck_${System.currentTimeMillis()}"
-        val deckEntity = com.example.data.model.FlashcardDeckEntity(
-            id = deckId,
-            sourceId = sourceId,
-            title = "Fiches : $title",
-            gradeLevel = grade,
+        val cleanContent = contentOrSummary.trim()
+        val wordCount = cleanContent.split(Regex("\\s+")).count { it.length >= 2 }
+        val targetCount = cardCount.coerceIn(4, 12)
+
+        if (pageBitmaps.isEmpty() && (cleanContent.length < 80 || wordCount < 15)) {
+            throw IllegalArgumentException("Contenu réel du document insuffisant pour créer des flashcards.")
+        }
+
+        val safeTitle = com.example.util.DocumentTitleResolver.resolveDisplayTitle(
+            rawTitle = title,
             subject = subject,
-            cardCount = 3,
-            masteredCount = 0
+            gradeLevel = grade
         )
 
-        val cards = listOf(
-            com.example.data.model.FlashcardItemEntity(
-                id = "fc_${deckId}_1",
-                deckId = deckId,
-                question = "Notion clé : $title",
-                answer = if (contentOrSummary.isNotBlank()) contentOrSummary.take(160) else "Définition et propriétés fondamentales du cours de $subject en $grade."
-            ),
-            com.example.data.model.FlashcardItemEntity(
-                id = "fc_${deckId}_2",
-                deckId = deckId,
-                question = "Méthode d'application pour $title",
-                answer = "Identifier les données, appliquer la formule adéquate et rédiger la conclusion rigoureusement."
-            ),
-            com.example.data.model.FlashcardItemEntity(
-                id = "fc_${deckId}_3",
-                deckId = deckId,
-                question = "Erreur fréquente à éviter",
-                answer = "Oublier de vérifier la cohérence des unités et l'ordre des étapes de justification."
+        val promptText = buildString {
+            appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
+            appendLine("Génère exactement $targetCount cartes de mémorisation (Flashcards) en français basées EXCLUSIVEMENT sur le contenu réel du document fourni (texte extrait et/ou pages jointes).")
+            appendLine()
+            appendLine("RÈGLES STRICTES :")
+            appendLine("1. Chaque carte porte sur un concept, théorème, formule, définition, vocabulaire, méthode d'exercice ou résultat précis présent dans le document.")
+            appendLine("2. INTERDIT de créer des cartes génériques sur le titre du document, la classe ou des conseils de méthode.")
+            appendLine("3. Chaque carte contient :")
+            appendLine("   - \"question\" : Question directe, formule à restituer ou notion clé (recto).")
+            appendLine("   - \"answer\" : Réponse exacte, définition complète ou démonstration concise tirée du document (verso).")
+            appendLine("4. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible.")
+            if (cleanContent.isNotBlank()) {
+                appendLine()
+                appendLine("TEXTE EXTRAIT DU DOCUMENT :")
+                appendLine(cleanContent.take(5500))
+            }
+        }
+
+        val inputContent = content("user") {
+            text(promptText)
+            pageBitmaps.take(4).forEach { bmp ->
+                image(bmp)
+            }
+        }
+
+        try {
+            val rawJson = runStructuredWithFallback(primaryFlashcardsModel, fallbackFlashcardsModel, inputContent)
+            if (rawJson.isBlank()) {
+                throw IllegalStateException("Aucune carte reçue pour ce document. Réessayez.")
+            }
+            val rootObj = JSONObject(extractJsonObjectString(rawJson))
+            val jsonArray = rootObj.optJSONArray("cards")
+                ?: throw IllegalStateException("Format de flashcards invalide. Réessayez.")
+
+            val items = mutableListOf<com.example.data.model.FlashcardItemEntity>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                val q = obj.optString("question", "").trim()
+                val a = obj.optString("answer", "").trim()
+                if (q.isNotBlank() && a.isNotBlank()) {
+                    items.add(
+                        com.example.data.model.FlashcardItemEntity(
+                            id = "fc_${deckId}_$i",
+                            deckId = deckId,
+                            question = q,
+                            answer = a
+                        )
+                    )
+                }
+            }
+
+            if (items.isEmpty()) {
+                throw IllegalStateException("Impossible d'extraire des flashcards valides depuis ce document.")
+            }
+
+            val deckEntity = com.example.data.model.FlashcardDeckEntity(
+                id = deckId,
+                sourceId = sourceId,
+                title = "Fiches : $safeTitle",
+                gradeLevel = grade,
+                subject = subject,
+                cardCount = items.size,
+                masteredCount = 0
             )
-        )
 
-        deckEntity to cards
+            deckEntity to items
+        } catch (e: TimeoutCancellationException) {
+            Log.e("AiEducationalTutor", "Flashcards generation timed out", e)
+            throw IllegalStateException("Délai dépassé lors de la création des flashcards. Vérifie ta connexion et réessaie.", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("AiEducationalTutor", "Flashcards generation failed [${e.javaClass.simpleName}]: ${e.message}", e)
+            throw e
+        }
     }
 }
 

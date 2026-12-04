@@ -89,8 +89,7 @@ class MainActivity : ComponentActivity() {
         authRepository = AuthRepository(
             userDao = database.userDao(),
             context = applicationContext,
-            firebaseService = firebaseService,
-            supabaseService = null
+            firebaseService = firebaseService
         )
         repository = BibliobfRepository(
             documentDao = database.documentDao(),
@@ -102,7 +101,6 @@ class MainActivity : ComponentActivity() {
             chatMessageDao = database.chatMessageDao(),
             userSettingsDao = database.userSettingsDao(),
             sentNotificationLogDao = database.sentNotificationLogDao(),
-            supabaseService = null,
             subjectDao = database.subjectDao(),
             documentRequestDao = database.documentRequestDao(),
             documentCommentDao = database.documentCommentDao(),
@@ -269,7 +267,7 @@ class MainActivity : ComponentActivity() {
                 attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 window.attributes = attrs
             }
-            window.isNavigationBarContrastEnforced = true
+            window.isNavigationBarContrastEnforced = false
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
@@ -280,8 +278,8 @@ class MainActivity : ComponentActivity() {
                     android.graphics.Color.TRANSPARENT
                 ) { isDark },
                 navigationBarStyle = SystemBarStyle.auto(
-                    android.graphics.Color.argb(0xe6, 0xff, 0xff, 0xff),
-                    android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
                 ) { isDark }
             )
         }

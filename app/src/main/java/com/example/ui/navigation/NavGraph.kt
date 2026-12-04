@@ -3,6 +3,7 @@ package com.example.ui.navigation
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -186,46 +187,66 @@ fun BibliobfNavGraph(
         currentRoute == Screen.Profile.route
     )
 
+    fun navigateToTopLevel(rawRoute: String) {
+        val targetRoute = when (rawRoute) {
+            "home", Screen.Home.route -> Screen.Home.route
+            "search", Screen.Search.route -> Screen.Search.createRoute()
+            "upload", Screen.Upload.route -> Screen.Upload.createRoute()
+            "library", Screen.Library.route -> Screen.Library.route
+            "learn", Screen.Learn.route -> Screen.Learn.route
+            "profile", Screen.Profile.route -> Screen.Profile.route
+            else -> rawRoute
+        }
+        val alreadyOnTarget = when {
+            targetRoute == Screen.Home.route -> currentRoute == Screen.Home.route
+            targetRoute == Screen.Library.route -> currentRoute == Screen.Library.route
+            targetRoute == Screen.Learn.route -> currentRoute == Screen.Learn.route
+            targetRoute == Screen.Profile.route -> currentRoute == Screen.Profile.route
+            rawRoute == "search" -> currentRoute?.startsWith("search") == true
+            rawRoute == "upload" -> currentRoute?.startsWith("upload") == true
+            else -> currentRoute == targetRoute
+        }
+        if (alreadyOnTarget) return
+
+        if (targetRoute == Screen.Home.route) {
+            val popped = navController.popBackStack(Screen.Home.route, inclusive = false)
+            if (!popped || navController.currentBackStackEntry?.destination?.route != Screen.Home.route) {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(navController.graph.id) {
+                        inclusive = true
+                    }
+                    launchSingleTop = true
+                }
+            }
+        } else {
+            val anchorId = runCatching {
+                navController.getBackStackEntry(Screen.Home.route).destination.id
+            }.getOrNull() ?: navController.graph.id
+            navController.navigate(targetRoute) {
+                popUpTo(anchorId) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     Scaffold(
         modifier = Modifier.blur(navBlurRadius),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (shouldShowBottomBar) {
                 BibliobfBottomBar(
                     currentRoute = currentRoute,
-                    onNavigate = { route ->
-                        val targetRoute = when (route) {
-                            "home", Screen.Home.route -> Screen.Home.route
-                            "search", Screen.Search.route -> Screen.Search.createRoute()
-                            "upload", Screen.Upload.route -> Screen.Upload.createRoute()
-                            "library", Screen.Library.route -> Screen.Library.route
-                            "learn", Screen.Learn.route -> Screen.Learn.route
-                            "profile", Screen.Profile.route -> Screen.Profile.route
-                            else -> route
-                        }
-                        if (currentRoute != targetRoute) {
-                            val anchorRoute = try {
-                                navController.getBackStackEntry(Screen.Home.route).destination.id
-                            } catch (_: IllegalArgumentException) {
-                                navController.graph.findStartDestination().id
-                            }
-                            navController.navigate(targetRoute) {
-                                popUpTo(anchorRoute) {
-                                    saveState = true
-                                }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
-                    }
+                    onNavigate = { route -> navigateToTopLevel(route) }
                 )
             }
         }
     ) { innerPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = if (shouldShowBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
+            modifier = Modifier.fillMaxSize()
         ) {
             val reduceAnim = ThemeState.reduceAnimations
             NavHost(
@@ -373,10 +394,7 @@ fun BibliobfNavGraph(
                             showGradePicker = true
                         },
                         onNavigateToLibrary = {
-                            navController.navigate(Screen.Library.route) {
-                                popUpTo(Screen.Home.route)
-                                launchSingleTop = true
-                            }
+                            navigateToTopLevel("library")
                         }
                     )
                 }
@@ -554,9 +572,7 @@ fun BibliobfNavGraph(
                     AboutScreen(
                         onNavigateBack = { navController.popBackStack() },
                         onNavigateToLibrary = {
-                            navController.navigate(Screen.Library.route) {
-                                launchSingleTop = true
-                            }
+                            navigateToTopLevel("library")
                         },
                         onNavigateToAssistant = {
                             navController.navigate(Screen.AiAssistant.createRoute()) {
@@ -564,9 +580,7 @@ fun BibliobfNavGraph(
                             }
                         },
                         onNavigateToLearn = {
-                            navController.navigate(Screen.Learn.route) {
-                                launchSingleTop = true
-                            }
+                            navigateToTopLevel("learn")
                         }
                     )
                 }
@@ -725,7 +739,8 @@ fun BibliobfNavGraph(
                         },
                         onNavigateToPersonalAccount = {
                             navController.navigate(Screen.Home.route) {
-                                popUpTo(Screen.Home.route) { inclusive = true }
+                                popUpTo(navController.graph.id) { inclusive = true }
+                                launchSingleTop = true
                             }
                         },
                         onSignOut = {

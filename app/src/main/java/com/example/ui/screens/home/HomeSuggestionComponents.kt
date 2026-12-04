@@ -218,7 +218,7 @@ fun FeaturedDocumentHeroCard(
                         Spacer(modifier = Modifier.height(6.dp))
 
                         Text(
-                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
+                            text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -473,7 +473,7 @@ fun SuggestedDocumentCard(
 
                 // Titre
                 Text(
-                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -778,7 +778,7 @@ fun CompactGridSuggestedCard(
 
                 // Titre du document (2 lignes max, sans suffixe .pdf technique)
                 Text(
-                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,

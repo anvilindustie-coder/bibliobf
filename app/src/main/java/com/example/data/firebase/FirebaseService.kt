@@ -217,6 +217,19 @@ class FirebaseService(private val context: Context) {
         }
     }
 
+    suspend fun deleteCurrentAuthUser(): Boolean = withContext(Dispatchers.IO) {
+        val currentUser = auth?.currentUser ?: return@withContext false
+        try {
+            withTimeoutOrNull(8_000L) {
+                currentUser.delete().await()
+                true
+            } ?: false
+        } catch (e: Throwable) {
+            Log.w(TAG, "FirebaseAuth user delete warning: ${e.message}")
+            false
+        }
+    }
+
     // -------------------------------------------------------------
     // FIRESTORE CHUNKED FILE STORAGE (100% GRATUIT - PLAN SPARK)
     // Stocke PDF, vignettes, images scannées et corrigés sans Storage payant
@@ -606,9 +619,21 @@ class FirebaseService(private val context: Context) {
         val imageUrisJson = doc.getString("imageUrisJson")?.takeIf { it.isNotBlank() && it != "null" } ?: embeddedImgs
         val correctionsJson = doc.getString("correctionsJson")?.takeIf { it.isNotBlank() && it != "null" } ?: embeddedCorr
 
+        val resolvedTitle = com.example.util.DocumentTitleResolver.resolveDisplayTitle(
+            rawTitle = title,
+            subject = subject,
+            gradeLevel = grade,
+            docType = docType,
+            description = desc,
+            contentKeywords = cleanKeywords,
+            pdfSamplePagesJson = pdfSampleJson,
+            pdfUrl = pdfUrl,
+            year = year
+        )
+
         return DocumentEntity(
             id = id,
-            title = title,
+            title = resolvedTitle,
             description = desc,
             subject = subject,
             gradeLevel = grade,
@@ -863,7 +888,7 @@ class FirebaseService(private val context: Context) {
         }
     }
 
-    // HTTP/1.1 primary client with IPv4-first DNS (mirrors Supabase HTTPS transport, immune to VPN HTTP/2 & IPv6 stalls)
+    // HTTP/1.1 primary client with IPv4-first DNS (immune to VPN HTTP/2 & IPv6 stalls)
     private val restHttp11Client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
@@ -1130,7 +1155,7 @@ class FirebaseService(private val context: Context) {
             "dailyActivityMap" to dailyMap
         )
 
-        // 1. Direct HTTPS REST first (matches Supabase behavior, immune to AppCheck/gRPC stalls)
+        // 1. Direct HTTPS REST first (immune to AppCheck/gRPC stalls)
         val restRes = syncUserViaRest(user.id, userData)
         if (restRes.succeeded || restRes.isQuotaExceeded) {
             return@withContext restRes
@@ -1201,12 +1226,12 @@ class FirebaseService(private val context: Context) {
             val restExact = runRestUsersNameQuery("fullName", clean, lightweightProjection = false, restoreProgressToLocal = true)
             if (!restExact.isNullOrEmpty()) return@withContext restExact.first()
 
-            // Supabase-style accent/order-insensitive fallback via lightweight scan + full doc hydration
+            // Accent/order-insensitive fallback via lightweight scan + full doc hydration
             val fuzzyOutcome = runRestAllUsersProjectionQuery()
             if (fuzzyOutcome is RestUsersOutcome.Success) {
                 val matched = fuzzyOutcome.users
                     .mapNotNull { u ->
-                        val score = matchScoreSupabaseStyle(u.fullName, clean, allowSubstring = true)
+                        val score = matchScoreFlexibleName(u.fullName, clean, allowSubstring = true)
                         if (score > 0) score to u else null
                     }
                     .sortedByDescending { it.first }
@@ -1375,7 +1400,7 @@ class FirebaseService(private val context: Context) {
         return noMarks.lowercase().replace(Regex("\\s+"), " ").trim()
     }
 
-    internal fun matchScoreSupabaseStyle(
+    internal fun matchScoreFlexibleName(
         candidateName: String,
         queryName: String,
         allowSubstring: Boolean = true
@@ -1539,7 +1564,7 @@ class FirebaseService(private val context: Context) {
         val clean = fullName.trim().replace(Regex("\\s+"), " ")
         if (clean.isBlank()) return@withContext Result.success(emptyList())
 
-        // 1. Direct HTTPS REST lookup (mirrors Supabase ilike + *ilike* without AppCheck/gRPC stalls)
+        // 1. Direct HTTPS REST lookup (fuzzy/accent/order-insensitive without AppCheck/gRPC stalls)
         var lastRestFailure: RestUsersOutcome? = null
 
         val primaryField = if (clean.contains("@")) "email" else "fullNameLower"
@@ -1556,11 +1581,11 @@ class FirebaseService(private val context: Context) {
                         return@withContext Result.success(exactOutcome.users)
                     }
 
-                    // Supabase-style case/accent/word-order/substring fallback via lightweight projection
+                    // Case/accent/word-order/substring fallback via lightweight projection
                     val scanOutcome = runRestAllUsersProjectionQuery(lightweightProjection = true, restoreProgressToLocal = false)
                     if (scanOutcome is RestUsersOutcome.Success) {
                         val scored = scanOutcome.users.mapNotNull { u ->
-                            val score = matchScoreSupabaseStyle(u.fullName, clean, allowSubstring = allowFuzzyMatch)
+                            val score = matchScoreFlexibleName(u.fullName, clean, allowSubstring = allowFuzzyMatch)
                             if (score > 0) score to u else null
                         }.sortedByDescending { it.first }
                         val bestExactOrReordered = scored.filter { it.first >= 2 }.map { it.second }
@@ -1899,7 +1924,7 @@ class FirebaseService(private val context: Context) {
     }
 
     /**
-     * Subscribes to real-time Firestore broadcast notification updates, replacing Supabase WebSockets.
+     * Subscribes to real-time Firestore broadcast notification updates.
      */
     fun listenToBroadcastNotifications(onChange: () -> Unit): ListenerRegistration? {
         val db = firestore ?: return null

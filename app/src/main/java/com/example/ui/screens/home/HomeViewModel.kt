@@ -38,7 +38,8 @@ sealed interface HomeUiState {
         val activeReadingProgress: ReadingProgressEntity?,
         val activeDocument: DocumentEntity?,
         val isSyncing: Boolean,
-        val syncError: String?
+        val syncError: String?,
+        val totalAvailableDocsCount: Int = 0
     ) : HomeUiState
     data class Error(val message: String) : HomeUiState
 }
@@ -64,7 +65,7 @@ class HomeViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
-    private val _refreshSeed = MutableStateFlow(0L)
+    private val _refreshSeed = MutableStateFlow(System.currentTimeMillis())
 
     private val isOnlineFlow: Flow<Boolean> = NetworkHelper.observeNetwork(context)
     private val onlineWithSeedFlow = combine(isOnlineFlow, _refreshSeed) { isOnline, seed -> isOnline to seed }
@@ -80,7 +81,7 @@ class HomeViewModel(
         val allDocs = rawDocs.filter { doc ->
             !BibliobfRepository.isTestOrJunkDocument(doc.title, doc.description, doc.contentKeywords)
         }
-        val random = if (refreshSeed > 0L) java.util.Random(refreshSeed) else null
+        val random = java.util.Random(refreshSeed)
         val userGrade = user?.gradeLevel ?: "3e"
         val userSeries = user?.seriesOrOption ?: "Enseignement Général"
         val downloadedDocIds = downloads.mapTo(HashSet()) { it.docId }
@@ -94,6 +95,27 @@ class HomeViewModel(
             return doc.docType.equals("Roman", ignoreCase = true) ||
                 doc.category.contains("Roman", ignoreCase = true) ||
                 doc.category in EducationTaxonomy.NOVEL_GENRES
+        }
+
+        fun rotateWithinBands(
+            docs: List<DocumentEntity>,
+            bandSize: Int = 6,
+            keepFirstCount: Int = 0
+        ): List<DocumentEntity> {
+            if (docs.size <= 2) return docs
+            val pinned = if (keepFirstCount > 0) docs.take(keepFirstCount) else emptyList()
+            val rest = if (keepFirstCount > 0) docs.drop(keepFirstCount) else docs
+            val rotated = ArrayList<DocumentEntity>(docs.size)
+            rotated.addAll(pinned)
+            var idx = 0
+            while (idx < rest.size) {
+                val end = minOf(idx + bandSize, rest.size)
+                val band = rest.subList(idx, end).toMutableList()
+                band.shuffle(random)
+                rotated.addAll(band)
+                idx = end
+            }
+            return rotated
         }
 
         if (!isOnline) {
@@ -115,38 +137,45 @@ class HomeViewModel(
                 }
             }
             val offlineRemaining = offlineScored.filter { it.id !in offlineDiverseIds }
-            val offlineRecommended = (offlineDiverse + offlineRemaining).take(20)
+            val offlineRecommended = rotateWithinBands((offlineDiverse + offlineRemaining), bandSize = 5).take(20)
 
-            val offlinePopular = offlineGradeDocs
-                .sortedWith(compareByDescending<DocumentEntity> { it.downloadCount }.thenByDescending { it.rating })
-                .take(15)
+            val offlinePopular = rotateWithinBands(
+                offlineGradeDocs.sortedWith(compareByDescending<DocumentEntity> { it.downloadCount }.thenByDescending { it.rating }),
+                bandSize = 5
+            ).take(15)
 
-            val offlineScannedAndExam = offlineGradeDocs.filter {
-                it.imageUrisJson != null ||
-                it.id.startsWith("doc_scan_") ||
-                it.docType in listOf("Devoir", "Composition", "Examen Blanc", "Sujet", "Sujet d'examen") ||
-                it.category in listOf("BEPC", "BAC", "BAC Général", "BAC Technologique", "Composition", "Concours", "Devoirs & Compositions", "BEP", "CAP")
-            }.sortedByDescending { it.publicationDateMillis }
+            val offlineScannedAndExam = rotateWithinBands(
+                offlineGradeDocs.filter {
+                    it.imageUrisJson != null ||
+                    it.id.startsWith("doc_scan_") ||
+                    it.docType in listOf("Devoir", "Composition", "Examen Blanc", "Sujet", "Sujet d'examen") ||
+                    it.category in listOf("BEPC", "BAC", "BAC Général", "BAC Technologique", "Composition", "Concours", "Devoirs & Compositions", "BEP", "CAP")
+                }.sortedByDescending { it.publicationDateMillis },
+                bandSize = 5
+            )
 
-            val offlineExams = offlineGradeDocs.filter {
-                it.category.contains("Examen", ignoreCase = true) ||
-                it.category.contains("Sujet", ignoreCase = true) ||
-                it.docType.contains("Examen", ignoreCase = true) ||
-                it.docType.contains("Sujet", ignoreCase = true) ||
-                it.title.contains("BEPC", ignoreCase = true) ||
-                it.title.contains("BAC", ignoreCase = true) ||
-                it.title.contains("BEP", ignoreCase = true) ||
-                it.title.contains("CAP", ignoreCase = true)
-            }
+            val offlineExams = rotateWithinBands(
+                offlineGradeDocs.filter {
+                    it.category.contains("Examen", ignoreCase = true) ||
+                    it.category.contains("Sujet", ignoreCase = true) ||
+                    it.docType.contains("Examen", ignoreCase = true) ||
+                    it.docType.contains("Sujet", ignoreCase = true) ||
+                    it.title.contains("BEPC", ignoreCase = true) ||
+                    it.title.contains("BAC", ignoreCase = true) ||
+                    it.title.contains("BEP", ignoreCase = true) ||
+                    it.title.contains("CAP", ignoreCase = true)
+                },
+                bandSize = 5
+            )
 
-            val finalRec = if (offlineRecommended.isNotEmpty()) offlineRecommended else displayDocs
-            val finalRecSorted = displayDocs.sortedByDescending { offlineScoreMap[it.id] ?: 0 }
+            val finalRec = if (offlineRecommended.isNotEmpty()) offlineRecommended else rotateWithinBands(displayDocs, bandSize = 5)
+            val finalRecSorted = rotateWithinBands(displayDocs.sortedByDescending { offlineScoreMap[it.id] ?: 0 }, bandSize = 6)
 
             HomeUiState.Success(
                 currentUser = user,
                 recommendedDocs = finalRec,
                 popularDocs = offlinePopular,
-                recentDocs = if (offlineGradeDocs.isNotEmpty()) offlineGradeDocs else displayDocs,
+                recentDocs = if (offlineGradeDocs.isNotEmpty()) rotateWithinBands(offlineGradeDocs, bandSize = 5) else rotateWithinBands(displayDocs, bandSize = 5),
                 interestDocs = finalRec,
                 examDocs = offlineExams,
                 scannedAndExamDocs = offlineScannedAndExam,
@@ -154,18 +183,25 @@ class HomeViewModel(
                 tabPourToiDocs = finalRecSorted.take(24),
                 tabExamDocs = offlineExams.take(24),
                 tabScannedDocs = offlineScannedAndExam.take(24),
-                tabCoursesDocs = displayDocs.filter {
-                    it.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
-                    it.category in listOf("Cours", "Leçon", "Exercices", "Général")
-                }.take(24),
-                tabTopRatedDocs = displayDocs.sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount }).take(24),
-                tabNovelDocs = displayDocs.filter { isRomanDoc(it) }.take(24),
+                tabCoursesDocs = rotateWithinBands(
+                    displayDocs.filter {
+                        it.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
+                        it.category in listOf("Cours", "Leçon", "Exercices", "Général")
+                    },
+                    bandSize = 6
+                ).take(24),
+                tabTopRatedDocs = rotateWithinBands(
+                    displayDocs.sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount }),
+                    bandSize = 6
+                ).take(24),
+                tabNovelDocs = rotateWithinBands(displayDocs.filter { isRomanDoc(it) }, bandSize = 6).take(24),
                 isOnline = false,
                 unreadNotifsCount = 0,
                 activeReadingProgress = null,
                 activeDocument = null,
                 isSyncing = false,
-                syncError = null
+                syncError = null,
+                totalAvailableDocsCount = downloadedDocsList.size
             )
         } else {
             // MODE EN LIGNE : Pré-calcul en O(N) avec Maps/Sets pour éviter tout recalcul dans les tris
@@ -223,10 +259,13 @@ class HomeViewModel(
             val remainingDocs = scoredDocs.filter { it.id !in balancedIds }
             val fullDiverseList = balancedDiverseDocs + remainingDocs
 
-            val rotationSeed = (System.currentTimeMillis() / (1000 * 60 * 30)).toInt()
-            val shift = if (fullDiverseList.isNotEmpty()) (rotationSeed % minOf(fullDiverseList.size, 5)) else 0
-            val rotatedPriority = if (fullDiverseList.size > 5) {
-                fullDiverseList.drop(shift) + fullDiverseList.take(shift)
+            val rotationSeed = (refreshSeed xor (refreshSeed ushr 17)).toInt().let { if (it < 0) -it else it }
+            val shift = if (fullDiverseList.size > 1) (rotationSeed % fullDiverseList.size) else 0
+            val rotatedPriority = if (fullDiverseList.size > 2) {
+                val windowSize = minOf(fullDiverseList.size, 18)
+                val frontWindow = (fullDiverseList.drop(shift) + fullDiverseList.take(shift)).take(windowSize)
+                val remainder = fullDiverseList.filter { doc -> frontWindow.none { it.id == doc.id } }
+                rotateWithinBands(frontWindow, bandSize = 6) + remainder
             } else {
                 fullDiverseList
             }
@@ -236,25 +275,34 @@ class HomeViewModel(
                     compareByDescending<DocumentEntity> { relevanceMap[it.id] ?: 0 }
                         .thenByDescending { it.downloadCount }
                 )
-            val recommended = (rotatedPriority + otherEducationalDocs).distinctBy { it.id }.take(40)
+            val recommended = rotateWithinBands(
+                (rotatedPriority + otherEducationalDocs).distinctBy { it.id }.take(40),
+                bandSize = 6
+            )
 
             val allOrderedPool = (targetClassDocs + otherClassDocs).distinctBy { it.id }
 
-            val popular = (targetClassDocs + otherEducationalDocs)
-                .distinctBy { it.id }
-                .sortedWith(
-                    compareByDescending<DocumentEntity> { gradeTier(it) }
-                        .thenByDescending { it.downloadCount }
-                        .thenByDescending { it.rating }
-                )
-                .take(25)
+            val popular = rotateWithinBands(
+                (targetClassDocs + otherEducationalDocs)
+                    .distinctBy { it.id }
+                    .sortedWith(
+                        compareByDescending<DocumentEntity> { gradeTier(it) }
+                            .thenByDescending { it.downloadCount }
+                            .thenByDescending { it.rating }
+                    )
+                    .take(25),
+                bandSize = 6
+            )
 
-            val recent = allOrderedPool
-                .sortedWith(
-                    compareByDescending<DocumentEntity> { gradeTier(it) }
-                        .thenByDescending { it.publicationDateMillis }
-                )
-                .take(30)
+            val recent = rotateWithinBands(
+                allOrderedPool
+                    .sortedWith(
+                        compareByDescending<DocumentEntity> { gradeTier(it) }
+                            .thenByDescending { it.publicationDateMillis }
+                    )
+                    .take(30),
+                bandSize = 6
+            )
 
             val interestDocs = if (preferredSubjects.isNotEmpty()) {
                 val matched = allOrderedPool.filter { doc ->
@@ -298,7 +346,7 @@ class HomeViewModel(
             ).take(35)
 
             // Onglets Home précalculés en arrière-plan (zéro calcul sur le thread UI)
-            val allCatalogDocs = (recommended + popular + recent + scannedAndExam + downloadedDocsList).distinctBy { it.id }
+            val allCatalogDocs = (allOrderedPool + downloadedDocsList).distinctBy { it.id }
             val hasNovelReadingHistory = recent.any { isRomanDoc(it) } ||
                 preferredSubjects.any { it.contains("roman") || it.contains("littérat") || it.contains("lecture") }
             val recentSubjectNames = recent.mapTo(HashSet()) { it.subject.lowercase() }
@@ -317,13 +365,7 @@ class HomeViewModel(
                 s += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
                 doc to s
             }.sortedByDescending { it.second }.map { it.first }.let { list ->
-                if (random != null && list.size > 6) {
-                    val anchor = list.take(3)
-                    val rotated = list.drop(3).shuffled(random)
-                    (anchor + rotated).take(24)
-                } else {
-                    list.take(24)
-                }
+                rotateWithinBands(list, bandSize = 6).take(24)
             }
 
             val examList = allCatalogDocs.filter { doc ->
@@ -334,47 +376,36 @@ class HomeViewModel(
                 doc.category.contains("Composition", ignoreCase = true) ||
                 doc.docType in listOf("Sujet", "Examen", "Devoir", "Composition", "Corrigé")
             }
-            val tabExam = if (random != null && examList.size > 6) {
-                examList.shuffled(random).take(24)
-            } else {
-                examList.take(24)
-            }
+            val tabExam = rotateWithinBands(examList, bandSize = 8).take(24)
 
             val scannedList = allCatalogDocs.filter { doc ->
                 doc.imageUrisJson != null ||
                 doc.id.startsWith("doc_scan_") ||
                 doc.docType in listOf("Devoir", "Composition", "Examen Blanc")
             }.sortedByDescending { it.publicationDateMillis }
-            val tabScanned = if (random != null && scannedList.size > 6) {
-                scannedList.shuffled(random).take(24)
-            } else {
-                scannedList.take(24)
-            }
+            val tabScanned = rotateWithinBands(scannedList, bandSize = 8).take(24)
 
             val coursesList = allCatalogDocs.filter { doc ->
                 doc.docType in listOf("Cours", "Exercices", "Fiche", "Livre", "Manuel") ||
                 doc.category in listOf("Cours", "Leçon", "Exercices", "Général")
             }
-            val tabCourses = if (random != null && coursesList.size > 6) {
-                coursesList.shuffled(random).take(24)
-            } else {
-                coursesList.take(24)
-            }
+            val tabCourses = rotateWithinBands(coursesList, bandSize = 8).take(24)
 
-            val tabTopRated = allCatalogDocs
-                .sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount })
-                .take(24)
+            val tabTopRated = rotateWithinBands(
+                allCatalogDocs.sortedWith(compareByDescending<DocumentEntity> { it.rating }.thenByDescending { it.downloadCount }),
+                bandSize = 8
+            ).take(24)
 
-            val tabNovel = allCatalogDocs.filter { isRomanDoc(it) }.take(24)
+            val tabNovel = rotateWithinBands(allCatalogDocs.filter { isRomanDoc(it) }, bandSize = 8).take(24)
 
             HomeUiState.Success(
                 currentUser = user,
-                recommendedDocs = if (random != null && recommended.size > 6) recommended.shuffled(random).take(20) else recommended,
+                recommendedDocs = recommended.take(20),
                 popularDocs = popular,
                 recentDocs = recent,
-                interestDocs = interestDocs,
-                examDocs = exams,
-                scannedAndExamDocs = scannedAndExam,
+                interestDocs = rotateWithinBands(interestDocs, bandSize = 6),
+                examDocs = rotateWithinBands(exams, bandSize = 6),
+                scannedAndExamDocs = rotateWithinBands(scannedAndExam, bandSize = 6),
                 downloadedDocs = downloadedDocsList,
                 tabPourToiDocs = tabPourToi,
                 tabExamDocs = tabExam,
@@ -387,14 +418,13 @@ class HomeViewModel(
                 activeReadingProgress = null,
                 activeDocument = null,
                 isSyncing = _isSyncing.value,
-                syncError = networkError
+                syncError = networkError,
+                totalAvailableDocsCount = allCatalogDocs.size
             )
         }
     }.flowOn(Dispatchers.Default)
     .onEach { state ->
-        if (state is HomeUiState.Success) {
-            cachedSuccessByUser = state.currentUser?.id to state
-        }
+        cachedSuccessByUser = state.currentUser?.id to state
     }
     .stateIn(
         scope = viewModelScope,
@@ -405,7 +435,7 @@ class HomeViewModel(
     fun refreshHomeContent() {
         viewModelScope.launch {
             _isRefreshing.value = true
-            _refreshSeed.value = System.currentTimeMillis()
+            _refreshSeed.value = maxOf(System.currentTimeMillis(), _refreshSeed.value + 1L)
             try {
                 if (NetworkHelper.isOnline(context)) {
                     repository.syncFromCloud(force = true)

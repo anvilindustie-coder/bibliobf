@@ -334,7 +334,7 @@ fun BookCoverCard(
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -529,7 +529,7 @@ fun CompactBookRowItem(
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document.title),
+                    text = com.example.util.PdfStorageManager.formatDisplayTitle(document),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isDark) DarkTextPrimary else LightTextPrimary,

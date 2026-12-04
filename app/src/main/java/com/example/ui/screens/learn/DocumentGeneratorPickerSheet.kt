@@ -1,0 +1,693 @@
+package com.example.ui.screens.learn
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ai.AiEducationalTutor
+import com.example.data.model.DocumentEntity
+import com.example.data.model.FlashcardDeckEntity
+import com.example.data.model.FlashcardItemEntity
+import com.example.data.model.QuizEntity
+import com.example.data.model.QuizQuestionEntity
+import com.example.data.repository.BibliobfRepository
+import com.example.ui.theme.*
+import com.example.util.DocumentContentExtractor
+import com.example.util.DocumentTitleResolver
+import com.example.util.ExternalPdfLauncher
+import com.example.util.GradeMatcher
+import com.example.util.HapticHelper
+import com.example.util.NetworkHelper
+import com.example.util.PdfStorageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.Normalizer
+
+enum class DocumentGeneratorTarget {
+    QUIZ,
+    FLASHCARDS
+}
+
+private enum class PickerDocFilter(val label: String, val tag: String) {
+    ALL("Tous", "picker_filter_all"),
+    READ("Lus", "picker_filter_read"),
+    FAVORITES("Favoris", "picker_filter_favorites"),
+    DOWNLOADS("Téléchargements", "picker_filter_downloads")
+}
+
+private val PICKER_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+private fun normalizePickerQuery(input: String): String {
+    return Normalizer.normalize(input.lowercase(), Normalizer.Form.NFD)
+        .replace(PICKER_DIACRITICS_REGEX, "")
+        .replace(Regex("[^a-z0-9\\s]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun DocumentGeneratorPickerSheet(
+    targetType: DocumentGeneratorTarget,
+    repository: BibliobfRepository,
+    userId: String,
+    userGrade: String,
+    onDismiss: () -> Unit,
+    onQuizGenerated: (QuizEntity, List<QuizQuestionEntity>) -> Unit = { _, _ -> },
+    onFlashcardsGenerated: (FlashcardDeckEntity, List<FlashcardItemEntity>) -> Unit = { _, _ -> }
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val isDark = ThemeState.isDarkMode
+
+    val sheetBg = if (isDark) DarkGlassSurface else Color(0xFFF8FAFC)
+    val cardBg = if (isDark) Color(0xFF1E293B) else Color.White
+    val primaryText = if (isDark) DarkTextPrimary else Color(0xFF0F172A)
+    val secondaryText = if (isDark) DarkTextSecondary else Color(0xFF64748B)
+    val borderCol = if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)
+    val accentColor = if (targetType == DocumentGeneratorTarget.QUIZ) {
+        if (isDark) SkyBlueLight else Color(0xFF0284C7)
+    } else {
+        Color(0xFF10B981)
+    }
+    val accentOnColor = if (targetType == DocumentGeneratorTarget.QUIZ && isDark) Color(0xFF0F172A) else Color.White
+
+    val rawDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
+    val readingHistory by repository.getUserReadingHistory(userId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val favoriteIdsList by repository.getUserFavoriteDocIds(userId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloadsList by repository.getAllDownloads().collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val allDocs = remember(rawDocs) {
+        rawDocs.filter { !BibliobfRepository.isTestOrJunkDocument(it.title, it.description, it.contentKeywords) }
+    }
+
+    LaunchedEffect(allDocs.isEmpty()) {
+        if (allDocs.isEmpty() && NetworkHelper.isOnline(context)) {
+            repository.syncFromCloud()
+        }
+    }
+
+    val cachedDocIds by produceState(initialValue = emptySet<String>(), downloadsList, allDocs) {
+        value = withContext(Dispatchers.IO) {
+            val fromFiles = PdfStorageManager.getAllCachedDocIds(context)
+            val fromDb = downloadsList.map { it.docId }
+            (fromFiles + fromDb).toSet()
+        }
+    }
+
+    val readTimestamps = remember(readingHistory) {
+        readingHistory.associate { it.docId to it.lastReadTimestamp }
+    }
+    val readDocIds = remember(readingHistory) {
+        readingHistory.mapTo(HashSet()) { it.docId }
+    }
+    val favoriteDocIds = remember(favoriteIdsList) { favoriteIdsList.toHashSet() }
+    val downloadedDocIds = remember(allDocs, cachedDocIds) {
+        allDocs.filter { doc ->
+            val rawId = doc.id.removePrefix("doc_")
+            doc.id in cachedDocIds || rawId in cachedDocIds
+        }.mapTo(HashSet()) { it.id }
+    }
+
+    var activeFilter by remember { mutableStateOf(PickerDocFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
+    val itemCountOptions = remember { listOf(5, 8, 10) }
+    var selectedItemCount by remember {
+        mutableIntStateOf(if (targetType == DocumentGeneratorTarget.QUIZ) 5 else 8)
+    }
+
+    var isGenerating by remember { mutableStateOf(false) }
+    var generatingDocTitle by remember { mutableStateOf("") }
+    var generationStatus by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var lastFailedDoc by remember { mutableStateOf<DocumentEntity?>(null) }
+
+    val normalizedQuery = remember(searchQuery) { normalizePickerQuery(searchQuery) }
+
+    val filteredDocs by remember(
+        allDocs,
+        activeFilter,
+        readDocIds,
+        readTimestamps,
+        favoriteDocIds,
+        downloadedDocIds,
+        normalizedQuery,
+        userGrade
+    ) {
+        derivedStateOf {
+            val scoped = when (activeFilter) {
+                PickerDocFilter.ALL -> allDocs
+                PickerDocFilter.READ -> allDocs
+                    .filter { it.id in readDocIds }
+                    .sortedByDescending { readTimestamps[it.id] ?: 0L }
+                PickerDocFilter.FAVORITES -> allDocs.filter { it.id in favoriteDocIds }
+                PickerDocFilter.DOWNLOADS -> allDocs.filter { it.id in downloadedDocIds }
+            }
+
+            val queryMatched = if (normalizedQuery.isBlank()) {
+                scoped
+            } else {
+                val tokens = normalizedQuery.split(" ").filter { it.isNotBlank() }
+                scoped.filter { doc ->
+                    val resolvedTitle = DocumentTitleResolver.resolveDisplayTitle(doc)
+                    val haystack = normalizePickerQuery(
+                        "$resolvedTitle ${doc.subject} ${doc.gradeLevel} ${doc.docType} ${doc.category} ${doc.year} ${doc.contentKeywords}"
+                    )
+                    tokens.all { tok ->
+                        haystack.contains(tok) ||
+                            (tok in listOf("math", "maths") && haystack.contains("mathematique")) ||
+                            (tok == "pc" && (haystack.contains("physique") || haystack.contains("chimie"))) ||
+                            (tok == "philo" && haystack.contains("philosophie"))
+                    }
+                }
+            }
+
+            if (activeFilter == PickerDocFilter.READ) {
+                queryMatched
+            } else {
+                queryMatched.sortedWith(
+                    compareByDescending<DocumentEntity> { GradeMatcher.isGradeStrictlyMatching(it, userGrade, null) }
+                        .thenByDescending { it.id in downloadedDocIds }
+                        .thenByDescending { it.id in readDocIds }
+                        .thenByDescending { it.publicationDateMillis }
+                )
+            }
+        }
+    }
+
+    fun launchGeneration(doc: DocumentEntity) {
+        if (isGenerating) return
+        HapticHelper.performClick(context)
+        val displayTitle = DocumentTitleResolver.resolveDisplayTitle(doc)
+        isGenerating = true
+        generatingDocTitle = displayTitle
+        generationStatus = "Chargement du document..."
+        errorMessage = null
+        lastFailedDoc = null
+
+        coroutineScope.launch {
+            try {
+                val extractedResult = DocumentContentExtractor.extractRealContent(
+                    context = context,
+                    doc = doc
+                ) { status ->
+                    generationStatus = status
+                }
+
+                val extracted = extractedResult.getOrElse { err ->
+                    throw IllegalStateException(
+                        err.message ?: "Contenu du document inaccessible."
+                    )
+                }
+
+                val tutor = AiEducationalTutor()
+                if (targetType == DocumentGeneratorTarget.QUIZ) {
+                    generationStatus = "Création du quiz à partir des pages..."
+                    val (quiz, questions) = tutor.generateQuiz(
+                        sourceId = doc.id,
+                        sourceType = extracted.sourceKind,
+                        title = displayTitle,
+                        contentOrSummary = extracted.textContent,
+                        grade = doc.gradeLevel.ifBlank { userGrade },
+                        subject = doc.subject.ifBlank { "Général" },
+                        pageBitmaps = extracted.pageBitmaps,
+                        questionCount = selectedItemCount
+                    )
+                    repository.saveQuizWithQuestions(quiz, questions)
+                    HapticHelper.performSuccess(context)
+                    isGenerating = false
+                    onQuizGenerated(quiz, questions)
+                } else {
+                    generationStatus = "Création des cartes à partir des pages..."
+                    val (deck, items) = tutor.generateFlashcards(
+                        sourceId = doc.id,
+                        title = displayTitle,
+                        contentOrSummary = extracted.textContent,
+                        grade = doc.gradeLevel.ifBlank { userGrade },
+                        subject = doc.subject.ifBlank { "Général" },
+                        pageBitmaps = extracted.pageBitmaps,
+                        cardCount = selectedItemCount
+                    )
+                    repository.saveDeckWithItems(deck, items)
+                    HapticHelper.performSuccess(context)
+                    isGenerating = false
+                    onFlashcardsGenerated(deck, items)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                isGenerating = false
+                throw e
+            } catch (e: Exception) {
+                isGenerating = false
+                lastFailedDoc = doc
+                errorMessage = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Impossible d'exploiter ce document pour le moment."
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isGenerating) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = sheetBg,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        modifier = Modifier.testTag("doc_generator_picker_sheet")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 680.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (targetType == DocumentGeneratorTarget.QUIZ) {
+                                "Créer un quiz"
+                            } else {
+                                "Créer des flashcards"
+                            },
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = primaryText
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Choisis un document pour continuer",
+                            fontSize = 12.sp,
+                            color = secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { if (!isGenerating) onDismiss() },
+                        enabled = !isGenerating,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .testTag("picker_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Fermer",
+                            tint = primaryText
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Search bar
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Rechercher un document...", fontSize = 13.5.sp) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Effacer", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = accentColor,
+                        unfocusedBorderColor = borderCol
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("picker_search_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Responsive source filters: Tous, Lus, Favoris, Téléchargements
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PickerDocFilter.entries.forEach { filter ->
+                        val selected = activeFilter == filter
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (selected) accentColor else cardBg,
+                            border = BorderStroke(1.dp, if (selected) accentColor else borderCol),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable(enabled = !isGenerating) {
+                                    HapticHelper.performClick(context)
+                                    activeFilter = filter
+                                }
+                                .testTag(filter.tag)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) accentOnColor else primaryText,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Responsive count selector (5, 8, 10)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val unitLabel = if (targetType == DocumentGeneratorTarget.QUIZ) "questions" else "cartes"
+                    Text(
+                        text = "Nombre :",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = secondaryText
+                    )
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemCountOptions.forEach { countVal ->
+                            val selected = selectedItemCount == countVal
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) accentColor.copy(alpha = 0.16f) else cardBg,
+                                border = BorderStroke(1.dp, if (selected) accentColor else borderCol),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !isGenerating) {
+                                        HapticHelper.performClick(context)
+                                        selectedItemCount = countVal
+                                    }
+                            ) {
+                                Text(
+                                    text = "$countVal $unitLabel",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) accentColor else primaryText,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Inline Generation Progress
+                if (isGenerating) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = accentColor.copy(alpha = if (isDark) 0.16f else 0.10f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp,
+                                color = accentColor
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = generatingDocTitle,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = generationStatus,
+                                    fontSize = 12.sp,
+                                    color = accentColor,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Inline Error Banner with Retry
+                errorMessage?.let { errMsg ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDark) Color(0xFF450A0A) else Color(0xFFFEF2F2),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ErrorOutline,
+                                contentDescription = null,
+                                tint = Color(0xFFEF4444),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = errMsg,
+                                fontSize = 12.sp,
+                                color = if (isDark) Color(0xFFFCA5A5) else Color(0xFF991B1B),
+                                modifier = Modifier.weight(1f)
+                            )
+                            lastFailedDoc?.let { retryDoc ->
+                                Spacer(modifier = Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = { launchGeneration(retryDoc) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Réessayer", fontWeight = FontWeight.Bold, color = Color(0xFFEF4444))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Document List
+                if (filteredDocs.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, borderCol),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = secondaryText,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Aucun document trouvé",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = primaryText
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp)
+                    ) {
+                        items(filteredDocs, key = { it.id }) { doc ->
+                            val displayTitle = remember(doc.id, doc.title, doc.subject, doc.gradeLevel, doc.docType) {
+                                DocumentTitleResolver.resolveDisplayTitle(doc)
+                            }
+                            val isDownloaded = doc.id in downloadedDocIds
+                            val isRead = doc.id in readDocIds
+                            val isScanned = ExternalPdfLauncher.isScannedDocument(doc)
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, borderCol),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(enabled = !isGenerating) { launchGeneration(doc) }
+                                    .testTag("picker_doc_card_${doc.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(accentColor.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isScanned) Icons.Outlined.PhotoLibrary else Icons.Filled.PictureAsPdf,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = displayTitle,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = primaryText,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (doc.gradeLevel.isNotBlank()) {
+                                                PickerTagChip(doc.gradeLevel, accentColor, isDark)
+                                            }
+                                            if (doc.subject.isNotBlank()) {
+                                                PickerTagChip(doc.subject, secondaryText, isDark, neutral = true)
+                                            }
+                                            if (isDownloaded) {
+                                                PickerTagChip("Hors-ligne", Color(0xFF10B981), isDark)
+                                            } else if (isRead) {
+                                                PickerTagChip("Lu", Color(0xFF6366F1), isDark)
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    Button(
+                                        onClick = { launchGeneration(doc) },
+                                        enabled = !isGenerating,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = accentColor,
+                                            contentColor = accentOnColor
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("btn_pick_doc_${doc.id}")
+                                    ) {
+                                        Text("Créer", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickerTagChip(
+    text: String,
+    tint: Color,
+    isDark: Boolean,
+    neutral: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (neutral) {
+            if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9)
+        } else {
+            tint.copy(alpha = if (isDark) 0.2f else 0.12f)
+        }
+    ) {
+        Text(
+            text = text,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (neutral && isDark) DarkTextSecondary else tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}

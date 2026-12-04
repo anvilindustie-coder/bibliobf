@@ -348,7 +348,7 @@ fun DocumentDetailScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = com.example.util.PdfStorageManager.formatDisplayTitle(doc.title),
+                        text = com.example.util.PdfStorageManager.formatDisplayTitle(doc),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -786,7 +786,7 @@ fun DocumentDetailScreen(
                         Icon(Icons.Filled.Psychology, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Tuteur IA",
+                            text = "Tuteur",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = SlateBluePrimary,

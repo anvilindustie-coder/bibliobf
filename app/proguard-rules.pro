@@ -7,12 +7,6 @@
 -keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*
 -renamesourcefileattribute SourceFile
 
-# --- BuildConfig fields accessed via reflection in SupabaseService ---
--keepclassmembers class com.example.BuildConfig {
-    public static final java.lang.String SUPABASE_URL;
-    public static final java.lang.String SUPABASE_ANON_KEY;
-}
-
 # --- App Entry Points (Manifest Components) ---
 -keep class com.example.MainActivity { *; }
 -keep class com.example.util.BootCompletedReceiver { *; }
