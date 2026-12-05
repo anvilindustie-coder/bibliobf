@@ -135,6 +135,8 @@ class MainActivity : ComponentActivity() {
                         badgeDao = database.badgeDao(),
                         notificationDao = database.notificationDao(),
                     )
+                } else {
+                    com.example.data.seed.DatabaseSeeder.seedStarterCurriculumDocumentsIfEmpty(database.documentDao())
                 }
                 com.example.data.seed.DatabaseSeeder.seedLearningHubData(
                     videoDao = database.educationalVideoDao(),

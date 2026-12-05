@@ -507,21 +507,7 @@ fun AiAssistantScreen(
                     } catch (t: Throwable) {
                         android.util.Log.e("AiAssistantScreen", "Initial AI stream error: ${t.message}", t)
                         if (accumulated.isEmpty()) {
-                            val fallbackText = aiTutor.generateLocalFallback(
-                                question = initialQuestion,
-                                userGrade = userGrade,
-                                userName = userName,
-                                activeDocTitle = targetDoc?.title ?: activeDocument?.title,
-                                activeSubject = targetDoc?.subject ?: activeDocument?.subject,
-                                languageCode = currentLang,
-                                availableDocumentsContext = catalogContext,
-                                availableAstucesContext = astucesContext
-                            )
-                            accumulated.append(
-                                fallbackText.ifBlank {
-                                    "Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer."
-                                }
-                            )
+                            accumulated.append(aiTutor.formatAiErrorMessage(t, currentLang))
                         }
                     }
 
@@ -649,21 +635,7 @@ fun AiAssistantScreen(
                 } catch (t: Throwable) {
                     android.util.Log.e("AiAssistantScreen", "Send AI stream error: ${t.message}", t)
                     if (accumulated.isEmpty()) {
-                        val fallbackText = aiTutor.generateLocalFallback(
-                            question = q,
-                            userGrade = userGrade,
-                            userName = userName,
-                            activeDocTitle = targetDoc?.title ?: activeDocument?.title,
-                            activeSubject = targetDoc?.subject ?: activeDocument?.subject,
-                            languageCode = currentLang,
-                            availableDocumentsContext = catalogContext,
-                            availableAstucesContext = astucesContext
-                        )
-                        accumulated.append(
-                            fallbackText.ifBlank {
-                                "Une erreur est survenue lors de la communication. Veuillez vérifier votre connexion et réessayer."
-                            }
-                        )
+                        accumulated.append(aiTutor.formatAiErrorMessage(t, currentLang))
                     }
                 } finally {
                     try {
@@ -1257,6 +1229,10 @@ fun AiAssistantScreen(
                                         throw ce
                                     } catch (t: Throwable) {
                                         android.util.Log.e("AiAssistantScreen", "Continue AI stream error: ${t.message}", t)
+                                        val errSummary = aiTutor.formatAiErrorMessage(t, currentLang).replace("**", "").lineSequence().firstOrNull().orEmpty()
+                                        if (errSummary.isNotBlank()) {
+                                            Toast.makeText(context, errSummary, Toast.LENGTH_SHORT).show()
+                                        }
                                     } finally {
                                         try {
                                             val (finalContinued, stillCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
@@ -3855,9 +3831,12 @@ private fun shouldQueryLibraryCatalogForAi(query: String): Boolean {
     if (q.isBlank()) return false
     val docKeywords = listOf(
         "document", "sujet", "annale", "devoir", "corrigé", "corrige",
-        "composition", "livre", "roman", "pdf", "fiche", "bibliothèque",
-        "bibliotheque", "catalogue", "cherche", "trouve", "propose",
-        "suggère", "suggere", "télécharge", "telecharge", "bepc", "bac"
+        "composition", "livre", "roman", "pdf", "fiche", "cours",
+        "exercice", "exercices", "manuel", "manuels", "matière", "matiere",
+        "révision", "revision", "bibliothèque", "bibliotheque", "catalogue",
+        "cherche", "trouve", "propose", "suggère", "suggere", "donne",
+        "montre", "recommande", "disponible", "disponibles", "liste",
+        "télécharge", "telecharge", "bepc", "bac", "bep", "cap", "bacpro"
     )
     return docKeywords.any { q.contains(it) }
 }

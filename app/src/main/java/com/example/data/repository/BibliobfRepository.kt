@@ -345,14 +345,40 @@ class BibliobfRepository(
     fun getDocumentsByAuthorOrName(authorId: String, authorName: String): Flow<List<DocumentEntity>> = 
         documentDao.getDocumentsByAuthorOrName(authorId, authorName)
 
+    suspend fun ensureDocumentHydrated(docId: String): DocumentEntity? = withContext(Dispatchers.IO) {
+        val local = documentDao.getDocumentByIdDirect(docId)
+        val hasFullContent = local != null && (
+            local.pdfSamplePagesJson.isNotBlank() ||
+                !local.imageUrisJson.isNullOrBlank() ||
+                !local.coverUrl.isNullOrBlank()
+            )
+        if (hasFullContent) return@withContext local
+        val remote = resolvedFirebaseService?.fetchDocumentByIdFromFirestore(docId) ?: return@withContext local
+        val localDownloadsCount = interactionDao.getDownloadsCountForDocDirect(remote.id)
+        val localRatingAvg = interactionDao.getAverageRating(remote.id)
+        val finalDownloadCount = maxOf(remote.downloadCount, local?.downloadCount ?: 0, localDownloadsCount)
+        val finalRating = if (localRatingAvg != null && localRatingAvg > 0.0) {
+            (Math.round(localRatingAvg * 10.0) / 10.0).toFloat()
+        } else {
+            remote.rating
+        }
+        val merged = remote.copy(
+            downloadCount = finalDownloadCount,
+            rating = finalRating
+        )
+        documentDao.insertDocuments(listOf(merged))
+        merged
+    }
+
     suspend fun syncFromCloud(force: Boolean = false): Int = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        if (!force && lastCloudSyncAtMs > 0L && (now - lastCloudSyncAtMs) < SYNC_COOLDOWN_MS) {
+        if (!force && lastCloudSyncAtMs > 0L && lastSyncedCount > 10 && (now - lastCloudSyncAtMs) < SYNC_COOLDOWN_MS) {
             return@withContext lastSyncedCount
         }
         syncMutex.withLock {
             val lockedNow = System.currentTimeMillis()
-            if (!force && lastCloudSyncAtMs > 0L && (lockedNow - lastCloudSyncAtMs) < SYNC_COOLDOWN_MS) {
+            val localPreCheck = documentDao.getAllDocumentIds().size
+            if (!force && lastCloudSyncAtMs > 0L && localPreCheck > 10 && lastSyncedCount > 10 && (lockedNow - lastCloudSyncAtMs) < SYNC_COOLDOWN_MS) {
                 return@withContext lastSyncedCount
             }
             try {
@@ -371,11 +397,13 @@ class BibliobfRepository(
                 var fireDocs: List<DocumentEntity> = emptyList()
                 var hiddenIds: List<String> = emptyList()
                 var usedDelta = false
+                var fetchSucceeded = false
 
                 if (!needsFullSync && resolvedFirebaseService != null) {
                     val delta = resolvedFirebaseService!!.fetchCloudDocumentsDelta(lastDocUpdatedAt)
                     if (delta.succeeded) {
                         usedDelta = true
+                        fetchSucceeded = true
                         fireDocs = delta.activeDocs
                         hiddenIds = delta.hiddenDocIds
                         if (delta.maxUpdatedAt > lastDocUpdatedAt) {
@@ -387,14 +415,26 @@ class BibliobfRepository(
                 if (!usedDelta && resolvedFirebaseService != null) {
                     val full = resolvedFirebaseService!!.fetchCloudDocumentsWithMeta()
                     if (full.succeeded) {
+                        fetchSucceeded = true
                         fireDocs = full.activeDocs
                         hiddenIds = full.hiddenDocIds
-                        val maxTs = maxOf(full.maxUpdatedAt, System.currentTimeMillis())
-                        syncPrefs?.edit()
-                            ?.putLong(KEY_LAST_DOC_UPDATED_AT, maxTs)
-                            ?.putLong(KEY_LAST_FULL_RECONCILE_AT, System.currentTimeMillis())
-                            ?.apply()
+                        if (full.activeDocs.isNotEmpty() || full.maxUpdatedAt > 0L) {
+                            val maxTs = maxOf(full.maxUpdatedAt, System.currentTimeMillis())
+                            syncPrefs?.edit()
+                                ?.putLong(KEY_LAST_DOC_UPDATED_AT, maxTs)
+                                ?.putLong(KEY_LAST_FULL_RECONCILE_AT, System.currentTimeMillis())
+                                ?.apply()
+                        }
                     }
+                }
+
+                if (!fetchSucceeded) {
+                    _networkErrorState.value = "Connexion lente ou hors-ligne."
+                    if (localDocIds.size <= 10) {
+                        lastCloudSyncAtMs = 0L
+                    }
+                    Log.w(TAG, "Cloud sync did not succeed (local count=${localDocIds.size}); keeping local catalog intact.")
+                    return@withContext 0
                 }
 
                 if (hiddenIds.isNotEmpty()) {
@@ -443,7 +483,7 @@ class BibliobfRepository(
                 }
                 _networkErrorState.value = null
                 lastCloudSyncAtMs = System.currentTimeMillis()
-                lastSyncedCount = if (usedDelta) documentDao.getAllDocumentIds().size else cloudDocs.size
+                lastSyncedCount = if (usedDelta || cloudDocs.isEmpty()) documentDao.getAllDocumentIds().size else cloudDocs.size
                 lastSyncedCount
             } catch (e: Exception) {
                 val err = "Connexion lente ou hors-ligne."
@@ -3462,8 +3502,11 @@ class BibliobfRepository(
         val qLower = query.lowercase()
         val hasLibraryIntent = listOf(
             "document", "sujet", "annale", "devoir", "corrige", "corrigé",
-            "composition", "livre", "roman", "cours", "fiche", "trouve", "cherche",
-            "propose", "suggere", "suggère", "ouvre", "consulter", "bepc", "bac", "bep", "cap"
+            "composition", "livre", "roman", "cours", "exercice", "exercices",
+            "manuel", "manuels", "matiere", "matière", "revision", "révision",
+            "fiche", "trouve", "cherche", "propose", "suggere", "suggère",
+            "ouvre", "consulter", "disponible", "disponibles", "liste",
+            "donne", "montre", "recommande", "bepc", "bac", "bep", "cap", "bacpro"
         ).any { qLower.contains(it) }
         val effectiveLimit = if (hasLibraryIntent) maxDocs.coerceAtMost(12) else maxDocs.coerceAtMost(5)
 

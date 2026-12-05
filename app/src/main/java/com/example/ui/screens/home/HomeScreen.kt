@@ -388,9 +388,9 @@ fun HomeScreen(
                                 containerColor = if (isDark) Color(0xFF1E293B) else AcademicBluePrimary,
                                 contentColor = if (isDark) SkyBlueLight else Color.White,
                                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 5.dp, pressedElevation = 8.dp),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
-                                    .padding(bottom = 72.dp)
+                                    .padding(bottom = 78.dp)
                                     .testTag("fab_ai_assistant")
                             )
                         },
@@ -445,7 +445,7 @@ fun HomeScreen(
                                     .fillMaxSize()
                                     .statusBarsPadding()
                                     .testTag("screen_home"),
-                                contentPadding = PaddingValues(bottom = 96.dp)
+                                contentPadding = PaddingValues(bottom = 168.dp)
                             ) {
                             // -------------------------------------------------------------
                             // 1. TOP HEADER: BRANDING + CLASS BADGE + NOTIFICATIONS
@@ -1326,23 +1326,85 @@ fun HomeScreen(
                                         }
                                     }
                                 }
+                            } else {
+                                item(key = "home_empty_tab_card") {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isDark) DarkGlassSurface else LightGlassSurface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isDark) DarkGlassBorder else LightGlassBorder
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 18.dp, vertical = 20.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoStories,
+                                                contentDescription = null,
+                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                modifier = Modifier.size(30.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Text(
+                                                text = "Aucun document affiché ici pour l'instant",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Actualise le catalogue pour charger les ressources disponibles.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(12.dp))
+                                            OutlinedButton(
+                                                onClick = { viewModel.refreshHomeContent() },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Refresh,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Actualiser",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             item {
-                                Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 24.dp),
+                                        .padding(horizontal = 20.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Button(
                                         onClick = onNavigateToLibrary,
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .widthIn(max = 560.dp)
                                             .height(48.dp)
                                             .testTag("btn_navigate_library_from_home"),
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (isDark) SkyBlueLight else AcademicBluePrimary,
                                             contentColor = if (isDark) IndigoDark else Color.White
@@ -1358,11 +1420,13 @@ fun HomeScreen(
                                         Text(
                                             text = "Explorer toute la bibliothèque",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(32.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
                             }
                         }
                     }

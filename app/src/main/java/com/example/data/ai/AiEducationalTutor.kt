@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
-import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -21,23 +20,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
+
+class AiServiceException(
+    val userFriendlyMessage: String,
+    cause: Throwable? = null
+) : Exception(userFriendlyMessage, cause)
 
 data class ChatMessage(
     val id: String = "msg_${System.currentTimeMillis()}",
@@ -181,11 +176,11 @@ Règles essentielles :
 - Utilise des balises vectorielles si pertinent : [DIAGRAM:thales:Théorème de Thalès], [DIAGRAM:pythagoras:Théorème de Pythagore], [DIAGRAM:technical_drawing:Dessin Technique - Cartouche A4], [DIAGRAM:electric_circuit:Circuit Électrique Série], [DIAGRAM:optics:Lentille Convergente], [DIAGRAM:cartesian_grid:Repère Orthonormé].
 - N'utilise JAMAIS '$' ou '$$' : écris les formules en gras sur une ligne dédiée (ex: **P = U × I**).
 - N'inclus d'image ([IMAGE_SEARCH:sujet:Légende]) QUE si le contexte l'autorise explicitement ; n'invente jamais d'URL Markdown d'image.
-- Si un catalogue de documents [DOC_CARD:id] ou d'astuces [ASTUCE_CARD:id] est fourni, utilise STRICTEMENT les ID exacts listés (sans mentionner le nombre total d'astuces/thèmes).
+- Si un catalogue de documents [DOC_CARD:id] ou d'astuces [ASTUCE_CARD:id] est fourni, utilise STRICTEMENT les ID exacts et titres réels listés (sans mentionner le nombre total d'astuces/thèmes). N'invente JAMAIS un document, un titre, un auteur ou une balise [DOC_CARD:...] absent du contexte ; si tu n'es pas sûr d'un fait ou qu'aucun document ne correspond, dis-le clairement.
 - Créé par Mohamed Mahi Sissaogo (Kaya, Burkina Faso) : mentionne-le uniquement sur demande expresse. Ne révèle jamais de noms de modèles ou d'APIs internes."""
 
         private fun createChatGenConfig(level: ThinkingLevel) = generationConfig {
-            temperature = 0.65f
+            temperature = 0.55f
             maxOutputTokens = 4096
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
@@ -199,14 +194,6 @@ Règles essentielles :
         private val primaryChatModel by lazy {
             Firebase.ai.generativeModel(
                 modelName = "gemini-4-hydrogen",
-                generationConfig = createChatGenConfig(ThinkingLevel.LOW),
-                systemInstruction = sharedSystemInstruction
-            )
-        }
-
-        private val secondaryChatModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
                 generationConfig = createChatGenConfig(ThinkingLevel.LOW),
                 systemInstruction = sharedSystemInstruction
             )
@@ -303,6 +290,8 @@ Règles essentielles :
             )
         }
 
+        private const val PRIMARY_CHAT_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_CHAT_TIMEOUT_MS = 35_000L
         private const val STRUCTURED_PRIMARY_TIMEOUT_MS = 25_000L
         private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 35_000L
         private val TRANSIENT_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
@@ -334,18 +323,6 @@ Règles essentielles :
         }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
-
-    // Valid Gemini 3.x models if an explicit API key is separately configured
-    private val candidateModels = listOf(
-        "gemini-3.5-flash-lite",
-        "gemini-3.8-flash"
-    )
-
     private fun decodeInlineBitmap(imageBase64: String?): Bitmap? {
         if (imageBase64.isNullOrBlank()) return null
         return try {
@@ -358,7 +335,7 @@ Règles essentielles :
         }
     }
 
-    private fun buildLeanDynamicContext(
+    internal fun buildLeanDynamicContext(
         question: String,
         userGrade: String,
         userName: String,
@@ -396,10 +373,14 @@ Règles essentielles :
         if (!activePageContent.isNullOrBlank()) {
             sb.append("[Extrait page: ").append(activePageContent.take(1200)).append("]\n")
         }
-        if (!availableDocumentsContext.isNullOrBlank()) {
-            sb.append("[Documents BiblioBF (utilise [DOC_CARD:id] pour recommander):\n")
-                .append(availableDocumentsContext.trim())
-                .append("\n]\n")
+        if (availableDocumentsContext != null) {
+            if (availableDocumentsContext.isNotBlank()) {
+                sb.append("[Documents BiblioBF (utilise STRICTEMENT les ID listés via [DOC_CARD:id] et leurs vrais titres, n'invente jamais de document) :\n")
+                    .append(availableDocumentsContext.trim())
+                    .append("\n]\n")
+            } else {
+                sb.append("[Catalogue BiblioBF : Aucun document correspondant trouvé pour cette recherche. Dis-le honnêtement sans inventer de titre ni de balise [DOC_CARD:...], et aide l'élève directement sur le sujet.]\n")
+            }
         }
         if (!availableAstucesContext.isNullOrBlank()) {
             sb.append("[Astuces BiblioBF (donne tes conseils puis suggère avec [ASTUCE_CARD:id]):\n")
@@ -422,12 +403,22 @@ Règles essentielles :
     ): List<Content> {
         val validTurns = mutableListOf<Pair<String, String>>()
         val filteredHistory = chatHistory.filter {
+            val t = it.text
             it.id != "welcome_msg" &&
-            it.text.isNotBlank() &&
-            !it.text.contains("Assistant momentanément") &&
-            !it.text.contains("Connexion Internet requise") &&
-            !it.text.contains("Assistant momentarily") &&
-            !it.text.contains("Une erreur est survenue lors de la communication")
+                t.isNotBlank() &&
+                !t.contains("Assistant momentanément") &&
+                !t.contains("Connexion Internet requise") &&
+                !t.contains("Assistant momentarily") &&
+                !t.contains("Une erreur est survenue lors de la communication") &&
+                !t.contains("Attestation") &&
+                !t.contains("App Check") &&
+                !t.contains("Délai dépassé") &&
+                !t.contains("HTTP 403") &&
+                !t.contains("HTTP 400") &&
+                !t.startsWith("⚠️") &&
+                !t.startsWith("⏳") &&
+                !t.startsWith("🔒") &&
+                !t.startsWith("📡")
         }.takeLast(6)
 
         for (msg in filteredHistory) {
@@ -504,7 +495,6 @@ Règles essentielles :
             question
         }
 
-        var streamedSuccess = false
         val accumulatedSoFar = StringBuilder()
         val isExplicitImgReq = imageBase64.isNullOrBlank() && isExplicitImageRequest(effectiveQuestion)
 
@@ -521,204 +511,98 @@ Règles essentielles :
             availableAstucesContext = availableAstucesContext
         )
 
-        // 1. Primary path: Firebase AI Logic SDK with explicit ThinkingLevel + fast failover to gemini-3.5-flash-lite
-        val firebaseModels = try {
-            if (imageBase64.isNullOrBlank()) {
-                listOf(primaryChatModel, secondaryChatModel, liteFallbackChatModel)
+        val firebaseContents = buildFirebaseAiContents(
+            dynamicContextHeader = dynamicHeader,
+            question = effectiveQuestion,
+            chatHistory = chatHistory,
+            imageBase64 = imageBase64
+        )
+
+        suspend fun kotlinx.coroutines.flow.FlowCollector<String>.streamAttempt(
+            model: GenerativeModel,
+            timeoutMs: Long
+        ): Boolean {
+            var gotToken = false
+            withTimeout(timeoutMs) {
+                model.generateContentStream(firebaseContents).collect { chunk ->
+                    val rawChunk = chunk.text
+                    if (!rawChunk.isNullOrEmpty()) {
+                        val cleaned = cleanAiToken(rawChunk)
+                        if (cleaned.isNotEmpty()) {
+                            gotToken = true
+                            accumulatedSoFar.append(cleaned)
+                            emit(cleaned)
+                        }
+                    }
+                }
+            }
+            return gotToken
+        }
+
+        var receivedAnyToken = false
+        var shouldFailoverToLite = false
+
+        try {
+            receivedAnyToken = streamAttempt(primaryChatModel, PRIMARY_CHAT_TIMEOUT_MS)
+            if (!receivedAnyToken) {
+                shouldFailoverToLite = true
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (accumulatedSoFar.isNotEmpty()) {
+                receivedAnyToken = true
             } else {
-                listOf(secondaryChatModel, primaryChatModel, liteFallbackChatModel)
+                Log.w("AiEducationalTutor", "Primary chat model timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; failing over to lite", e)
+                shouldFailoverToLite = true
             }
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            Log.e("AiEducationalTutor", "Firebase AI model init failed [${t.javaClass.simpleName}]: ${t.message}", t)
-            emptyList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (accumulatedSoFar.isNotEmpty()) {
+                receivedAnyToken = true
+            } else if (isTransientAiFailure(e)) {
+                Log.w("AiEducationalTutor", "Primary chat model hit transient error; failing over to lite", e)
+                shouldFailoverToLite = true
+            } else {
+                Log.e("AiEducationalTutor", "Primary chat model non-transient failure [${e.javaClass.simpleName}]: ${e.message}", e)
+                throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+            }
         }
 
-        val firebaseContents = if (firebaseModels.isNotEmpty()) {
+        if (shouldFailoverToLite && accumulatedSoFar.isEmpty()) {
             try {
-                buildFirebaseAiContents(
-                    dynamicContextHeader = dynamicHeader,
-                    question = effectiveQuestion,
-                    chatHistory = chatHistory,
-                    imageBase64 = imageBase64
-                )
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                Log.e("AiEducationalTutor", "Firebase AI content build failed [${t.javaClass.simpleName}]: ${t.message}", t)
-                null
-            }
-        } else null
-
-        if (firebaseContents != null) {
-            for ((idx, aiModel) in firebaseModels.withIndex()) {
-                var receivedToken = false
-                try {
-                    withTimeout(55_000L) {
-                        val chunkChannel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-                        val streamScope = kotlinx.coroutines.CoroutineScope(
-                            coroutineContext + kotlinx.coroutines.SupervisorJob(coroutineContext[kotlinx.coroutines.Job])
-                        )
-                        val streamJob = streamScope.launch {
-                            try {
-                                aiModel.generateContentStream(firebaseContents).collect { chunk ->
-                                    val rawChunk = chunk.text.orEmpty()
-                                    if (rawChunk.isNotEmpty()) {
-                                        chunkChannel.send(rawChunk)
-                                    }
-                                }
-                                chunkChannel.close()
-                            } catch (t: Throwable) {
-                                chunkChannel.close(t)
-                            }
-                        }
-
-                        try {
-                            val firstTokenTimeoutMs = if (idx == 0) 18_000L else 15_000L
-                            while (true) {
-                                val idleLimit = if (!receivedToken) firstTokenTimeoutMs else 10_000L
-                                val channelResult = withTimeoutOrNull(idleLimit) {
-                                    chunkChannel.receiveCatching()
-                                }
-                                if (channelResult == null) {
-                                    Log.w("AiEducationalTutor", "Streaming token wait timed out after ${idleLimit}ms on model#$idx, receivedToken=$receivedToken")
-                                    break
-                                }
-                                if (channelResult.isClosed) {
-                                    val cause = channelResult.exceptionOrNull()
-                                    if (cause != null && cause !is CancellationException) {
-                                        Log.w("AiEducationalTutor", "Stream channel closed on model#$idx with cause: ${cause.message}")
-                                    }
-                                    break
-                                }
-                                val chunkText = channelResult.getOrNull() ?: break
-                                val cleaned = cleanAiToken(chunkText)
-                                if (cleaned.isNotEmpty()) {
-                                    receivedToken = true
-                                    accumulatedSoFar.append(cleaned)
-                                    emit(cleaned)
-                                }
-                            }
-                        } finally {
-                            streamJob.cancel()
-                        }
-                    }
-                    if (receivedToken) {
-                        streamedSuccess = true
-                        val currentText = accumulatedSoFar.toString().trim()
-                        if (currentText.endsWith(":")) {
-                            emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus !")
-                        }
-                        break
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    Log.w("AiEducationalTutor", "Firebase AI streaming reached idle boundary on model#$idx, receivedToken=$receivedToken")
-                    if (receivedToken) {
-                        streamedSuccess = true
-                        val currentText = accumulatedSoFar.toString().trim()
-                        if (currentText.endsWith(":")) {
-                            emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus !")
-                        }
-                        break
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Log.e("AiEducationalTutor", "Firebase AI streaming failed on model#$idx [${t.javaClass.simpleName}]: ${t.message}", t)
+                receivedAnyToken = streamAttempt(liteFallbackChatModel, FALLBACK_CHAT_TIMEOUT_MS)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (accumulatedSoFar.isNotEmpty()) {
+                    receivedAnyToken = true
+                } else {
+                    Log.e("AiEducationalTutor", "Fallback lite chat model timed out after ${FALLBACK_CHAT_TIMEOUT_MS}ms", e)
+                    throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
                 }
-            }
-
-            // Direct non-streaming generation fallback if streaming failed or emitted 0 tokens
-            if (!streamedSuccess) {
-                for (aiModel in listOf(liteFallbackChatModel, secondaryChatModel)) {
-                    try {
-                        val directResult = withTimeout(18_000L) {
-                            aiModel.generateContent(firebaseContents).text.orEmpty()
-                        }
-                        val cleaned = cleanAiResponse(directResult)
-                        if (cleaned.isNotBlank()) {
-                            val words = cleaned.split(" ")
-                            for (i in words.indices) {
-                                val token = if (i == 0) words[i] else " ${words[i]}"
-                                accumulatedSoFar.append(token)
-                                emit(token)
-                                delay(10)
-                            }
-                            streamedSuccess = true
-                            break
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        Log.w("AiEducationalTutor", "Direct AI generation fallback failed: ${t.message}")
-                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (accumulatedSoFar.isNotEmpty()) {
+                    receivedAnyToken = true
+                } else {
+                    Log.e("AiEducationalTutor", "Fallback lite chat model failed [${e.javaClass.simpleName}]: ${e.message}", e)
+                    throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
                 }
             }
         }
 
-        // 2. Optional REST path ONLY if an explicit non-empty API key is injected via BuildConfig/env
-        if (!streamedSuccess) {
-            val buildConfigKey = try {
-                BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" && it != "YOUR_GEMINI_API_KEY" }
-            } catch (_: Throwable) {
-                null
-            }
-            val envKey = try {
-                System.getenv("GEMINI_API_KEY")?.takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" && it != "YOUR_GEMINI_API_KEY" }
-            } catch (_: Throwable) {
-                null
-            }
-            val apiKey = buildConfigKey ?: envKey
-
-            if (!apiKey.isNullOrBlank()) {
-                val useWebSearch = shouldUseWebSearch(
-                    question = effectiveQuestion,
-                    activeDocTitle = activeDocTitle,
-                    imageBase64 = imageBase64
-                )
-                for (model in candidateModels) {
-                    try {
-                        var receivedToken = false
-                        withTimeout(30_000L) {
-                            streamGeminiApiWithStatus(
-                                modelName = model,
-                                apiKey = apiKey,
-                                question = effectiveQuestion,
-                                userGrade = userGrade,
-                                userName = userName,
-                                chatHistory = chatHistory,
-                                activeDocTitle = activeDocTitle,
-                                activeSubject = activeSubject,
-                                activePageContent = activePageContent,
-                                languageCode = languageCode,
-                                imageBase64 = imageBase64,
-                                imageMimeType = imageMimeType,
-                                availableDocumentsContext = availableDocumentsContext,
-                                availableAstucesContext = availableAstucesContext,
-                                useWebSearch = useWebSearch
-                            ).collect { (token, _) ->
-                                val cleaned = cleanAiToken(token)
-                                if (cleaned.isNotEmpty()) {
-                                    receivedToken = true
-                                    accumulatedSoFar.append(cleaned)
-                                    emit(cleaned)
-                                }
-                            }
-                        }
-                        if (receivedToken) {
-                            streamedSuccess = true
-                            break
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("AiEducationalTutor", "REST fallback failed on $model: ${e.message}")
-                    }
-                }
-            }
+        if (!receivedAnyToken || accumulatedSoFar.isBlank()) {
+            val emptyErr = IllegalStateException("Le modèle n'a renvoyé aucun texte.")
+            Log.e("AiEducationalTutor", "Empty Firebase AI chat response", emptyErr)
+            throw AiServiceException(formatAiErrorMessage(emptyErr, languageCode), emptyErr)
         }
 
-        // 3. Emit [IMAGE_SEARCH:...] ONLY when the user explicitly asked for an image/photo
-        if (streamedSuccess && isExplicitImgReq) {
+        if (accumulatedSoFar.toString().trim().endsWith(":")) {
+            emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus !")
+        }
+
+        if (isExplicitImgReq) {
             val bodySoFar = accumulatedSoFar.toString()
             if (!bodySoFar.contains("[IMAGE_SEARCH:") &&
                 !bodySoFar.contains("![") &&
@@ -730,60 +614,7 @@ Règles essentielles :
                 emit("\n\n[IMAGE_SEARCH:$cleanSubject:$displaySubject]")
             }
         }
-
-        if (!streamedSuccess) {
-            // Instant local pedagogical fallback emitted cleanly
-            val fallback = generateLocalFallback(
-                question = question,
-                userGrade = userGrade,
-                userName = userName,
-                activeDocTitle = activeDocTitle,
-                activeSubject = activeSubject,
-                languageCode = languageCode,
-                availableDocumentsContext = availableDocumentsContext,
-                availableAstucesContext = availableAstucesContext
-            )
-            val words = fallback.split(" ")
-            for (i in words.indices) {
-                emit(if (i == 0) words[i] else " ${words[i]}")
-                delay(12)
-            }
-        }
     }.flowOn(Dispatchers.IO)
-
-    /**
-     * Generates a safe local response (library catalog cards, astuces, offline lessons, or connectivity-aware guidance)
-     * without ever throwing uncaught exceptions.
-     */
-    suspend fun generateLocalFallback(
-        question: String,
-        userGrade: String,
-        userName: String = "Élève",
-        activeDocTitle: String? = null,
-        activeSubject: String? = null,
-        languageCode: String = "fr",
-        availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null
-    ): String {
-        return try {
-            cleanAiResponse(
-                generateSmartResponse(
-                    question = question,
-                    userGrade = userGrade,
-                    userName = userName,
-                    activeDocTitle = activeDocTitle,
-                    activeSubject = activeSubject,
-                    languageCode = languageCode,
-                    availableDocumentsContext = availableDocumentsContext,
-                    availableAstucesContext = availableAstucesContext
-                )
-            )
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            Log.e("AiEducationalTutor", "Local fallback error: ${t.message}", t)
-            "⏳ **Assistant momentanément indisponible**\n\nRéessayez votre question dans un instant."
-        }
-    }
 
     /**
      * Continues an existing truncated tutor answer seamlessly.
@@ -851,64 +682,63 @@ Règles essentielles :
             availableAstucesContext = availableAstucesContext
         )
 
-        val firebaseModels = try {
-            if (imageBase64.isNullOrBlank()) {
-                listOf(primaryChatModel, secondaryChatModel, liteFallbackChatModel)
-            } else {
-                listOf(secondaryChatModel, primaryChatModel, liteFallbackChatModel)
-            }
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            Log.e("AiEducationalTutor", "Firebase AI unary init failed [${t.javaClass.simpleName}]: ${t.message}", t)
-            emptyList()
-        }
-
-        val firebaseContents = if (firebaseModels.isNotEmpty()) {
-            try {
-                buildFirebaseAiContents(
-                    dynamicContextHeader = dynamicHeader,
-                    question = effectiveQuestion,
-                    chatHistory = chatHistory,
-                    imageBase64 = imageBase64
-                )
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                Log.e("AiEducationalTutor", "Firebase AI unary content build failed [${t.javaClass.simpleName}]: ${t.message}", t)
-                null
-            }
-        } else null
-
-        if (firebaseContents != null) {
-            for (aiModel in firebaseModels) {
-                try {
-                    val response = withTimeout(20_000L) {
-                        aiModel.generateContent(firebaseContents)
-                    }
-                    val text = response.text
-                    if (!text.isNullOrBlank()) {
-                        return@withContext cleanAiResponse(text)
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    Log.e("AiEducationalTutor", "Firebase AI unary call timed out", e)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Log.e("AiEducationalTutor", "Firebase AI unary call failed [${t.javaClass.simpleName}]: ${t.message}", t)
-                }
-            }
-        }
-
-        // Seamless local pedagogical fallback if offline or model temporarily unavailable
-        generateLocalFallback(
-            question = question,
-            userGrade = userGrade,
-            userName = userName,
-            activeDocTitle = activeDocTitle,
-            activeSubject = activeSubject,
-            languageCode = languageCode,
-            availableDocumentsContext = availableDocumentsContext,
-            availableAstucesContext = availableAstucesContext
+        val firebaseContents = buildFirebaseAiContents(
+            dynamicContextHeader = dynamicHeader,
+            question = effectiveQuestion,
+            chatHistory = chatHistory,
+            imageBase64 = imageBase64
         )
+
+        suspend fun unaryAttempt(model: GenerativeModel, timeoutMs: Long): String {
+            return withTimeout(timeoutMs) {
+                val buffer = StringBuilder()
+                model.generateContentStream(firebaseContents).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+                buffer.toString()
+            }
+        }
+
+        val rawText = try {
+            unaryAttempt(primaryChatModel, PRIMARY_CHAT_TIMEOUT_MS)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w("AiEducationalTutor", "Primary unary chat timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; falling back", e)
+            try {
+                unaryAttempt(liteFallbackChatModel, FALLBACK_CHAT_TIMEOUT_MS)
+            } catch (fallbackErr: CancellationException) {
+                throw fallbackErr
+            } catch (fallbackErr: Throwable) {
+                Log.e("AiEducationalTutor", "Fallback unary chat failed", fallbackErr)
+                throw AiServiceException(formatAiErrorMessage(fallbackErr, languageCode), fallbackErr)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                Log.e("AiEducationalTutor", "Non-transient unary chat failure", e)
+                throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+            }
+            Log.w("AiEducationalTutor", "Primary unary chat transient failure; falling back", e)
+            try {
+                unaryAttempt(liteFallbackChatModel, FALLBACK_CHAT_TIMEOUT_MS)
+            } catch (fallbackErr: CancellationException) {
+                throw fallbackErr
+            } catch (fallbackErr: Throwable) {
+                Log.e("AiEducationalTutor", "Fallback unary chat failed", fallbackErr)
+                throw AiServiceException(formatAiErrorMessage(fallbackErr, languageCode), fallbackErr)
+            }
+        }
+
+        val cleaned = cleanAiResponse(rawText)
+        if (cleaned.isBlank()) {
+            val emptyErr = IllegalStateException("Réponse vide du modèle.")
+            throw AiServiceException(formatAiErrorMessage(emptyErr, languageCode), emptyErr)
+        }
+        cleaned
     }
 
     private fun cleanAiToken(raw: String): String {
@@ -925,966 +755,67 @@ Règles essentielles :
         return cleanAiToken(raw).trim()
     }
 
-    private fun buildGeminiPayload(
-        question: String,
-        userGrade: String,
-        userName: String,
-        chatHistory: List<ChatMessage>,
-        activeDocTitle: String?,
-        activeSubject: String?,
-        activePageContent: String?,
-        languageCode: String,
-        imageBase64: String?,
-        imageMimeType: String,
-        availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null
-    ): Pair<String, JSONArray> {
-        val roleDescription = if (userGrade.equals("Enseignant", ignoreCase = true) || userGrade.equals("Professeur", ignoreCase = true)) {
-            "Statut de l'utilisateur : Enseignant / Professeur"
-        } else {
-            "Classe de l'élève : $userGrade"
-        }
+    internal suspend fun formatAiErrorMessage(t: Throwable, languageCode: String = "fr"): String {
+        if (t is AiServiceException) return t.userFriendlyMessage
+        val lang = languageCode.trim().lowercase()
+        val msgLower = t.message.orEmpty().lowercase()
 
-        val detectedTarget = detectResponseLanguage(question, languageCode)
-        val defaultLangLabel = when (detectedTarget) {
-            "en" -> "English"
-            "ar" -> "العربية"
-            "de" -> "Deutsch"
-            else -> "français"
-        }
-        val langRequirement = """
-            RÈGLE ABSOLUE DE LANGUE :
-            - Tu DOIS répondre à 100 % en $defaultLangLabel (langue active de l'application / de la question).
-            - Ne bascule vers l'anglais que si la question entière est clairement rédigée en anglais. Pour une équation, une photo, un mot court ou un nom propre anglais (ex: NVIDIA, CPU), réponds impérativement en $defaultLangLabel.
-        """.trimIndent()
-
-        val systemInstruction = """
-            Tu es l'assistant pédagogique intelligent de BiblioBF, au service des élèves et enseignants au Burkina Faso.
-            Profil de l'interlocuteur (contexte silencieux, ne pas le répéter inutilement) : $userName ($roleDescription)
-            ${if (!activeSubject.isNullOrBlank()) "Matière étudiée : $activeSubject" else ""}
-            ${if (!activeDocTitle.isNullOrBlank()) "Document ouvert : $activeDocTitle" else ""}
-            ${if (!activePageContent.isNullOrBlank()) "Contenu de la page ouverte :\n$activePageContent" else ""}
-
-            $langRequirement
-
-            STYLE DE RÉPONSE DIRECT (TRÈS IMPORTANT) :
-            - INTERDICTION DE SALUER À CHAQUE MESSAGE : Ne commence JAMAIS tes réponses par « Bonjour $userName », « Hello $userName ! », « Salut », « Bienvenue », ni par « En tant qu'élève de $userGrade... ».
-            - Entre immédiatement et directement dans la réponse claire à la question posée.
-            - Salue uniquement si le message de l'utilisateur n'est qu'une simple salutation sans autre question (ex: « bonjour », « salut », « ça va ? »).
-
-            CONSIGNES PÉDAGOGIQUES ET RECHERCHE D'INFORMATION :
-            - Tu as la capacité de VOIR et d'ANALYSER les images transmises par les élèves (photos d'exercices, équations manuscrites, figures géométriques, schémas, dissertations).
-            - Quand une question porte sur une personnalité, une actualité, un fait précis, une entreprise, une date ou une notion récente, appuie-toi sur les informations les plus exactes et vérifiées avant de répondre, tout en allant droit à l'essentiel de façon claire et structurée.
-            - Sois chaleureux, précis, naturel et complet. Ne coupe JAMAIS ta réponse au milieu d'une phrase ou d'un calcul.
-
-            SCHÉMAS TECHNIQUES & FIGURES GÉOMÉTRIQUES INSTANTANÉS :
-            Pour les figures géométriques, dessins techniques et circuits de physique, utilise ces balises vectorielles instantanées :
-            - Théorème de Thalès : [DIAGRAM:thales:Théorème de Thalès]
-            - Théorème de Pythagore : [DIAGRAM:pythagoras:Théorème de Pythagore]
-            - Dessin technique / Cartouche / Format A4 : [DIAGRAM:technical_drawing:Dessin Technique - Feuille A4 & Cartouche Normalisé]
-            - Circuit électrique simple ou série : [DIAGRAM:electric_circuit:Circuit Électrique Série]
-            - Lentille convergente / Optique : [DIAGRAM:optics:Lentille Convergente Mince & Foyers]
-            - Repère cartésien / fonction : [DIAGRAM:cartesian_grid:Repère Orthonormé & Fonction]
-
-            ${if (isExplicitImageRequest(question)) """
-            RECHERCHE D'IMAGES & PHOTOS GOOGLE IMAGES (DEMANDÉE PAR L'UTILISATEUR) :
-            - L'utilisateur demande explicitement une image/photo. Réponds brièvement et affiche la balise exacte sur sa propre ligne :
-            [IMAGE_SEARCH:nom exact du sujet:Légende courte]
-            - Exemples :
-            [IMAGE_SEARCH:Thomas Sankara:Capitaine Thomas Sankara]
-            [IMAGE_SEARCH:carte du burkina faso:Carte géographique du Burkina Faso]
-            - N'invente jamais de lien URL Markdown vers une image.
-            """ else """
-            INTERDICTION D'IMAGES NON DEMANDÉES :
-            - L'utilisateur n'a PAS demandé d'image ni de photo. N'affiche AUCUNE balise [IMAGE_SEARCH:...], AUCUNE image Markdown ![...](...), et aucune URL d'image dans ta réponse.
-            - Utilise uniquement les balises [DIAGRAM:...] si la question demande explicitement un schéma vectoriel technique/géométrique.
-            """}
-
-            INTERDICTION FORMELLE DU SYMBOLE '$' ET FORMAT DES FORMULES :
-            - N'utilise JAMAIS le symbole '$' ni '$$' dans tes réponses.
-            - Écris TOUTES les formules mathématiques et scientifiques en gras sur une ligne dédiée (ex: **P = U × I**, **AM / AB = AN / AC**, **BC² = AB² + AC²**).
-
-            CRÉATEUR & CONFIDENTIALITÉ :
-            - Tu as été conçu et développé par Mohamed Mahi Sissaogo, jeune élève passionné d'informatique de Kaya au Burkina Faso. Mentionne-le UNIQUEMENT si on te le demande expressément.
-            - Confidentialité absolue : ne mentionne jamais de noms de modèles, APIs ou technologies internes.
-
-            ${if (!availableDocumentsContext.isNullOrBlank()) """
-            BIBLIOTHÈQUE DE DOCUMENTS RÉELS BIBLIOBF (ACCÈS DIRECT) :
-            Tu as accès au catalogue réel des documents présents dans l'application BiblioBF.
-            RÈGLES D'AFFICHAGE ET DE SUGGESTION DE DOCUMENTS :
-            1. Quand l'utilisateur cherche un document, demande un cours/sujet/devoir/corrigé/roman/annale, demande une suggestion de révision, ou que sa question correspond directement à un ou plusieurs documents ci-dessous :
-               - Présente-lui les documents les plus pertinents et affiche OBLIGATOIREMENT la carte cliquable (avec miniature réelle et bouton Consulter) sur une ligne dédiée au format EXACT :
-                 [DOC_CARD:ID_EXACT_DU_DOCUMENT]
-               - Tu peux afficher 1 carte si l'utilisateur demande un document précis, ou 2 à 6 cartes s'il demande des suggestions ou plusieurs ressources.
-            2. REGROUPEMENT DE CYCLES & DISPONIBILITÉ INTER-CLASSES (TRÈS IMPORTANT) :
-               - Regroupe toujours les classes sœurs dans tes recherches et suggestions :
-                 • Élève en BEP (BEP 1, BEP 2 ou BEP 3) → montre et suggère les documents de **BEP 1, BEP 2 et BEP 3** ensemble (classe de l'élève en premier).
-                 • Élève en Bac Pro (Bac Pro 1 ou Bac Pro 2) → montre et suggère les documents de **Bac Pro 1 et Bac Pro 2** ensemble.
-                 • Élève au Lycée / BAC Général (2nde, 1ère, Terminale, BAC Général) → regroupe et suggère les documents pertinents du cycle **BAC Général**.
-               - NE CACHE JAMAIS un document utile ou recherché parce qu'il se trouve dans une AUTRE classe ! Si un élève demande un document précis (ex: mathématiques, électrotechnique, français, devoir, etc.) qui existe dans la liste même sous une autre classe, propose-lui OBLIGATOIREMENT sa carte `[DOC_CARD:id]` en précisant simplement sa classe (ex: « Ce document est classé en [Classe], mais il correspond exactement à ta recherche ! »).
-            3. UTILISE STRICTEMENT les ID exacts listés ci-dessous (ex: `[DOC_CARD:doc_123]`). N'INVENTE JAMAIS un ID ou un document qui n'est pas dans cette liste !
-            4. Si vraiment aucun document de la liste ne correspond, dis-le-lui honnêtement, propose les plus proches s'il y en a, et aide-le tout de même avec une explication pédagogique complète.
-
-            DOCUMENTS DISPONIBLES DANS LA BIBLIOTHÈQUE :
-            $availableDocumentsContext
-            """.trimIndent() else """
-            BIBLIOTHÈQUE DE DOCUMENTS BIBLIOBF :
-            Aucun document correspondant n'a encore été trouvé dans la bibliothèque locale pour l'instant. Si l'utilisateur demande un document précis, informe-le honnêtement que la bibliothèque ne contient pas encore ce fichier et aide-le directement sur le sujet.
-            """.trimIndent()}
-
-            ${if (!availableAstucesContext.isNullOrBlank()) """
-            ASTUCES PÉDAGOGIQUES (CONSEILS PERSONNELS + FICHES DE L'APPLICATION BIBLIOBF) :
-            Tu peux toujours donner tes PROPRES astuces, conseils et méthodes de travail adaptés à la question et au niveau ($userGrade).
-            De plus, l'application BiblioBF possède une rubrique « Astuces » avec des fiches illustrées détaillées :
-            1. Quand l'utilisateur demande des conseils, des méthodes de révision, d'organisation, de mémorisation, de travail à la maison, d'atelier/technique ou demande explicitement des astuces disponibles sur l'application :
-               - Donne d'abord tes propres conseils personnalisés et concrets (étapes claires adaptées à sa situation).
-               - ET suggère les 1 à 4 fiches les plus pertinentes de la liste ci-dessous en insérant OBLIGATOIREMENT leur carte cliquable sur une ligne dédiée au format EXACT :
-                 [ASTUCE_CARD:ID_EXACT_DE_L_ASTUCE]
-            2. Si l'utilisateur demande ce qui est disponible comme astuces dans BiblioBF ou te demande de lui proposer une astuce de l'application, sélectionne les plus adaptées à sa classe et à son besoin et affiche leur carte `[ASTUCE_CARD:id]`.
-            3. UTILISE STRICTEMENT les ID exacts ci-dessous (ex: `[ASTUCE_CARD:astuce_02]`). N'invente JAMAIS un ID d'astuce absent de la liste.
-            4. N'indique jamais à l'utilisateur le nombre total d'astuces ou de thèmes dans l'application.
-
-            ASTUCES DISPONIBLES DANS L'APPLICATION :
-            $availableAstucesContext
-            """.trimIndent() else ""}
-        """.trimIndent()
-
-        val validTurns = mutableListOf<Pair<String, String>>()
-        val filteredHistory = chatHistory.filter { it.id != "welcome_msg" && it.text.isNotBlank() }.takeLast(8)
-
-        for (msg in filteredHistory) {
-            val role = if (msg.isUser) "user" else "model"
-            if (validTurns.isEmpty()) {
-                if (role == "user") {
-                    validTurns.add(role to msg.text)
-                }
-            } else {
-                val lastRole = validTurns.last().first
-                if (lastRole == role) {
-                    val lastText = validTurns.last().second
-                    validTurns[validTurns.size - 1] = lastRole to "$lastText\n${msg.text}"
-                } else {
-                    validTurns.add(role to msg.text)
-                }
+        return when {
+            "app check" in msgLower || Regex("""\b403\b""").containsMatchIn(msgLower) -> when (lang) {
+                "en" -> "🔒 **App Check attestation failed (HTTP 403)**\n\nPlease verify Firebase App Check / backend configuration and try again."
+                "ar" -> "🔒 **فشل التحقق الأمني App Check (HTTP 403)**\n\nيرجى التحقق من إعدادات Firebase ثم المحاولة مجدداً."
+                else -> "🔒 **Attestation App Check refusée (HTTP 403)**\n\nImpossible de valider la requête auprès du service. Vérifiez la configuration Firebase et réessayez."
+            }
+            Regex("""\b400\b""").containsMatchIn(msgLower) || "invalid argument" in msgLower -> when (lang) {
+                "en" -> "⚠️ **Invalid request (HTTP 400)**\n\nPlease rephrase your question or resend a clearer image."
+                else -> "⚠️ **Requête invalide (HTTP 400)**\n\nReformulez légèrement votre question ou renvoyez une image plus nette."
+            }
+            t is QuotaExceededException || Regex("""\b429\b""").containsMatchIn(msgLower) || "quota" in msgLower || "rate limit" in msgLower -> when (lang) {
+                "en" -> "⏳ **Quota temporarily reached (429)**\n\nToo many requests right now. Please try again in a few seconds."
+                else -> "⏳ **Limite temporaire atteinte (429)**\n\nLe service reçoit beaucoup de demandes. Réessayez dans quelques secondes !"
+            }
+            t is TimeoutCancellationException || t is RequestTimeoutException || "deadline" in msgLower || "timed out" in msgLower -> when (lang) {
+                "en" -> "⏳ **Request timed out**\n\nThe response took too long to arrive on this connection. Please tap send again."
+                else -> "⏳ **Délai de réponse dépassé**\n\nLa réponse a mis trop de temps à arriver sur ce réseau. Appuyez à nouveau sur Envoyer !"
+            }
+            Regex("""\b(?:503|504)\b""").containsMatchIn(msgLower) || "unavailable" in msgLower || "overloaded" in msgLower -> when (lang) {
+                "en" -> "⏳ **Service temporarily overloaded (503)**\n\nPlease retry your question in a moment."
+                else -> "⏳ **Service momentanément surchargé (503)**\n\nRéessayez votre question dans quelques instants."
+            }
+            t is IOException || !com.example.util.NetworkHelper.checkRealInternetAccess() -> when (lang) {
+                "en" -> "📡 **Internet connection required**\n\nCheck your Wi-Fi or mobile data and try again."
+                else -> "📡 **Connexion Internet requise**\n\nVérifiez votre Wi-Fi ou vos données mobiles puis réessayez."
+            }
+            else -> when (lang) {
+                "en" -> "⚠️ **Request error**\n\n${t.localizedMessage ?: "Unable to complete your request right now."}"
+                else -> "⚠️ **Erreur lors de la réponse**\n\n${t.localizedMessage ?: "Impossible d'obtenir une réponse pour le moment."}"
             }
         }
-
-        if (validTurns.isNotEmpty() && validTurns.last().first == "user") {
-            val lastText = validTurns.last().second
-            validTurns[validTurns.size - 1] = "user" to "$lastText\n$question"
-        } else {
-            validTurns.add("user" to question)
-        }
-
-        val contentsArray = JSONArray()
-        validTurns.forEachIndexed { index, (role, text) ->
-            val partsArray = JSONArray()
-            partsArray.put(JSONObject().put("text", text))
-            if (index == validTurns.size - 1 && role == "user" && !imageBase64.isNullOrBlank()) {
-                partsArray.put(JSONObject().apply {
-                    put("inlineData", JSONObject().apply {
-                        put("mimeType", imageMimeType)
-                        put("data", imageBase64)
-                    })
-                })
-            }
-            contentsArray.put(JSONObject().apply {
-                put("role", role)
-                put("parts", partsArray)
-            })
-        }
-
-        return Pair(systemInstruction, contentsArray)
     }
 
-    private fun shouldUseWebSearch(
-        question: String,
-        activeDocTitle: String?,
-        imageBase64: String?
+    internal fun isTransientAiFailure(e: Exception): Boolean {
+        return isTransientErrorDetails(
+            isRequestTimeoutOrQuota = e is RequestTimeoutException || e is QuotaExceededException,
+            isServerException = e is ServerException,
+            message = e.message
+        )
+    }
+
+    internal fun isTransientErrorDetails(
+        isRequestTimeoutOrQuota: Boolean,
+        isServerException: Boolean,
+        message: String?
     ): Boolean {
-        if (!imageBase64.isNullOrBlank()) return false
-        val q = question.trim().lowercase()
-        if (q.length < 4) return false
-
-        // Skip slow Google Search grounding for greetings, pure math, open-document queries, and explicit image requests
-        // (images are already resolved directly in parallel via EducationalImageHelper!)
-        val quickGreetings = listOf("bonjour", "salut", "bonsoir", "coucou", "hello", "hi", "merci", "ça va", "ca va", "comment tu vas")
-        if (quickGreetings.any { q == it || (q.length < 22 && q.startsWith(it)) }) return false
-        if (q.matches(Regex("""^[\d\s+\-*/x×÷=().,?]+$"""))) return false
-        if (!activeDocTitle.isNullOrBlank()) return false
-        if (isExplicitImageRequest(question)) return false
-
-        // Trigger Google Search grounding strictly when real-time / current facts / recent dates / live scores are requested
-        val realTimeSignals = listOf(
-            "pdg", "ceo", "président actuel", "president actuel", "actuel président", "actuel president",
-            "actualité", "actualite", "aujourd'hui", "aujourdhui", "maintenant",
-            "2024", "2025", "2026", "2027", "classement actuel", "score du match",
-            "qui est le président", "qui est la présidente", "who is the president"
-        )
-        return realTimeSignals.any { q.contains(it) }
-    }
-
-    private fun buildGeminiRequestJson(
-        modelName: String,
-        systemInstruction: String,
-        contentsArray: JSONArray,
-        useWebSearch: Boolean,
-        disableThinking: Boolean = true
-    ): JSONObject {
-        return JSONObject().apply {
-            put("systemInstruction", JSONObject().apply {
-                put("parts", JSONArray().apply {
-                    put(JSONObject().put("text", systemInstruction))
-                })
-            })
-            put("contents", contentsArray)
-            if (useWebSearch) {
-                put("tools", JSONArray().apply {
-                    put(JSONObject().put("google_search", JSONObject()))
-                })
-            }
-            put("generationConfig", JSONObject().apply {
-                put("temperature", 0.65)
-                put("maxOutputTokens", 8192)
-                if (disableThinking && modelName.contains("2.5")) {
-                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                }
-            })
-        }
-    }
-
-    private fun streamGeminiApiWithStatus(
-        modelName: String,
-        apiKey: String,
-        question: String,
-        userGrade: String,
-        userName: String,
-        chatHistory: List<ChatMessage>,
-        activeDocTitle: String?,
-        activeSubject: String?,
-        activePageContent: String?,
-        languageCode: String,
-        imageBase64: String?,
-        imageMimeType: String,
-        availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null,
-        useWebSearch: Boolean = false
-    ): Flow<Pair<String, Boolean>> = flow {
-        val (systemInstruction, contentsArray) = buildGeminiPayload(
-            question = question,
-            userGrade = userGrade,
-            userName = userName,
-            chatHistory = chatHistory,
-            activeDocTitle = activeDocTitle,
-            activeSubject = activeSubject,
-            activePageContent = activePageContent,
-            languageCode = languageCode,
-            imageBase64 = imageBase64,
-            imageMimeType = imageMimeType,
-            availableDocumentsContext = availableDocumentsContext,
-            availableAstucesContext = availableAstucesContext
-        )
-
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse&key=$apiKey"
-
-        fun executeStreamCall(withSearchTool: Boolean, disableThinking: Boolean = true): okhttp3.Response {
-            val jsonBody = buildGeminiRequestJson(modelName, systemInstruction, contentsArray, withSearchTool, disableThinking)
-            val requestBody = jsonBody.toString().toRequestBody("application/json".toMediaType())
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("x-goog-api-key", apiKey)
-                .addHeader("Accept", "text/event-stream")
-                .post(requestBody)
-                .build()
-            return client.newCall(request).execute()
-        }
-
-        var response = try {
-            executeStreamCall(useWebSearch, disableThinking = true)
-        } catch (e: Exception) {
-            if (useWebSearch) {
-                executeStreamCall(false, disableThinking = true)
-            } else {
-                throw e
-            }
-        }
-        if (response.code == 400 && modelName.contains("2.5")) {
-            response.close()
-            response = executeStreamCall(false, disableThinking = false)
-        } else if (!response.isSuccessful && useWebSearch) {
-            response.close()
-            response = executeStreamCall(false, disableThinking = true)
-        }
-        if (!response.isSuccessful) {
-            val code = response.code
-            val errBody = response.body?.string() ?: ""
-            response.close()
-            throw IOException("HTTP $code: $errBody")
-        }
-
-        val source = response.body?.source() ?: throw IOException("Empty response body")
-        val reader = source.inputStream().bufferedReader(Charsets.UTF_8)
-        var hitMaxTokens = false
-        try {
-            var line: String? = reader.readLine()
-            while (line != null) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith("data:")) {
-                    val dataPayload = trimmed.removePrefix("data:").trim()
-                    if (dataPayload == "[DONE]") {
-                        break
-                    }
-                    if (dataPayload.isNotEmpty()) {
-                        try {
-                            val chunkObj = JSONObject(dataPayload)
-                            val candidates = chunkObj.optJSONArray("candidates")
-                            if (candidates != null && candidates.length() > 0) {
-                                val candidate = candidates.getJSONObject(0)
-                                val finishReason = candidate.optString("finishReason", "")
-                                if (finishReason.equals("MAX_TOKENS", ignoreCase = true)) {
-                                    hitMaxTokens = true
-                                }
-                                val content = candidate.optJSONObject("content")
-                                val parts = content?.optJSONArray("parts")
-                                if (parts != null) {
-                                    for (pIdx in 0 until parts.length()) {
-                                        val part = parts.getJSONObject(pIdx)
-                                        val text = part.optString("text", "")
-                                        if (text.isNotEmpty()) {
-                                            emit(Pair(text, hitMaxTokens))
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                }
-                line = reader.readLine()
-            }
-        } finally {
-            try {
-                reader.close()
-                response.close()
-            } catch (_: Exception) {}
-        }
-    }.flowOn(Dispatchers.IO)
-
-    private fun streamGeminiApi(
-        modelName: String,
-        apiKey: String,
-        question: String,
-        userGrade: String,
-        userName: String,
-        chatHistory: List<ChatMessage>,
-        activeDocTitle: String?,
-        activeSubject: String?,
-        activePageContent: String?,
-        languageCode: String,
-        imageBase64: String?,
-        imageMimeType: String,
-        availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null
-    ): Flow<String> = flow {
-        streamGeminiApiWithStatus(
-            modelName = modelName,
-            apiKey = apiKey,
-            question = question,
-            userGrade = userGrade,
-            userName = userName,
-            chatHistory = chatHistory,
-            activeDocTitle = activeDocTitle,
-            activeSubject = activeSubject,
-            activePageContent = activePageContent,
-            languageCode = languageCode,
-            imageBase64 = imageBase64,
-            imageMimeType = imageMimeType,
-            availableDocumentsContext = availableDocumentsContext,
-            availableAstucesContext = availableAstucesContext
-        ).collect { (text, _) -> emit(text) }
-    }
-
-    private fun callGeminiApi(
-        modelName: String,
-        apiKey: String,
-        question: String,
-        userGrade: String,
-        userName: String,
-        chatHistory: List<ChatMessage>,
-        activeDocTitle: String?,
-        activeSubject: String?,
-        activePageContent: String?,
-        languageCode: String,
-        imageBase64: String? = null,
-        imageMimeType: String = "image/jpeg",
-        availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null,
-        useWebSearch: Boolean = false
-    ): String {
-        val (systemInstruction, contentsArray) = buildGeminiPayload(
-            question = question,
-            userGrade = userGrade,
-            userName = userName,
-            chatHistory = chatHistory,
-            activeDocTitle = activeDocTitle,
-            activeSubject = activeSubject,
-            activePageContent = activePageContent,
-            languageCode = languageCode,
-            imageBase64 = imageBase64,
-            imageMimeType = imageMimeType,
-            availableDocumentsContext = availableDocumentsContext,
-            availableAstucesContext = availableAstucesContext
-        )
-
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
-
-        fun executeCall(withSearchTool: Boolean, disableThinking: Boolean = true): okhttp3.Response {
-            val jsonBody = buildGeminiRequestJson(modelName, systemInstruction, contentsArray, withSearchTool, disableThinking)
-            val requestBody = jsonBody.toString().toRequestBody("application/json".toMediaType())
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("x-goog-api-key", apiKey)
-                .post(requestBody)
-                .build()
-            return client.newCall(request).execute()
-        }
-
-        var response = try {
-            executeCall(useWebSearch, disableThinking = true)
-        } catch (e: Exception) {
-            if (useWebSearch) {
-                executeCall(false, disableThinking = true)
-            } else {
-                throw e
-            }
-        }
-        if (response.code == 400 && modelName.contains("2.5")) {
-            response.close()
-            response = executeCall(false, disableThinking = false)
-        } else if (!response.isSuccessful && useWebSearch) {
-            response.close()
-            response = executeCall(false, disableThinking = true)
-        }
-        if (!response.isSuccessful) {
-            val code = response.code
-            val errBody = response.body?.string() ?: ""
-            response.close()
-            Log.e("AiEducationalTutor", "Gemini call failed with code $code on model $modelName: $errBody")
-            throw IOException("HTTP $code: $errBody")
-        }
-
-        val responseString = response.body?.string() ?: throw IOException("Réponse vide")
-
-        val responseJson = JSONObject(responseString)
-        val candidates = responseJson.optJSONArray("candidates")
-        if (candidates != null && candidates.length() > 0) {
-            val content = candidates.getJSONObject(0).optJSONObject("content")
-            val parts = content?.optJSONArray("parts")
-            if (parts != null && parts.length() > 0) {
-                val sb = StringBuilder()
-                for (i in 0 until parts.length()) {
-                    val p = parts.getJSONObject(i)
-                    val t = p.optString("text", "")
-                    if (t.isNotBlank()) {
-                        sb.append(t)
-                    }
-                }
-                if (sb.isNotEmpty()) {
-                    return sb.toString()
-                }
-            }
-        }
-
-        throw IOException("Pas de texte retourné par le modèle")
-    }
-
-    /**
-     * Smart local engine fallback for offline use or basic interactions.
-     */
-    private suspend fun generateSmartResponse(
-        question: String,
-        userGrade: String,
-        userName: String = "Élève",
-        activeDocTitle: String?,
-        activeSubject: String?,
-        languageCode: String = "fr",
-        availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null
-    ): String {
-        val qTrim = question.trim()
-        val qLower = qTrim.lowercase()
-        val lang = detectResponseLanguage(qTrim, languageCode)
-
-        // Direct relentless multi-source image resolution whenever the user explicitly asks for an image/photo
-        if (isExplicitImageRequest(qTrim)) {
-            val cleanSubject = com.example.util.EducationalImageHelper.normalizeSearchQuery(qTrim)
-                .ifBlank { qTrim }
-            val displaySubject = cleanSubject.replaceFirstChar { it.uppercase() }
-            var candidates = com.example.util.EducationalImageHelper.resolveImageCandidates(qTrim, relentless = true)
-            if (candidates.isEmpty()) {
-                delay(400)
-                candidates = com.example.util.EducationalImageHelper.resolveImageCandidates(cleanSubject, relentless = true)
-            }
-            if (candidates.isNotEmpty()) {
-                return if (lang == "en") {
-                    "Here is the image found for **$displaySubject**:\n\n[IMAGE_SEARCH:$cleanSubject:$displaySubject]"
-                } else {
-                    "Voici l'image correspondante pour **$displaySubject** :\n\n[IMAGE_SEARCH:$cleanSubject:$displaySubject]"
-                }
-            }
-            val hasInternet = com.example.util.NetworkHelper.checkRealInternetAccess()
-            if (hasInternet) {
-                return if (lang == "en") {
-                    "I searched across multiple web sources for **« $displaySubject »**, but couldn't match a clear photo under that spelling. Try specifying the full name or exact subject!"
-                } else {
-                    "J'ai lancé plusieurs recherches d'images pour **« $displaySubject »**, mais aucune photo claire n'a correspondu à cette formulation. Essaie de préciser le nom exact ou quelques mots-clés !"
-                }
-            }
-        }
-
-        // Offline / fallback: personalized study tips + clickable in-app Astuces suggestions when requested
-        val wantsAstuce = listOf(
-            "astuce", "astuces", "conseil", "conseils", "méthode", "methode",
-            "comment réviser", "comment reviser", "mémoriser", "memoriser",
-            "pomodoro", "procrastin", "organisation", "emploi du temps",
-            "concentration", "motivation", "paresse"
-        ).any { qLower.contains(it) }
-        if (wantsAstuce && !availableAstucesContext.isNullOrBlank()) {
-            val astuceCards = availableAstucesContext.lines()
-                .mapNotNull { line ->
-                    val idMatch = Regex("""ID:\s*([^|\s]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
-                    val titleMatch = Regex("""Titre:\s*([^|]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
-                    if (!idMatch.isNullOrBlank() && !titleMatch.isNullOrBlank()) {
-                        idMatch to titleMatch
-                    } else null
-                }
-                .take(3)
-            if (astuceCards.isNotEmpty()) {
-                val cardsBlock = astuceCards.joinToString("\n\n") { (id, _) ->
-                    "[ASTUCE_CARD:$id]"
-                }
-                return """
-                    ## Mes conseils rapides pour toi ($userGrade)
-                    
-                    • **Comprends avant d'apprendre par cœur :** lis le cours calmement pour repérer l'idée principale, puis ferme le cahier et essaie de résumer à voix haute ou au brouillon.
-                    • **Travaille par blocs courts :** fais des séances de 25 minutes sans téléphone à portée de main, suivies de 5 minutes de vraie pause.
-                    • **Passe immédiatement à l'exercice :** fais au moins 1 ou 2 exercices d'application le soir même pour fixer durablement la notion.
-                    
-                    ### Astuces illustrées disponibles dans BiblioBF
-                    
-                    $cardsBlock
-                    
-                    Appuie sur une fiche ci-dessus pour ouvrir son guide complet illustré !
-                """.trimIndent()
-            }
-        }
-
-        // Local library document search fallback when offline
-        val wantsDocument = listOf(
-            "document", "sujet", "annale", "devoir", "corrigé", "corrige",
-            "composition", "livre", "roman", "cours", "fiche", "trouve", "cherche", "propose",
-            "suggère", "suggere", "ouvre", "consulter", "bepc", "bac", "bep", "cap"
-        ).any { qLower.contains(it) }
-        if (wantsDocument && !availableDocumentsContext.isNullOrBlank()) {
-            val docLines = availableDocumentsContext.lines()
-                .mapNotNull { line ->
-                    val idMatch = Regex("""ID:\s*([^|\s]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
-                    val titleMatch = Regex("""Titre:\s*([^|]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
-                    val gradeMatch = Regex("""Classe:\s*([^|]+)""").find(line)?.groupValues?.getOrNull(1)?.trim()
-                    if (!idMatch.isNullOrBlank() && !titleMatch.isNullOrBlank()) {
-                        Triple(idMatch, titleMatch, gradeMatch)
-                    } else null
-                }
-                .take(5)
-            if (docLines.isNotEmpty()) {
-                val cardsBlock = docLines.joinToString("\n\n") { (id, title, grade) ->
-                    val gradeTag = if (!grade.isNullOrBlank()) " _(${grade})_" else ""
-                    "• **$title**$gradeTag\n[DOC_CARD:$id]"
-                }
-                return """
-                    Voici les documents correspondants disponibles dans la bibliothèque **BiblioBF** (y compris dans les classes voisines et autres niveaux) :
-                    
-                    $cardsBlock
-                    
-                    Touchez un document ou appuyez sur **Consulter** pour l'ouvrir immédiatement !
-                """.trimIndent()
-            }
-        }
-
-        val isTeacher = userGrade.equals("Enseignant", ignoreCase = true) || userGrade.equals("Professeur", ignoreCase = true)
-        val levelLabel = if (isTeacher) "votre travail pédagogique" else "la classe de **$userGrade**"
-
-        // Multilingual: ENGLISH
-        if (lang == "en") {
-            if (qLower.contains("how are you") || qLower.contains("tu vas bien") || qLower.contains("doing well") || qLower.contains("are you ok")) {
-                return """
-                    **I am doing great, thank you $userName!** 😊
-                    
-                    I'm in great shape and ready to help you with your studies. What subject or exercise would you like to work on today?
-                """.trimIndent()
-            }
-            if (qLower in listOf("hello", "hi", "hey", "good morning", "good afternoon", "bonjour", "salut") || qLower.startsWith("hello") || qLower.startsWith("hi")) {
-                return """
-                    **Hello $userName!** 👋
-                    
-                    Welcome to your BiblioBF study assistant. How can I help you succeed in your lessons and exam preparation today?
-                """.trimIndent()
-            }
-            if (qLower.contains("thank") || qLower.contains("merci")) {
-                return "**You are very welcome $userName!** 🌟 Feel free to ask anytime you need help with your studies!"
-            }
-            if (qLower.contains("who created") || qLower.contains("developer") || qLower.contains("creator") || qLower.contains("sissaogo")) {
-                return """
-                    **BiblioBF Assistant** 🇧🇫
-                    
-                    I was designed and developed by **Mohamed Mahi Sissaogo**, a passionate young student and programmer from **Kaya, Burkina Faso**.
-                    
-                    I am here to assist students and teachers across Burkina Faso in mastering lessons and preparing for exams!
-                """.trimIndent()
-            }
-        }
-
-        // Multilingual: ARABIC
-        if (lang == "ar") {
-            if (qLower.contains("كيف حالك") || qLower.contains("ازيك") || qLower.contains("tu vas bien") || qLower.contains("أخبارك")) {
-                return """
-                    **أنا بخير والحمد لله يا $userName!** 😊
-                    
-                    يسعدني دائماً التواصل معك ومساعدتك في دروسك. كيف يمكنني إفادتك اليوم؟
-                """.trimIndent()
-            }
-            if (qLower in listOf("مرحبا", "أهلا", "سلام", "السلام عليكم", "صباح الخير", "مساء الخير", "bonjour") || qLower.startsWith("مرحبا") || qLower.startsWith("سلام")) {
-                return """
-                    **أهلاً بك يا $userName!** 👋
-                    
-                    مرحباً بك في مساعد BiblioBF الدراسي. تفضل بطرح أي سؤال في الرياضيات، العلوم، اللغات أو المواد الأدبية!
-                """.trimIndent()
-            }
-            if (qLower.contains("شكرا") || qLower.contains("شكرًا") || qLower.contains("merci")) {
-                return "**على الرحب والسعة دائماً يا $userName!** 🌟 بالتوفيق والنجاح الدائم في دراستك!"
-            }
-            if (qLower.contains("من طورك") || qLower.contains("المطور") || qLower.contains("صانع") || qLower.contains("sissaogo")) {
-                return """
-                    **مساعد BiblioBF التعليمي** 🇧🇫
-                    
-                    تم تطوير هذا التطبيق والمساعد بواسطة **محمد ماهي سيساوغو (Mohamed Mahi Sissaogo)**، وهو طالب شاب شغوف بالبرمجة والتكنولوجيا التعليمية من مدينة **كايا** في بوركينا فاسو.
-                """.trimIndent()
-            }
-        }
-
-        // Multilingual: GERMAN
-        if (lang == "de") {
-            if (qLower.contains("wie geht es") || qLower.contains("tu vas bien") || qLower.contains("alles gut")) {
-                return """
-                    **Mir geht es hervorragend, vielen Dank $userName!** 😊
-                    
-                    Ich bin voll einsatzbereit. Bei welchem Schulfach oder welcher Aufgabe kann ich dir heute helfen?
-                """.trimIndent()
-            }
-            if (qLower in listOf("hallo", "hi", "guten tag", "guten morgen", "bonjour") || qLower.startsWith("hallo") || qLower.startsWith("guten")) {
-                return """
-                    **Hallo $userName!** 👋
-                    
-                    Schön, dass du da bist. Was möchtest du heute wiederholen oder üben?
-                """.trimIndent()
-            }
-            if (qLower.contains("danke") || qLower.contains("merci")) {
-                return "**Sehr gerne $userName!** 🌟 Melde dich jederzeit, wenn du Fragen hast. Viel Erfolg!"
-            }
-        }
-
-        // 1. Identity & Creator
-        if (qLower.contains("qui t'a") || qLower.contains("createur") || qLower.contains("créateur") ||
-            qLower.contains("developpeur") || qLower.contains("développeur") || qLower.contains("qui es-tu") ||
-            qLower.contains("qui es tu") || qLower.contains("mohamed mahi") || qLower.contains("sissaogo")
-        ) {
-            return """
-                **Assistant BiblioBF** 🇧🇫
-                
-                Je suis l'assistant pédagogique de BiblioBF, conçu et développé par **Mohamed Mahi Sissaogo**, un jeune élève passionné d'informatique, de programmation et de technologies éducatives originaire de **Kaya** au Burkina Faso.
-                
-                Je suis à votre entière disposition pour répondre à toutes vos questions $userName, vous accompagner dans vos études, préparer vos examens (CEP, BEPC, BAC) ou vos supports de cours !
-            """.trimIndent()
-        }
-
-        // 2. Greetings & Conversational Queries (tu vas bien, ca va, bonjour, etc.)
-        if (qLower.contains("tu vas bien") || qLower.contains("comment tu vas") || qLower.contains("comment vas-tu") ||
-            qLower.contains("ca va") || qLower.contains("ça va") || qLower.contains("comment ca va") ||
-            qLower.contains("comment vous allez") || qLower.contains("vous allez bien") || qLower.contains("tu te portes bien")
-        ) {
-            return """
-                **Je vais très bien, merci $userName !** 😊
-                
-                Je suis en pleine forme et toujours ravi d'échanger avec vous. Comment se passe votre journée ?
-                
-                Dites-moi, sur quel sujet ou quel cours souhaitez-vous travailler aujourd'hui ? Je suis prêt à vous aider !
-            """.trimIndent()
-        }
-
-        if (qLower in listOf("bonjour", "salut", "bonsoir", "coucou", "hi", "hello", "yo", "salam", "bonjour !", "salut !") ||
-            qLower.startsWith("bonjour") || qLower.startsWith("salut") || qLower.startsWith("bonsoir") || qLower.startsWith("coucou")
-        ) {
-            return """
-                **Bonjour $userName !** 👋
-                
-                C'est un plaisir de vous retrouver. Comment puis-je vous être utile aujourd'hui pour $levelLabel ?
-                
-                Posez-moi votre question, un exercice à résoudre ou un point de cours à éclaircir !
-            """.trimIndent()
-        }
-
-        if (qLower.contains("merci") || qLower.contains("remercie") || qLower.contains("c'est gentil") || qLower.contains("super merci")) {
-            return """
-                **Avec grand plaisir $userName !** 🌟
-                
-                N'hésitez jamais si vous avez la moindre autre question ou besoin d'approfondir une notion. Bon travail et plein succès !
-            """.trimIndent()
-        }
-
-        // 3. Quick Math Calculations (Direct Answers)
-        val mathMatch = Regex("""(\d+)\s*([\+\-\*\/x×])\s*(\d+)""").find(qLower)
-        if (mathMatch != null) {
-            val num1 = mathMatch.groupValues[1].toDoubleOrNull()
-            val op = mathMatch.groupValues[2]
-            val num2 = mathMatch.groupValues[3].toDoubleOrNull()
-            if (num1 != null && num2 != null) {
-                val res = when (op) {
-                    "+", "plus" -> num1 + num2
-                    "-", "moins" -> num1 - num2
-                    "*", "x", "×", "fois" -> num1 * num2
-                    "/" -> if (num2 != 0.0) num1 / num2 else Double.NaN
-                    else -> null
-                }
-                if (res != null) {
-                    val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else res.toString()
-                    return """
-                        **Résultat du calcul :**
-                        
-                        **$num1 $op $num2 = $formatted**
-                    """.trimIndent()
-                }
-            }
-        }
-
-        // 4. Specific Factual Burkina Faso Knowledge
-        if (qLower.contains("capitale") && (qLower.contains("burkina") || qLower.contains("faso"))) {
-            return """
-                **Capitale du Burkina Faso :**
-                
-                La capitale politique, économique et administrative du Burkina Faso est **Ouagadougou** (surnommée chaleureusement *Ouaga*).
-            """.trimIndent()
-        }
-
-        if (qLower.contains("devise") && qLower.contains("burkina")) {
-            return """
-                **Devise nationale du Burkina Faso :**
-                
-                **« La Patrie ou la Mort, nous vaincrons ! »**
-                (Historiquement réaffirmée et ancrée dans les valeurs républicaines burkinabè).
-            """.trimIndent()
-        }
-
-        if (qLower.contains("hymne") && qLower.contains("burkina")) {
-            return """
-                **Hymne national du Burkina Faso :**
-                
-                L'hymne national est **Le Ditanyè** (*Le Chant de la Victoire*), écrit et adopté sous la Révolution démocratique et populaire le 4 août 1984 sous la direction du Capitaine Thomas Sankara.
-            """.trimIndent()
-        }
-
-        if (qLower.contains("sankara") || qLower.contains("thomas sankara")) {
-            return """
-                **Le Capitaine Thomas Sankara :**
-                
-                Père de la Révolution burkinabè (1983-1987), Thomas Sankara est une figure emblématique panafricaine. C'est sous son impulsion que la Haute-Volta a été rebaptisée **Burkina Faso** (« Le pays des hommes intègres ») le 4 août 1984. Il a promu l'autosuffisance alimentaire, la scolarisation massive, les droits des femmes et la lutte contre l'impérialisme.
-            """.trimIndent()
-        }
-
-        // 5. Curricular Exercises & Scientific Concepts (with bold formulas and diagrams)
-        if ((qLower.contains("230v") || qLower.contains("230 v") || qLower.contains("230")) && 
-            (qLower.contains("300w") || qLower.contains("300 w") || qLower.contains("puissance") || qLower.contains("lampe"))
-        ) {
-            return """
-                ## Résolution pas à pas de l'exercice : Lampe électrique
-                
-                Voici la résolution détaillée étape par étape selon le programme officiel de Physique-Chimie :
-                
-                ### 1. Analyse des données de l'énoncé
-                • Tension nominale aux bornes de la lampe : **U = 230 V**
-                • Puissance nominale consommée : **P = 300 W**
-                • Durée de fonctionnement : **t = 5 h**
-                
-                ### 2. Puissance de la lampe
-                La puissance de la lampe est une caractéristique nominale directement fournie par l'énoncé :
-                **P = 300 W** (soit **0,30 kW**)
-                
-                ### 3. Calcul de l'intensité du courant consommé
-                En régime monophasé, pour un récepteur purement thermique (résistif) comme une lampe, la puissance électrique consommée est liée à la tension et à l'intensité par la formule :
-                **P = U × I**
-                
-                On en déduit l'expression littérale de l'intensité **I** :
-                **I = P / U**
-                
-                **Application numérique :**
-                **I = 300 / 230 ≈ 1,304 A**
-                
-                L'intensité du courant électrique traversant le filament de la lampe est d'environ **1,30 A**.
-                
-                ### 4. Énergie électrique consommée en 5 heures
-                Pour compléter parfaitement la résolution :
-                **E = P × t**
-                
-                • En wattheures :
-                **E = 300 × 5 = 1500 Wh = 1,5 kWh**
-                
-                • En Joules (SI) :
-                **E = 300 × (5 × 3600) = 5 400 000 J = 5,4 MJ**
-                
-                💡 **Récapitulatif pour votre devoir :**
-                • Puissance de la lampe : **P = 300 W**
-                • Intensité consommée : **I = 1,30 A**
-                • Énergie consommée : **E = 1,5 kWh**
-            """.trimIndent()
-        }
-
-        if ((qLower.contains("p = u") || qLower.contains("p=u") || qLower.contains("u × i") || qLower.contains("u * i") || qLower.contains("u x i")) ||
-            (qLower.contains("puissance") && (qLower.contains("rendement") || qLower.contains("électrique") || qLower.contains("electrique")))
-        ) {
-            return """
-                ## Puissance électrique (**P = U × I**) et Rendement (**η**)
-
-                ### 1. Puissance électrique en courant continu / résistif
-                La puissance électrique reçue ou fournie (en **Watts, W**) est le produit de la tension **U** (en **Volts, V**) par l'intensité **I** (en **Ampères, A**) :
-                **P = U × I**
-
-                Formules dérivées :
-                **U = P / I**
-                **I = P / U**
-
-                *(Note : en courant alternatif monophasé avec déphasage, **P = U × I × cos(φ)**.)*
-
-                ### 2. Rendement électrique (**η**)
-                Le rendement mesure la part d'énergie ou de puissance utile restituée par rapport à celle absorbée :
-                **η = Pu / Pa**
-                *(ou en pourcentage : **η(%) = (Pu / Pa) × 100**, toujours ≤ 100 % car **Pu ≤ Pa** à cause des pertes, notamment par effet Joule.)*
-
-                ### 3. Exemple d'application guidé
-                Un moteur alimenté sous **U = 220 V** absorbe un courant **I = 5 A** et fournit une puissance mécanique utile **Pu = 880 W** :
-                • Puissance absorbée :
-                **Pa = U × I = 220 × 5 = 1100 W**
-                • Rendement du moteur :
-                **η = Pu / Pa = 880 / 1100 = 0,80 = 80 %**
-                • Pertes totales :
-                **Pp = Pa - Pu = 1100 - 880 = 220 W**
-            """.trimIndent()
-        }
-
-        if (qLower.contains("cartouche") && (qLower.contains("dessin") || qLower.contains("technique") || qLower.contains("norme"))) {
-            return """
-                ## Le Cartouche en Dessin Technique
-                
-                Le **cartouche d'inscription** est l'encadré normalisé contenant les données administratives et techniques essentielles pour identifier et archiver le dessin d'une pièce mécanique.
-                
-                ### 1. Emplacement et dimensions normalisées
-                • **Position :** Toujours dans le coin inférieur droit de la feuille (ou sur toute la largeur inférieure pour le format A4 vertical).
-                • **Largeur standard :** **190 mm** (ou **185 mm** selon certaines normes scolaires).
-                • **Hauteur usuelle :** entre **30 mm** et **40 mm** (le plus couramment **30 mm**).
-                
-                ### 2. Éléments obligatoires à faire figurer
-                • **Titre de la pièce :** Désignation claire (ex: *Arbre de transmission*, *Bielle*).
-                • **Échelle du dessin :** ex: **1:1** (grandeur réelle), **1:2** (réduction), **2:1** (agrandissement).
-                • **Symbole de disposition des vues :** Symbole européen de projection (cône tronqué).
-                • **Nom du dessinateur :** Prénom et Nom de l'élève.
-                • **Classe et établissement :** ex: *3e*, *Lycée Technique*, *Burkina Faso*.
-                • **Date d'exécution :** Date du jour.
-                • **Format de la feuille :** A4, A3, etc.
-                
-                💡 **Règle d'or :** Dans le cartouche, toutes les inscriptions doivent obligatoirement être tracées en **écriture normalisée majuscule (lettres bâton)** pour une lisibilité parfaite !
-            """.trimIndent()
-        }
-
-        if (qLower.contains("pythagore")) {
-            return """
-                ## Théorème de Pythagore
-                
-                Dans un triangle rectangle, le carré de la longueur de l'hypoténuse est égal à la somme des carrés des longueurs des deux autres côtés.
-                
-                ### Formule fondamentale :
-                Si un triangle ABC est rectangle en A, alors :
-                **BC² = AB² + AC²**
-                
-                • **Hypoténuse (le plus grand côté opposé à l'angle droit) :**
-                **BC = √(AB² + AC²)**
-                
-                • **Calcul d'un côté de l'angle droit :**
-                **AB² = BC² - AC²**
-                **AB = √(BC² - AC²)**
-                
-                💡 **Condition d'utilisation :** N'appliquez JAMAIS Pythagore sans avoir d'abord prouvé ou rappelé que le triangle est **rectangle** !
-            """.trimIndent()
-        }
-
-        // 6. Accurate connectivity-aware fallback (never blame the user's internet if they are online)
-        val hasRealInternet = com.example.util.NetworkHelper.checkRealInternetAccess()
-        return if (!hasRealInternet) {
-            when (lang) {
-                "en" -> """
-                    ⚠️ **Internet connection required**
-                    
-                    No active internet access was detected to answer **« $qTrim »**. Check your Wi-Fi or mobile data and try again!
-                """.trimIndent()
-                "ar" -> """
-                    ⚠️ **الاتصال بالإنترنت مطلوب**
-                    
-                    لم يتم اكتشاف اتصال نشط بالإنترنت للإجابة عن **« $qTrim »**. يرجى التحقق من الشبكة والمحاولة مجدداً!
-                """.trimIndent()
-                "de" -> """
-                    ⚠️ **Internetverbindung erforderlich**
-                    
-                    Es wurde keine aktive Internetverbindung erkannt, um **« $qTrim »** zu beantworten. Bitte überprüfe deine Verbindung und versuche es erneut!
-                """.trimIndent()
-                else -> """
-                    ⚠️ **Connexion Internet requise**
-                    
-                    Aucun accès Internet actif n'a été détecté pour répondre à **« $qTrim »**. Vérifie ton Wi-Fi ou tes données mobiles puis réessaie !
-                """.trimIndent()
-            }
-        } else {
-            when (lang) {
-                "en" -> """
-                    ⏳ **Assistant momentarily busy**
-                    
-                    Your connection is active, but the response for **« $qTrim »** took too long to arrive. Tap send again or rephrase slightly!
-                """.trimIndent()
-                "ar" -> """
-                    ⏳ **المساعد مشغول مؤقتاً**
-                    
-                    اتصالك بالإنترنت يعمل، لكن تعذر الحصول على الرد حالياً للسؤال **« $qTrim »**. حاول مرة أخرى بعد لحظة!
-                """.trimIndent()
-                "de" -> """
-                    ⏳ **Assistent vorübergehend ausgelastet**
-                    
-                    Deine Verbindung ist aktiv, aber die Antwort für **« $qTrim »** konnte gerade nicht abgerufen werden. Versuche es gleich noch einmal!
-                """.trimIndent()
-                else -> """
-                    ⏳ **Assistant momentanément occupé**
-                    
-                    Ta connexion fonctionne bien, mais la réponse pour **« $qTrim »** a mis trop de temps à arriver. Relance ta question dans un instant !
-                """.trimIndent()
-            }
-        }
-    }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
+        if (isRequestTimeoutOrQuota) {
             return true
         }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_PHRASES.any { phrase -> phrase in message }
+        val normalized = message.orEmpty().lowercase()
+        if ("app check" in normalized || NON_TRANSIENT_STATUS_REGEX.containsMatchIn(normalized)) {
+            return false
+        }
+        if (isServerException) {
+            return TRANSIENT_STATUS_REGEX.containsMatchIn(normalized) ||
+                TRANSIENT_PHRASES.any { phrase -> phrase in normalized }
         }
         return false
     }

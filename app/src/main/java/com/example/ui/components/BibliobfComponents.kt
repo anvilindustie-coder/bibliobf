@@ -139,14 +139,15 @@ fun BibliobfBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 600.dp)
                 .height(64.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(10.dp),
             color = if (isDark) Color(0xEE1E293B) else Color(0xF7FFFFFF),
             border = BorderStroke(
                 width = 1.dp,
@@ -157,8 +158,7 @@ fun BibliobfBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceAround,
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val context = LocalContext.current
@@ -176,7 +176,8 @@ fun BibliobfBottomBar(
                         HapticHelper.performClick(context)
                         onNavigate("home")
                     },
-                    testTag = "nav_home"
+                    testTag = "nav_home",
+                    modifier = Modifier.weight(1f)
                 )
 
                 BottomNavGlassItem(
@@ -188,13 +189,15 @@ fun BibliobfBottomBar(
                         HapticHelper.performClick(context)
                         onNavigate("library")
                     },
-                    testTag = "nav_library"
+                    testTag = "nav_library",
+                    modifier = Modifier.weight(1f)
                 )
 
                 // Center Animated Action Button
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .padding(horizontal = 4.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
@@ -212,7 +215,7 @@ fun BibliobfBottomBar(
                         imageVector = Icons.Filled.Add,
                         contentDescription = AppStrings.t("action_share"),
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(23.dp)
                     )
                 }
 
@@ -225,7 +228,8 @@ fun BibliobfBottomBar(
                         HapticHelper.performClick(context)
                         onNavigate("learn")
                     },
-                    testTag = "nav_learn"
+                    testTag = "nav_learn",
+                    modifier = Modifier.weight(1f)
                 )
 
                 BottomNavGlassItem(
@@ -237,7 +241,8 @@ fun BibliobfBottomBar(
                         HapticHelper.performClick(context)
                         onNavigate("profile")
                     },
-                    testTag = "nav_profile"
+                    testTag = "nav_profile",
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -251,7 +256,8 @@ private fun BottomNavGlassItem(
     unselectedIcon: ImageVector,
     isSelected: Boolean,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     val isDark = ThemeState.isDarkMode
 
@@ -259,15 +265,9 @@ private fun BottomNavGlassItem(
 
     // Snappy transitions for instant, lag-free dock navigation
     val scale by animateFloatAsState(
-        targetValue = if (isSelected && !ThemeState.reduceAnimations) 1.12f else 1.0f,
+        targetValue = if (isSelected && !ThemeState.reduceAnimations) 1.10f else 1.0f,
         animationSpec = tween(durationMillis = animDuration),
         label = "tab_scale"
-    )
-
-    val backgroundAlpha by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        animationSpec = tween(durationMillis = animDuration),
-        label = "tab_bg_alpha"
     )
 
     val contentColor by animateColorAsState(
@@ -281,19 +281,19 @@ private fun BottomNavGlassItem(
     )
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxHeight()
-            .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(
                     if (isSelected) {
                         if (isDark) Color(0xFF1E293B) else Color(0xFFEFF6FF)
@@ -318,7 +318,10 @@ private fun BottomNavGlassItem(
             text = title,
             fontSize = 10.sp,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            color = contentColor
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -102,27 +102,21 @@ fun PdfReaderScreen(
         }
     }
 
-    // Fallback de synchronisation si le document n'est pas encore en cache local lors de la navigation directe
+    // Hydratation complète si le document provient d'une synchro allégée ou manque encore en cache local
     LaunchedEffect(docId) {
-        if (resolvedDocument == null) {
-            val direct = withContext(Dispatchers.IO) {
-                repository.getDocumentByIdDirect(docId)
-            }
-            if (direct != null) {
-                resolvedDocument = direct
-            } else {
-                try {
-                    repository.syncFromCloud()
-                } catch (_: Exception) {}
-                val afterSync = withContext(Dispatchers.IO) {
-                    repository.getDocumentByIdDirect(docId)
+        val hydrated = withContext(Dispatchers.IO) {
+            repository.ensureDocumentHydrated(docId)
+                ?: run {
+                    try {
+                        repository.syncFromCloud()
+                    } catch (_: Exception) {}
+                    repository.ensureDocumentHydrated(docId) ?: repository.getDocumentByIdDirect(docId)
                 }
-                if (afterSync != null) {
-                    resolvedDocument = afterSync
-                }
-            }
-            documentLookupFinished = true
         }
+        if (hydrated != null) {
+            resolvedDocument = hydrated
+        }
+        documentLookupFinished = true
     }
 
     val document = resolvedDocument ?: observedDocument

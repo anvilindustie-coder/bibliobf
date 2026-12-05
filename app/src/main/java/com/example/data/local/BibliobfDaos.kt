@@ -256,7 +256,7 @@ interface DocumentDao {
            OR title LIKE 'Doc 19%'
            OR title = 'Test'
            OR title = 'Untitled'
-           OR (title LIKE 'Doc %' AND LENGTH(title) > 15)
+           OR title GLOB 'Doc [0-9]*'
     """)
     suspend fun deleteTestAndJunkDocuments()
 

@@ -77,6 +77,12 @@ fun DocumentDetailScreen(
     val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
     val userId = currentUser?.id ?: "student_mohamed_1"
 
+    LaunchedEffect(docId) {
+        withContext(Dispatchers.IO) {
+            repository.ensureDocumentHydrated(docId)
+        }
+    }
+
     val document by repository.getDocumentById(docId).collectAsStateWithLifecycle(initialValue = null)
     val isFavorite by repository.isFavorite(userId, docId).collectAsStateWithLifecycle(initialValue = false)
     val isDownloaded by repository.isDownloaded(userId, docId).collectAsStateWithLifecycle(initialValue = false)

@@ -661,23 +661,347 @@ class FirebaseService(private val context: Context) {
         ) to false
     }
 
-    suspend fun fetchCloudDocuments(): List<DocumentEntity> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext emptyList()
-        try {
-            val snapshot = withTimeoutOrNull(15_000L) {
-                db.collection(COLLECTION_DOCUMENTS).get().await()
-            }
-            snapshot?.documents?.mapNotNull { doc -> parseDocumentSnapshot(doc).first } ?: emptyList()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error fetching Firestore documents", e)
-            emptyList()
+    internal fun parseRestDocumentSnapshot(docObj: JSONObject): Triple<DocumentEntity?, Boolean, Long> {
+        val fields = docObj.optJSONObject("fields") ?: return Triple(null, false, 0L)
+        fun str(key: String): String = fields.optJSONObject(key)?.optString("stringValue") ?: ""
+        fun optStr(key: String): String? {
+            val s = str(key).trim()
+            return s.takeIf { it.isNotBlank() && it != "null" }
+        }
+        fun boolVal(key: String, default: Boolean): Boolean {
+            val f = fields.optJSONObject(key) ?: return default
+            return if (f.has("booleanValue")) f.optBoolean("booleanValue", default) else default
+        }
+        fun intVal(key: String, default: Int): Int {
+            val f = fields.optJSONObject(key) ?: return default
+            return f.optString("integerValue").toIntOrNull()
+                ?: if (f.has("doubleValue")) f.optDouble("doubleValue", default.toDouble()).toInt() else default
+        }
+        fun longVal(key: String, default: Long): Long {
+            val f = fields.optJSONObject(key) ?: return default
+            return f.optString("integerValue").toLongOrNull()
+                ?: if (f.has("doubleValue")) f.optDouble("doubleValue", default.toDouble()).toLong() else default
+        }
+        fun floatVal(key: String, default: Float): Float {
+            val f = fields.optJSONObject(key) ?: return default
+            return if (f.has("doubleValue")) f.optDouble("doubleValue", default.toDouble()).toFloat()
+            else f.optString("integerValue").toFloatOrNull() ?: default
+        }
+
+        val docName = docObj.optString("name", "")
+        val fallbackId = docName.substringAfterLast("/").trim()
+        val id = str("id").trim().ifBlank { fallbackId }
+        if (id.isBlank()) return Triple(null, false, 0L)
+
+        val updatedAt = longVal("updatedAt", 0L)
+        val isHidden = boolVal("isHidden", false)
+        if (isHidden) {
+            return Triple(null, true, updatedAt)
+        }
+
+        val title = str("title").trim()
+        if (title.isBlank()) return Triple(null, false, updatedAt)
+
+        val desc = str("description")
+        val isTestDoc = title.contains("Test Document", ignoreCase = true) ||
+            title.contains("BiblioBF Test", ignoreCase = true) ||
+            title.contains("sentinelle", ignoreCase = true) ||
+            desc.contains("sentinelle", ignoreCase = true) ||
+            title.contains("grand inventeur", ignoreCase = true) ||
+            title.startsWith("Doc Admin", ignoreCase = true) ||
+            title.startsWith("Doc 17") ||
+            title.startsWith("Doc 18") ||
+            title.startsWith("Doc 19") ||
+            (title.startsWith("Doc ") && title.substringAfter("Doc ").firstOrNull()?.isDigit() == true) ||
+            title.equals("Test", ignoreCase = true) ||
+            title.equals("Untitled", ignoreCase = true)
+        if (isTestDoc) {
+            return Triple(null, false, updatedAt)
+        }
+
+        val author = optStr("authorName") ?: "Éducation Nationale BF"
+        val authorId = optStr("authorId") ?: "cloud_admin"
+        val grade = optStr("gradeLevel") ?: "3e"
+        val subject = optStr("subject") ?: "Mathématiques"
+        val docType = optStr("docType") ?: "Sujet"
+        val category = optStr("category") ?: "Général"
+        val year = intVal("year", 2025)
+        val sessionTour = optStr("sessionTour") ?: "1er Tour"
+        val pages = intVal("pageCount", 4)
+        val durationOrCoeff = optStr("durationOrCoeff") ?: "Durée: 2h00 • Coeff: 3"
+        val fileSize = optStr("fileSizeFormatted") ?: "1.5 Mo"
+        val downloads = intVal("downloadCount", 0)
+        val reads = intVal("readCount", 0)
+        val rating = floatVal("rating", 0.0f)
+        val isVerified = boolVal("isVerifiedByAdmin", true)
+        val pubDate = longVal("publicationDateMillis", System.currentTimeMillis())
+        val rawKeywords = str("contentKeywords")
+        val (cleanKeywords, embeddedCorr, embeddedImgs) = CorrectionJsonHelper.extractAllFromKeywords(rawKeywords)
+        val pdfSampleJson = str("pdfSamplePagesJson")
+        val pdfUrl = optStr("pdfUrl")
+        val coverUrl = optStr("coverUrl")
+        val imageUrisJson = optStr("imageUrisJson") ?: embeddedImgs
+        val correctionsJson = optStr("correctionsJson") ?: embeddedCorr
+
+        val resolvedTitle = com.example.util.DocumentTitleResolver.resolveDisplayTitle(
+            rawTitle = title,
+            subject = subject,
+            gradeLevel = grade,
+            docType = docType,
+            description = desc,
+            contentKeywords = cleanKeywords,
+            pdfSamplePagesJson = pdfSampleJson,
+            pdfUrl = pdfUrl,
+            year = year
+        )
+
+        return Triple(
+            DocumentEntity(
+                id = id,
+                title = resolvedTitle,
+                description = desc,
+                subject = subject,
+                gradeLevel = grade,
+                docType = docType,
+                category = category,
+                year = year,
+                sessionTour = sessionTour,
+                authorName = author,
+                authorId = authorId,
+                downloadCount = downloads,
+                readCount = reads,
+                rating = rating,
+                pageCount = pages,
+                durationOrCoeff = durationOrCoeff,
+                fileSizeFormatted = fileSize,
+                isVerifiedByAdmin = isVerified,
+                isHidden = false,
+                publicationDateMillis = pubDate,
+                contentKeywords = cleanKeywords,
+                pdfSamplePagesJson = pdfSampleJson,
+                pdfUrl = pdfUrl,
+                coverUrl = coverUrl,
+                imageUrisJson = imageUrisJson,
+                correctionsJson = correctionsJson
+            ),
+            false,
+            updatedAt
+        )
+    }
+
+    private fun lightweightDocProjectedFieldsJson(): JSONArray {
+        val projectedFields = listOf(
+            "id", "title", "description", "subject", "gradeLevel", "docType",
+            "category", "year", "sessionTour", "authorName", "authorId",
+            "downloadCount", "readCount", "rating", "pageCount",
+            "durationOrCoeff", "fileSizeFormatted", "isVerifiedByAdmin",
+            "isHidden", "publicationDateMillis", "contentKeywords",
+            "pdfUrl", "updatedAt"
+        )
+        return JSONArray().apply {
+            projectedFields.forEach { f -> put(JSONObject().put("fieldPath", f)) }
         }
     }
 
+    private fun fetchCloudDocumentsLightweightViaRest(): DeltaDocumentsResult? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val structuredQuery = JSONObject().apply {
+                put("select", JSONObject().put("fields", lightweightDocProjectedFieldsJson()))
+                put("from", JSONArray().apply {
+                    put(JSONObject().apply { put("collectionId", COLLECTION_DOCUMENTS) })
+                })
+                put("limit", 1000)
+            }
+            val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
+            val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
+            if (resp.code !in 200..299) {
+                Log.w(TAG, "REST lightweight documents query failed HTTP ${resp.code}: ${resp.body.take(200)}")
+                return null
+            }
+            val raw = resp.body.trim()
+            if (raw.isBlank() || !raw.startsWith("[")) {
+                return DeltaDocumentsResult(emptyList(), emptyList(), 0L, true)
+            }
+            val arr = JSONArray(raw)
+            val active = mutableListOf<DocumentEntity>()
+            val hidden = mutableListOf<String>()
+            var maxUpdated = 0L
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val docObj = item.optJSONObject("document") ?: continue
+                val (entity, isHidden, updatedAt) = parseRestDocumentSnapshot(docObj)
+                if (updatedAt > maxUpdated) maxUpdated = updatedAt
+                val docId = docObj.optString("name", "").substringAfterLast("/").trim()
+                if (isHidden) {
+                    if (docId.isNotBlank()) hidden.add(docId)
+                } else if (entity != null) {
+                    active.add(entity)
+                }
+            }
+            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST lightweight documents fetch exception: ${e.message}")
+            null
+        }
+    }
+
+    private fun fetchCloudDocumentsWithMetaViaRest(): DeltaDocumentsResult? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val active = mutableListOf<DocumentEntity>()
+            val hidden = mutableListOf<String>()
+            var maxUpdated = 0L
+            var pageToken: String? = null
+            var pageCount = 0
+
+            while (pageCount < 60) {
+                pageCount++
+                val tokenParam = if (!pageToken.isNullOrBlank()) {
+                    "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}"
+                } else {
+                    ""
+                }
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS?pageSize=25&key=$apiKey$tokenParam"
+                val resp = executeRestRequest("GET", endpoint)
+                if (resp == null || resp.code !in 200..299) {
+                    if (pageCount == 1) {
+                        Log.w(TAG, "REST paginated docs page 1 failed (${resp?.code}); falling back to lightweight projection")
+                        return fetchCloudDocumentsLightweightViaRest()
+                    }
+                    break
+                }
+                val obj = JSONObject(resp.body)
+                val docsArr = obj.optJSONArray("documents")
+                if (docsArr != null) {
+                    for (i in 0 until docsArr.length()) {
+                        val docObj = docsArr.optJSONObject(i) ?: continue
+                        val (entity, isHidden, updatedAt) = parseRestDocumentSnapshot(docObj)
+                        if (updatedAt > maxUpdated) maxUpdated = updatedAt
+                        val rawId = docObj.optString("name", "").substringAfterLast("/").trim()
+                        if (isHidden) {
+                            if (rawId.isNotBlank()) hidden.add(rawId)
+                        } else if (entity != null) {
+                            active.add(entity)
+                        }
+                    }
+                }
+                pageToken = obj.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+                if (pageToken == null) break
+            }
+            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST paginated documents fetch failed: ${e.message}")
+            fetchCloudDocumentsLightweightViaRest()
+        }
+    }
+
+    private fun fetchCloudDocumentsDeltaViaRest(sinceMillis: Long): DeltaDocumentsResult? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val safeSince = (sinceMillis - 5_000L).coerceAtLeast(0L)
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val structuredQuery = JSONObject().apply {
+                put("from", JSONArray().apply {
+                    put(JSONObject().apply { put("collectionId", COLLECTION_DOCUMENTS) })
+                })
+                put("where", JSONObject().apply {
+                    put("fieldFilter", JSONObject().apply {
+                        put("field", JSONObject().apply { put("fieldPath", "updatedAt") })
+                        put("op", "GREATER_THAN")
+                        put("value", JSONObject().apply { put("integerValue", safeSince.toString()) })
+                    })
+                })
+                put("limit", 400)
+            }
+            val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
+            val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
+            if (resp.code !in 200..299) {
+                Log.w(TAG, "REST delta docs query failed HTTP ${resp.code}")
+                return null
+            }
+            val raw = resp.body.trim()
+            if (raw.isBlank() || !raw.startsWith("[")) {
+                return DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, true)
+            }
+            val arr = JSONArray(raw)
+            val active = mutableListOf<DocumentEntity>()
+            val hidden = mutableListOf<String>()
+            var maxUpdated = sinceMillis
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val docObj = item.optJSONObject("document") ?: continue
+                val (entity, isHidden, updatedAt) = parseRestDocumentSnapshot(docObj)
+                if (updatedAt > maxUpdated) maxUpdated = updatedAt
+                val rawId = docObj.optString("name", "").substringAfterLast("/").trim()
+                if (isHidden) {
+                    if (rawId.isNotBlank()) hidden.add(rawId)
+                } else if (entity != null) {
+                    active.add(entity)
+                }
+            }
+            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST delta docs fetch exception: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun fetchDocumentByIdFromFirestore(docId: String): DocumentEntity? = withContext(Dispatchers.IO) {
+        val cleanId = docId.trim()
+        if (cleanId.isBlank()) return@withContext null
+
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            try {
+                val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS/$encodedId?key=$apiKey"
+                val resp = executeRestRequest("GET", endpoint)
+                if (resp != null && resp.code in 200..299 && resp.body.isNotBlank()) {
+                    val (entity, isHidden, _) = parseRestDocumentSnapshot(JSONObject(resp.body))
+                    if (!isHidden && entity != null) {
+                        return@withContext entity
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "REST fetchDocumentById failed for $cleanId: ${e.message}")
+            }
+        }
+
+        val db = firestore ?: return@withContext null
+        try {
+            val snap = withTimeoutOrNull(10_000L) {
+                db.collection(COLLECTION_DOCUMENTS).document(cleanId).get().await()
+            } ?: return@withContext null
+            if (!snap.exists()) return@withContext null
+            parseDocumentSnapshot(snap).first
+        } catch (e: Exception) {
+            Log.w(TAG, "SDK fetchDocumentById failed for $cleanId: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun fetchCloudDocuments(): List<DocumentEntity> = withContext(Dispatchers.IO) {
+        fetchCloudDocumentsWithMeta().activeDocs
+    }
+
     suspend fun fetchCloudDocumentsWithMeta(): DeltaDocumentsResult = withContext(Dispatchers.IO) {
+        // 1. Direct HTTPS REST first (HTTP/1.1 + IPv4-first + DoH, immune to VPN gRPC stalls)
+        fetchCloudDocumentsWithMetaViaRest()?.let { restResult ->
+            if (restResult.succeeded) {
+                return@withContext restResult
+            }
+        }
+
+        // 2. Fallback to Firestore SDK
         val db = firestore ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
         try {
-            val snapshot = withTimeoutOrNull(15_000L) {
+            val snapshot = withTimeoutOrNull(18_000L) {
                 db.collection(COLLECTION_DOCUMENTS).get().await()
             } ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
 
@@ -702,10 +1026,18 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchCloudDocumentsDelta(sinceMillis: Long): DeltaDocumentsResult = withContext(Dispatchers.IO) {
+        // 1. Direct HTTPS REST delta query first
+        fetchCloudDocumentsDeltaViaRest(sinceMillis)?.let { restDelta ->
+            if (restDelta.succeeded) {
+                return@withContext restDelta
+            }
+        }
+
+        // 2. Fallback to Firestore SDK
         val db = firestore ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false)
         try {
             val safeSince = (sinceMillis - 5_000L).coerceAtLeast(0L)
-            val snapshot = withTimeoutOrNull(10_000L) {
+            val snapshot = withTimeoutOrNull(12_000L) {
                 db.collection(COLLECTION_DOCUMENTS)
                     .whereGreaterThan("updatedAt", safeSince)
                     .get()

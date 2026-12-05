@@ -91,13 +91,13 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     )
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                 } catch (recaptchaErr: Throwable) {
-                    Log.w(TAG, "RecaptchaAppCheckProviderFactory install warning: ${recaptchaErr.message}")
+                    Log.e(TAG, "RecaptchaAppCheckProviderFactory install error", recaptchaErr)
                 }
             } else {
-                Log.w(TAG, "recaptcha_site_key not available in release package, continuing without AppCheck gate.")
+                Log.e(TAG, "recaptcha_site_key not available in release package.")
             }
         }
     } catch (e: Throwable) {
-        Log.w(TAG, "Firebase App Check non-fatal init warning: ${e.message}")
+        Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }
