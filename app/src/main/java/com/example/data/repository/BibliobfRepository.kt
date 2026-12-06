@@ -347,12 +347,11 @@ class BibliobfRepository(
 
     suspend fun ensureDocumentHydrated(docId: String): DocumentEntity? = withContext(Dispatchers.IO) {
         val local = documentDao.getDocumentByIdDirect(docId)
-        val hasFullContent = local != null && (
-            local.pdfSamplePagesJson.isNotBlank() ||
-                !local.imageUrisJson.isNullOrBlank() ||
-                !local.coverUrl.isNullOrBlank()
+        val hasContentOrImages = local != null && (
+            local.pdfSamplePagesJson.isNotBlank() || !local.imageUrisJson.isNullOrBlank()
             )
-        if (hasFullContent) return@withContext local
+        val hasCoverOrNoPdf = local != null && (!local.coverUrl.isNullOrBlank() || local.pdfUrl.isNullOrBlank())
+        if (hasContentOrImages && hasCoverOrNoPdf) return@withContext local
         val remote = resolvedFirebaseService?.fetchDocumentByIdFromFirestore(docId) ?: return@withContext local
         val localDownloadsCount = interactionDao.getDownloadsCountForDocDirect(remote.id)
         val localRatingAvg = interactionDao.getAverageRating(remote.id)
@@ -362,12 +361,23 @@ class BibliobfRepository(
         } else {
             remote.rating
         }
-        val merged = remote.copy(
+        val merged = mergeHydratedFields(existing = local, incoming = remote).copy(
             downloadCount = finalDownloadCount,
             rating = finalRating
         )
         documentDao.insertDocuments(listOf(merged))
         merged
+    }
+
+    internal fun mergeHydratedFields(existing: DocumentEntity?, incoming: DocumentEntity): DocumentEntity {
+        if (existing == null) return incoming
+        return incoming.copy(
+            pdfUrl = incoming.pdfUrl?.takeIf { it.isNotBlank() } ?: existing.pdfUrl,
+            coverUrl = incoming.coverUrl?.takeIf { it.isNotBlank() } ?: existing.coverUrl,
+            pdfSamplePagesJson = incoming.pdfSamplePagesJson.takeIf { it.isNotBlank() } ?: existing.pdfSamplePagesJson,
+            imageUrisJson = incoming.imageUrisJson?.takeIf { it.isNotBlank() } ?: existing.imageUrisJson,
+            correctionsJson = incoming.correctionsJson?.takeIf { it.isNotBlank() } ?: existing.correctionsJson
+        )
     }
 
     suspend fun syncFromCloud(force: Boolean = false): Int = withContext(Dispatchers.IO) {
@@ -459,10 +469,12 @@ class BibliobfRepository(
                     }
 
                     val mergedDocs = cloudDocs.map { cloudDoc ->
+                        val existingLocal = documentDao.getDocumentByIdDirect(cloudDoc.id)
                         val localDownloadsCount = interactionDao.getDownloadsCountForDocDirect(cloudDoc.id)
                         val localRatingAvg = interactionDao.getAverageRating(cloudDoc.id)
                         val finalDownloadCount = maxOf(
                             cloudDoc.downloadCount,
+                            existingLocal?.downloadCount ?: 0,
                             localDownloadsCount
                         )
                         val finalRating = if (localRatingAvg != null && localRatingAvg > 0.0) {
@@ -470,7 +482,7 @@ class BibliobfRepository(
                         } else {
                             cloudDoc.rating
                         }
-                        cloudDoc.copy(
+                        mergeHydratedFields(existing = existingLocal, incoming = cloudDoc).copy(
                             downloadCount = finalDownloadCount,
                             rating = finalRating
                         )

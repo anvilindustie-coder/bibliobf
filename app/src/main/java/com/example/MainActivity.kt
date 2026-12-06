@@ -36,15 +36,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.example.util.configureAppCheck(this, intent)
+        com.example.data.ai.AiEducationalTutor.initAppContext(applicationContext)
         com.example.util.SmartNotificationManager.recordInstallTimeIfNeeded(applicationContext)
         com.example.util.AppForegroundTracker.setForeground(true)
         configureEdgeToEdge(resolveInitialDarkMode())
 
-        // Configure global Coil ImageLoader with compliant User-Agent so Wikimedia/Wikipedia images load reliably
+        // Configure global Coil ImageLoader with VPN-resilient IPv4-first HTTP/1.1 client and compliant User-Agent
         try {
-            val imageOkHttp = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            val imageOkHttp = com.example.util.NetworkHelper.vpnResilientHttp11Client.newBuilder()
+                .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
                 .addInterceptor { chain ->
                     val orig = chain.request()
                     val host = orig.url.host.lowercase()

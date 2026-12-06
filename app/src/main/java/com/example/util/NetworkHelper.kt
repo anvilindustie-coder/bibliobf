@@ -6,14 +6,25 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 object NetworkHelper {
     @Volatile
@@ -21,6 +32,174 @@ object NetworkHelper {
     @Volatile
     private var lastProbeResult: Boolean = true
     private const val PROBE_CACHE_TTL_MS = 10_000L
+
+    private fun resolveViaDoH(hostname: String): List<InetAddress> {
+        val cleanHost = hostname.trim()
+        if (cleanHost.isBlank()) return emptyList()
+        val dohEndpoints = listOf(
+            "https://1.1.1.1/dns-query?name=${URLEncoder.encode(cleanHost, "UTF-8")}&type=A",
+            "https://8.8.8.8/resolve?name=${URLEncoder.encode(cleanHost, "UTF-8")}&type=A"
+        )
+        for (urlStr in dohEndpoints) {
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4_000
+                    readTimeout = 4_000
+                    useCaches = false
+                    setRequestProperty("Accept", "application/dns-json")
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val out = mutableListOf<InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type", 0) == 1) {
+                            val ip = ans.optString("data", "").trim()
+                            if (ip.isNotBlank()) {
+                                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { out.add(it) }
+                            }
+                        }
+                    }
+                    if (out.isNotEmpty()) return out
+                } else {
+                    conn.disconnect()
+                }
+            } catch (_: Throwable) {
+                // Try next DoH endpoint
+            }
+        }
+        return emptyList()
+    }
+
+    val ipv4FirstDns: Dns by lazy {
+        object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val systemAddresses = try {
+                    Dns.SYSTEM.lookup(hostname)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (systemAddresses.isNotEmpty()) {
+                    val ipv4 = systemAddresses.filterIsInstance<Inet4Address>()
+                    val ipv6 = systemAddresses.filterIsInstance<Inet6Address>()
+                    return if (ipv4.isNotEmpty()) ipv4 + ipv6 else systemAddresses
+                }
+                val doh = resolveViaDoH(hostname)
+                if (doh.isNotEmpty()) return doh
+                return Dns.SYSTEM.lookup(hostname)
+            }
+        }
+    }
+
+    val vpnResilientHttp11Client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .dns(ipv4FirstDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(35, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    val vpnResilientHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(35, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    fun downloadBytesResilient(
+        url: String,
+        userAgent: String = "BiblioBF-Android-Client",
+        maxBytes: Long = 30L * 1024L * 1024L
+    ): ByteArray? {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return null
+        val req = Request.Builder()
+            .url(cleanUrl)
+            .header("User-Agent", userAgent)
+            .build()
+        for (client in listOf(vpnResilientHttp11Client, vpnResilientHttpClient)) {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body
+                    val contentLen = body?.contentLength() ?: -1L
+                    if (resp.isSuccessful && body != null && (contentLen <= 0L || contentLen <= maxBytes)) {
+                        val bytes = body.bytes()
+                        if (bytes.isNotEmpty() && bytes.size.toLong() <= maxBytes) {
+                            return bytes
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Fallback to next client
+            }
+        }
+        return null
+    }
+
+    fun downloadUrlToFileResilient(
+        url: String,
+        targetFile: File,
+        userAgent: String = "BiblioBF-Android-Client",
+        maxBytes: Long = 35L * 1024L * 1024L,
+        onProgress: ((Float) -> Unit)? = null
+    ): Boolean {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return false
+        val req = Request.Builder()
+            .url(cleanUrl)
+            .header("User-Agent", userAgent)
+            .build()
+        for (client in listOf(vpnResilientHttp11Client, vpnResilientHttpClient)) {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body
+                    val contentLen = body?.contentLength() ?: -1L
+                    if (resp.isSuccessful && body != null && (contentLen <= 0L || contentLen <= maxBytes)) {
+                        var totalRead = 0L
+                        var exceeded = false
+                        body.byteStream().use { input ->
+                            FileOutputStream(targetFile).use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                var read: Int
+                                while (input.read(buf).also { read = it } != -1) {
+                                    totalRead += read
+                                    if (totalRead > maxBytes) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    output.write(buf, 0, read)
+                                    if (onProgress != null && contentLen > 0L) {
+                                        onProgress((totalRead.toFloat() / contentLen.toFloat()).coerceIn(0.1f, 0.95f))
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                        if (!exceeded && targetFile.exists() && targetFile.length() > 50) {
+                            return true
+                        }
+                        if (targetFile.exists()) targetFile.delete()
+                    }
+                }
+            } catch (_: Throwable) {
+                if (targetFile.exists()) targetFile.delete()
+            }
+        }
+        return false
+    }
 
     /**
      * Determines if the device has an active network connection suitable for app usage,

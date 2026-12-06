@@ -209,10 +209,12 @@ fun DocumentGeneratorPickerSheet(
         lastFailedDoc = null
 
         coroutineScope.launch {
+            val tutor = AiEducationalTutor(context)
             try {
+                val hydratedDoc = repository.ensureDocumentHydrated(doc.id) ?: doc
                 val extractedResult = DocumentContentExtractor.extractRealContent(
                     context = context,
-                    doc = doc
+                    doc = hydratedDoc
                 ) { status ->
                     generationStatus = status
                 }
@@ -223,16 +225,15 @@ fun DocumentGeneratorPickerSheet(
                     )
                 }
 
-                val tutor = AiEducationalTutor()
                 if (targetType == DocumentGeneratorTarget.QUIZ) {
                     generationStatus = "Création du quiz à partir des pages..."
                     val (quiz, questions) = tutor.generateQuiz(
-                        sourceId = doc.id,
+                        sourceId = hydratedDoc.id,
                         sourceType = extracted.sourceKind,
                         title = displayTitle,
                         contentOrSummary = extracted.textContent,
-                        grade = doc.gradeLevel.ifBlank { userGrade },
-                        subject = doc.subject.ifBlank { "Général" },
+                        grade = hydratedDoc.gradeLevel.ifBlank { userGrade },
+                        subject = hydratedDoc.subject.ifBlank { "Général" },
                         pageBitmaps = extracted.pageBitmaps,
                         questionCount = selectedItemCount
                     )
@@ -243,11 +244,11 @@ fun DocumentGeneratorPickerSheet(
                 } else {
                     generationStatus = "Création des cartes à partir des pages..."
                     val (deck, items) = tutor.generateFlashcards(
-                        sourceId = doc.id,
+                        sourceId = hydratedDoc.id,
                         title = displayTitle,
                         contentOrSummary = extracted.textContent,
-                        grade = doc.gradeLevel.ifBlank { userGrade },
-                        subject = doc.subject.ifBlank { "Général" },
+                        grade = hydratedDoc.gradeLevel.ifBlank { userGrade },
+                        subject = hydratedDoc.subject.ifBlank { "Général" },
                         pageBitmaps = extracted.pageBitmaps,
                         cardCount = selectedItemCount
                     )
@@ -259,6 +260,10 @@ fun DocumentGeneratorPickerSheet(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 isGenerating = false
                 throw e
+            } catch (e: com.example.data.ai.AiServiceException) {
+                isGenerating = false
+                lastFailedDoc = doc
+                errorMessage = e.userFriendlyMessage
             } catch (e: Exception) {
                 isGenerating = false
                 lastFailedDoc = doc

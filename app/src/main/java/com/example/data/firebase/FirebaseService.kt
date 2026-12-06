@@ -388,7 +388,6 @@ class FirebaseService(private val context: Context) {
             }
         }
 
-        val db = firestore ?: return@withContext null
         val normalized = raw
             .removePrefix(FIRESTORE_FILE_PREFIX)
             .trimStart('/')
@@ -405,6 +404,11 @@ class FirebaseService(private val context: Context) {
             "thumb_$cleanNoPdf"
         ).filter { it.isNotBlank() }.distinct()
 
+        // 1. Direct HTTPS REST :runQuery first (immune to VPN gRPC stalls)
+        fetchStorageChunksViaRest(candidateKeys, maxBytes)?.let { return@withContext it }
+
+        // 2. Firestore gRPC SDK fallback
+        val db = firestore ?: return@withContext null
         for (fileKey in candidateKeys) {
             try {
                 val snapshot = withTimeoutOrNull(25_000L) {
@@ -452,6 +456,79 @@ class FirebaseService(private val context: Context) {
             }
         }
         null
+    }
+
+    private fun fetchStorageChunksViaRest(candidateKeys: List<String>, maxBytes: Long): ByteArray? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+
+        for (fileKey in candidateKeys) {
+            try {
+                val structuredQuery = JSONObject().apply {
+                    put("from", JSONArray().apply {
+                        put(JSONObject().apply { put("collectionId", COLLECTION_FILE_CHUNKS) })
+                    })
+                    put("where", JSONObject().apply {
+                        put("fieldFilter", JSONObject().apply {
+                            put("field", JSONObject().apply { put("fieldPath", "fileKey") })
+                            put("op", "EQUAL")
+                            put("value", JSONObject().apply { put("stringValue", fileKey) })
+                        })
+                    })
+                    put("limit", 60)
+                }
+                val resp = executeRestRequest("POST", endpoint, JSONObject().put("structuredQuery", structuredQuery).toString())
+                    ?: continue
+                if (resp.code !in 200..299) continue
+                val raw = resp.body.trim()
+                if (!raw.startsWith("[")) continue
+
+                val arr = JSONArray(raw)
+                data class RestChunk(val index: Int, val total: Int, val bytes: ByteArray)
+                val chunks = mutableListOf<RestChunk>()
+                for (i in 0 until arr.length()) {
+                    val docObj = arr.optJSONObject(i)?.optJSONObject("document") ?: continue
+                    val fields = docObj.optJSONObject("fields") ?: continue
+                    val idx = fields.optJSONObject("chunkIndex")?.optString("integerValue")?.toIntOrNull() ?: i
+                    val total = fields.optJSONObject("totalChunks")?.optString("integerValue")?.toIntOrNull() ?: 1
+                    val b64 = fields.optJSONObject("data")?.optString("bytesValue").orEmpty()
+                    if (b64.isBlank()) continue
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    if (bytes.isNotEmpty()) {
+                        chunks.add(RestChunk(idx, total, bytes))
+                    }
+                }
+                if (chunks.isEmpty()) continue
+                val sorted = chunks.sortedBy { it.index }
+                val expectedTotal = sorted.first().total.coerceAtLeast(1)
+                if (sorted.size < expectedTotal) {
+                    Log.w(TAG, "Incomplete REST chunked file $fileKey: ${sorted.size}/$expectedTotal")
+                    continue
+                }
+                val out = ByteArrayOutputStream()
+                var totalRead = 0L
+                var aborted = false
+                for ((expectedIdx, chunk) in sorted.withIndex()) {
+                    if (chunk.index != expectedIdx) {
+                        aborted = true
+                        break
+                    }
+                    totalRead += chunk.bytes.size
+                    if (totalRead > maxBytes) {
+                        aborted = true
+                        break
+                    }
+                    out.write(chunk.bytes)
+                }
+                if (!aborted && totalRead > 0L) {
+                    return out.toByteArray()
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "REST chunk fetch failed for $fileKey: ${e.message}")
+            }
+        }
+        return null
     }
 
     private suspend fun deleteChunksByFileKey(fileKey: String) {
@@ -789,14 +866,14 @@ class FirebaseService(private val context: Context) {
         )
     }
 
-    private fun lightweightDocProjectedFieldsJson(): JSONArray {
+    internal fun lightweightDocProjectedFieldsJson(): JSONArray {
         val projectedFields = listOf(
             "id", "title", "description", "subject", "gradeLevel", "docType",
             "category", "year", "sessionTour", "authorName", "authorId",
             "downloadCount", "readCount", "rating", "pageCount",
             "durationOrCoeff", "fileSizeFormatted", "isVerifiedByAdmin",
             "isHidden", "publicationDateMillis", "contentKeywords",
-            "pdfUrl", "updatedAt"
+            "pdfUrl", "coverUrl", "imageUrisJson", "updatedAt"
         )
         return JSONArray().apply {
             projectedFields.forEach { f -> put(JSONObject().put("fieldPath", f)) }
@@ -865,7 +942,7 @@ class FirebaseService(private val context: Context) {
                 } else {
                     ""
                 }
-                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS?pageSize=25&key=$apiKey$tokenParam"
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS?pageSize=10&key=$apiKey$tokenParam"
                 val resp = executeRestRequest("GET", endpoint)
                 if (resp == null || resp.code !in 200..299) {
                     if (pageCount == 1) {

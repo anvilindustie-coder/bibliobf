@@ -1,10 +1,12 @@
 package com.example.data.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -44,9 +46,54 @@ data class ChatMessage(
     val imageUri: String? = null
 )
 
-class AiEducationalTutor {
+class AiEducationalTutor(private val context: Context? = null) {
+
+    init {
+        context?.let { initAppContext(it) }
+    }
 
     companion object {
+        @Volatile
+        private var appContext: Context? = null
+
+        fun initAppContext(ctx: Context) {
+            appContext = ctx.applicationContext ?: ctx
+        }
+
+        private fun ensureFirebaseReady(ctx: Context?, languageCode: String = "fr") {
+            val effectiveCtx = (ctx ?: appContext)?.let { it.applicationContext ?: it }
+            if (effectiveCtx != null) {
+                appContext = effectiveCtx
+                com.example.util.ensureFirebaseApp(effectiveCtx)
+            }
+            val hasDefaultApp = try {
+                FirebaseApp.getInstance()
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!hasDefaultApp) {
+                if (effectiveCtx != null) {
+                    com.example.util.ensureFirebaseApp(effectiveCtx)
+                }
+                val stillMissing = try {
+                    FirebaseApp.getInstance()
+                    false
+                } catch (_: Throwable) {
+                    true
+                }
+                if (stillMissing) {
+                    throw AiServiceException(
+                        if (languageCode.trim().lowercase() == "en") {
+                            "⚠️ **Assistant temporarily unavailable**\n\nPlease restart the app and try again."
+                        } else {
+                            "⚠️ **Assistant momentanément indisponible**\n\nVeuillez redémarrer l'application puis réessayer."
+                        }
+                    )
+                }
+            }
+        }
+
         /**
          * Detects whether the user is explicitly asking the assistant to display/find an image,
          * photo, portrait, illustration, map, or flag (handling mobile digit-for-letter typos).
@@ -191,20 +238,39 @@ Règles essentielles :
             content { text(STATIC_BIBLIOBF_SYSTEM_INSTRUCTION) }
         }
 
-        private val primaryChatModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-4-hydrogen",
-                generationConfig = createChatGenConfig(ThinkingLevel.LOW),
-                systemInstruction = sharedSystemInstruction
-            )
+        @Volatile
+        private var cachedPrimaryChatModel: GenerativeModel? = null
+        @Volatile
+        private var cachedLiteFallbackChatModel: GenerativeModel? = null
+        @Volatile
+        private var cachedPrimaryQuizModel: GenerativeModel? = null
+        @Volatile
+        private var cachedFallbackQuizModel: GenerativeModel? = null
+        @Volatile
+        private var cachedPrimaryFlashcardsModel: GenerativeModel? = null
+        @Volatile
+        private var cachedFallbackFlashcardsModel: GenerativeModel? = null
+
+        private fun getPrimaryChatModel(ctx: Context?, languageCode: String): GenerativeModel {
+            ensureFirebaseReady(ctx, languageCode)
+            return cachedPrimaryChatModel ?: synchronized(this) {
+                cachedPrimaryChatModel ?: Firebase.ai.generativeModel(
+                    modelName = "gemini-4-hydrogen",
+                    generationConfig = createChatGenConfig(ThinkingLevel.LOW),
+                    systemInstruction = sharedSystemInstruction
+                ).also { cachedPrimaryChatModel = it }
+            }
         }
 
-        private val liteFallbackChatModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-3.5-flash-lite",
-                generationConfig = createChatGenConfig(ThinkingLevel.MINIMAL),
-                systemInstruction = sharedSystemInstruction
-            )
+        private fun getLiteFallbackChatModel(ctx: Context?, languageCode: String): GenerativeModel {
+            ensureFirebaseReady(ctx, languageCode)
+            return cachedLiteFallbackChatModel ?: synchronized(this) {
+                cachedLiteFallbackChatModel ?: Firebase.ai.generativeModel(
+                    modelName = "gemini-3.5-flash-lite",
+                    generationConfig = createChatGenConfig(ThinkingLevel.MINIMAL),
+                    systemInstruction = sharedSystemInstruction
+                ).also { cachedLiteFallbackChatModel = it }
+            }
         }
 
         private val quizSchema by lazy {
@@ -237,18 +303,24 @@ Règles essentielles :
             }
         }
 
-        private val primaryQuizModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-4-hydrogen",
-                generationConfig = createQuizGenConfig(ThinkingLevel.LOW)
-            )
+        private fun getPrimaryQuizModel(ctx: Context?): GenerativeModel {
+            ensureFirebaseReady(ctx, "fr")
+            return cachedPrimaryQuizModel ?: synchronized(this) {
+                cachedPrimaryQuizModel ?: Firebase.ai.generativeModel(
+                    modelName = "gemini-4-hydrogen",
+                    generationConfig = createQuizGenConfig(ThinkingLevel.LOW)
+                ).also { cachedPrimaryQuizModel = it }
+            }
         }
 
-        private val fallbackQuizModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-3.5-flash-lite",
-                generationConfig = createQuizGenConfig(ThinkingLevel.MINIMAL)
-            )
+        private fun getFallbackQuizModel(ctx: Context?): GenerativeModel {
+            ensureFirebaseReady(ctx, "fr")
+            return cachedFallbackQuizModel ?: synchronized(this) {
+                cachedFallbackQuizModel ?: Firebase.ai.generativeModel(
+                    modelName = "gemini-3.5-flash-lite",
+                    generationConfig = createQuizGenConfig(ThinkingLevel.MINIMAL)
+                ).also { cachedFallbackQuizModel = it }
+            }
         }
 
         private val flashcardsSchema by lazy {
@@ -276,18 +348,24 @@ Règles essentielles :
             }
         }
 
-        private val primaryFlashcardsModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-4-hydrogen",
-                generationConfig = createFlashcardsGenConfig(ThinkingLevel.LOW)
-            )
+        private fun getPrimaryFlashcardsModel(ctx: Context?): GenerativeModel {
+            ensureFirebaseReady(ctx, "fr")
+            return cachedPrimaryFlashcardsModel ?: synchronized(this) {
+                cachedPrimaryFlashcardsModel ?: Firebase.ai.generativeModel(
+                    modelName = "gemini-4-hydrogen",
+                    generationConfig = createFlashcardsGenConfig(ThinkingLevel.LOW)
+                ).also { cachedPrimaryFlashcardsModel = it }
+            }
         }
 
-        private val fallbackFlashcardsModel by lazy {
-            Firebase.ai.generativeModel(
-                modelName = "gemini-3.5-flash-lite",
-                generationConfig = createFlashcardsGenConfig(ThinkingLevel.MINIMAL)
-            )
+        private fun getFallbackFlashcardsModel(ctx: Context?): GenerativeModel {
+            ensureFirebaseReady(ctx, "fr")
+            return cachedFallbackFlashcardsModel ?: synchronized(this) {
+                cachedFallbackFlashcardsModel ?: Firebase.ai.generativeModel(
+                    modelName = "gemini-3.5-flash-lite",
+                    generationConfig = createFlashcardsGenConfig(ThinkingLevel.MINIMAL)
+                ).also { cachedFallbackFlashcardsModel = it }
+            }
         }
 
         private const val PRIMARY_CHAT_TIMEOUT_MS = 25_000L
@@ -543,7 +621,7 @@ Règles essentielles :
         var shouldFailoverToLite = false
 
         try {
-            receivedAnyToken = streamAttempt(primaryChatModel, PRIMARY_CHAT_TIMEOUT_MS)
+            receivedAnyToken = streamAttempt(getPrimaryChatModel(context, languageCode), PRIMARY_CHAT_TIMEOUT_MS)
             if (!receivedAnyToken) {
                 shouldFailoverToLite = true
             }
@@ -571,7 +649,7 @@ Règles essentielles :
 
         if (shouldFailoverToLite && accumulatedSoFar.isEmpty()) {
             try {
-                receivedAnyToken = streamAttempt(liteFallbackChatModel, FALLBACK_CHAT_TIMEOUT_MS)
+                receivedAnyToken = streamAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 if (accumulatedSoFar.isNotEmpty()) {
@@ -703,12 +781,12 @@ Règles essentielles :
         }
 
         val rawText = try {
-            unaryAttempt(primaryChatModel, PRIMARY_CHAT_TIMEOUT_MS)
+            unaryAttempt(getPrimaryChatModel(context, languageCode), PRIMARY_CHAT_TIMEOUT_MS)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w("AiEducationalTutor", "Primary unary chat timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; falling back", e)
             try {
-                unaryAttempt(liteFallbackChatModel, FALLBACK_CHAT_TIMEOUT_MS)
+                unaryAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
             } catch (fallbackErr: CancellationException) {
                 throw fallbackErr
             } catch (fallbackErr: Throwable) {
@@ -724,7 +802,7 @@ Règles essentielles :
             }
             Log.w("AiEducationalTutor", "Primary unary chat transient failure; falling back", e)
             try {
-                unaryAttempt(liteFallbackChatModel, FALLBACK_CHAT_TIMEOUT_MS)
+                unaryAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
             } catch (fallbackErr: CancellationException) {
                 throw fallbackErr
             } catch (fallbackErr: Throwable) {
@@ -916,7 +994,11 @@ Règles essentielles :
         }
 
         try {
-            val rawJson = runStructuredWithFallback(primaryQuizModel, fallbackQuizModel, inputContent)
+            val rawJson = runStructuredWithFallback(
+                getPrimaryQuizModel(context),
+                getFallbackQuizModel(context),
+                inputContent
+            )
             if (rawJson.isBlank()) {
                 throw IllegalStateException("Aucune question reçue pour ce document. Réessayez.")
             }
@@ -1022,7 +1104,11 @@ Règles essentielles :
         }
 
         try {
-            val rawJson = runStructuredWithFallback(primaryFlashcardsModel, fallbackFlashcardsModel, inputContent)
+            val rawJson = runStructuredWithFallback(
+                getPrimaryFlashcardsModel(context),
+                getFallbackFlashcardsModel(context),
+                inputContent
+            )
             if (rawJson.isBlank()) {
                 throw IllegalStateException("Aucune carte reçue pour ce document. Réessayez.")
             }

@@ -23,28 +23,60 @@ const val FIREBASE_FALLBACK_APP_ID = "1:121549759850:android:c34bb5ad67029957c17
 const val FIREBASE_FALLBACK_STORAGE_BUCKET = "biblio-bf-79bf5.firebasestorage.app"
 const val FIREBASE_FALLBACK_GCM_SENDER_ID = "121549759850"
 
+private val FIREBASE_INIT_LOCK = Any()
+
 fun ensureFirebaseApp(context: Context): FirebaseApp? {
-    if (FirebaseApp.getApps(context).isNotEmpty()) {
-        return FirebaseApp.getInstance()
-    }
-    return try {
-        FirebaseApp.initializeApp(context)
-    } catch (_: Throwable) {
+    val appCtx = context.applicationContext ?: context
+    try {
+        if (FirebaseApp.getApps(appCtx).isNotEmpty()) {
+            return FirebaseApp.getInstance()
+        }
+    } catch (_: Throwable) {}
+
+    return synchronized(FIREBASE_INIT_LOCK) {
         try {
+            if (FirebaseApp.getApps(appCtx).isNotEmpty()) {
+                return@synchronized FirebaseApp.getInstance()
+            }
+        } catch (_: Throwable) {}
+
+        val defaultApp = try {
+            FirebaseApp.initializeApp(appCtx)
+        } catch (_: Throwable) {
+            null
+        }
+        if (defaultApp != null) {
+            return@synchronized defaultApp
+        }
+
+        try {
+            fun readRes(name: String, fallback: String): String {
+                return try {
+                    val id = appCtx.resources.getIdentifier(name, "string", appCtx.packageName)
+                    if (id != 0) appCtx.getString(id).trim().ifBlank { fallback } else fallback
+                } catch (_: Throwable) {
+                    fallback
+                }
+            }
             val opts = FirebaseOptions.Builder()
-                .setProjectId(FIREBASE_FALLBACK_PROJECT_ID)
-                .setApiKey(FIREBASE_FALLBACK_API_KEY)
-                .setApplicationId(FIREBASE_FALLBACK_APP_ID)
-                .setStorageBucket(FIREBASE_FALLBACK_STORAGE_BUCKET)
-                .setGcmSenderId(FIREBASE_FALLBACK_GCM_SENDER_ID)
+                .setProjectId(readRes("project_id", FIREBASE_FALLBACK_PROJECT_ID))
+                .setApiKey(readRes("google_api_key", FIREBASE_FALLBACK_API_KEY))
+                .setApplicationId(readRes("google_app_id", FIREBASE_FALLBACK_APP_ID))
+                .setStorageBucket(readRes("google_storage_bucket", FIREBASE_FALLBACK_STORAGE_BUCKET))
+                .setGcmSenderId(readRes("gcm_defaultSenderId", FIREBASE_FALLBACK_GCM_SENDER_ID))
                 .build()
-            FirebaseApp.initializeApp(context, opts)
+            FirebaseApp.initializeApp(appCtx, opts)
         } catch (e: Throwable) {
             Log.w(TAG, "Fallback FirebaseApp initialization failed: ${e.message}")
-            null
+            try {
+                if (FirebaseApp.getApps(appCtx).isNotEmpty()) FirebaseApp.getInstance() else null
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 }
+
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {

@@ -3,6 +3,7 @@ package com.example.util
 import android.content.Context
 import android.net.Uri
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
@@ -18,12 +19,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.TimeUnit
 
 object PdfThumbnailHelper {
     private const val TAG = "PdfThumbnailHelper"
@@ -32,10 +31,16 @@ object PdfThumbnailHelper {
     // Cache mémoire pour affichage instantané sans relecture disque
     private val memoryCache = LruCache<String, Bitmap>(30)
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private fun isValidImageBytes(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.size <= 50) return false
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     fun getFromMemory(docId: String): Bitmap? = memoryCache.get(docId.trim())
     fun putInMemory(docId: String, bitmap: Bitmap) { memoryCache.put(docId.trim(), bitmap) }
@@ -63,7 +68,7 @@ object PdfThumbnailHelper {
         } catch (_: Exception) {}
     }
 
-    private const val MAX_THUMB_PDF_BYTES = 6L * 1024L * 1024L
+    private const val MAX_THUMB_PDF_BYTES = 15L * 1024L * 1024L
 
     private val generatingMutex = kotlinx.coroutines.sync.Mutex()
     private val renderSemaphore = kotlinx.coroutines.sync.Semaphore(2)
@@ -177,7 +182,7 @@ object PdfThumbnailHelper {
                         try {
                             val b64 = coverUrl.substringAfter("base64,")
                             val bytes = Base64.decode(b64, Base64.DEFAULT)
-                            if (bytes.size > 50) {
+                            if (isValidImageBytes(bytes)) {
                                 val permanentDir = File(context.filesDir, "covers")
                                 if (!permanentDir.exists()) permanentDir.mkdirs()
                                 val permanentFile = File(permanentDir, "cover_${docId}.webp")
@@ -192,7 +197,7 @@ object PdfThumbnailHelper {
                     } else if (coverUrl.startsWith(FirebaseService.FIRESTORE_FILE_PREFIX, ignoreCase = true)) {
                         try {
                             val bytes = FirebaseService(context).downloadStorageBytes(coverUrl)
-                            if (bytes != null && bytes.size > 50) {
+                            if (isValidImageBytes(bytes) && bytes != null) {
                                 val permanentDir = File(context.filesDir, "covers")
                                 if (!permanentDir.exists()) permanentDir.mkdirs()
                                 val permanentFile = File(permanentDir, "cover_${docId}.webp")
@@ -211,19 +216,18 @@ object PdfThumbnailHelper {
                         }
                     } else {
                         try {
-                            val req = Request.Builder().url(coverUrl).build()
-                            httpClient.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    val bytes = resp.body?.bytes()
-                                    if (bytes != null && bytes.size > 50) {
-                                        val permanentDir = File(context.filesDir, "covers")
-                                        if (!permanentDir.exists()) permanentDir.mkdirs()
-                                        val permanentFile = File(permanentDir, "cover_${docId}.webp")
-                                        FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
-                                        if (permanentFile.exists() && permanentFile.length() > 50) {
-                                            return@withPermit permanentFile
-                                        }
-                                    }
+                            val bytes = NetworkHelper.downloadBytesResilient(
+                                url = coverUrl,
+                                userAgent = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+                                maxBytes = 8L * 1024L * 1024L
+                            )
+                            if (isValidImageBytes(bytes) && bytes != null) {
+                                val permanentDir = File(context.filesDir, "covers")
+                                if (!permanentDir.exists()) permanentDir.mkdirs()
+                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
+                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
+                                if (permanentFile.exists() && permanentFile.length() > 50) {
+                                    return@withPermit permanentFile
                                 }
                             }
                         } catch (e: Throwable) {
@@ -239,45 +243,62 @@ object PdfThumbnailHelper {
                     if (generatedFile != null && generatedFile.exists()) return@withPermit generatedFile
                 }
 
-                // 4. Si fichier distant disponible en ligne, télécharger en streaming (max 6 Mo) pour extraire la page 1 sans saturer la RAM
+                // 4. Si PDF distant (HTTP ou firestore://) disponible, extraire la page 1 sans saturer la RAM
                 val fileUrl = doc.pdfUrl?.trim()
-                if (!fileUrl.isNullOrBlank() && fileUrl.startsWith("http", ignoreCase = true)) {
+                if (!fileUrl.isNullOrBlank()) {
                     val tempPdf = File(context.cacheDir, "temp_thumb_${docId.hashCode()}_${System.nanoTime()}.pdf")
                     try {
-                        val req = Request.Builder().url(fileUrl).build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            val body = resp.body
-                            val contentLen = body?.contentLength() ?: -1L
-                            if (resp.isSuccessful && body != null && (contentLen <= 0L || contentLen <= MAX_THUMB_PDF_BYTES)) {
-                                var totalCopied = 0L
-                                var withinLimit = true
-                                body.byteStream().use { input ->
-                                    FileOutputStream(tempPdf).use { output ->
-                                        val buf = ByteArray(16 * 1024)
-                                        var read: Int
-                                        while (input.read(buf).also { read = it } != -1) {
-                                            totalCopied += read
-                                            if (totalCopied > MAX_THUMB_PDF_BYTES) {
-                                                withinLimit = false
-                                                break
-                                            }
-                                            output.write(buf, 0, read)
-                                        }
-                                        output.flush()
-                                    }
-                                }
-                                if (withinLimit && totalCopied > 100 && PdfStorageManager.isPdfValid(tempPdf)) {
-                                    val generatedFile = saveThumbnailFromPdfFile(context, docId, tempPdf)
-                                    if (generatedFile != null && generatedFile.exists()) {
-                                        return@withPermit generatedFile
-                                    }
-                                }
+                        val downloadedOk = if (fileUrl.startsWith("http", ignoreCase = true)) {
+                            NetworkHelper.downloadUrlToFileResilient(
+                                url = fileUrl,
+                                targetFile = tempPdf,
+                                maxBytes = MAX_THUMB_PDF_BYTES
+                            )
+                        } else {
+                            val fbBytes = FirebaseService(context).downloadStorageBytes(
+                                storagePath = fileUrl,
+                                maxBytes = MAX_THUMB_PDF_BYTES
+                            )
+                            if (fbBytes != null && fbBytes.size > 100) {
+                                FileOutputStream(tempPdf).use { it.write(fbBytes); it.flush() }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (downloadedOk && tempPdf.exists() && PdfStorageManager.isPdfValid(tempPdf)) {
+                            val generatedFile = saveThumbnailFromPdfFile(context, docId, tempPdf)
+                            if (generatedFile != null && generatedFile.exists()) {
+                                return@withPermit generatedFile
                             }
                         }
                     } catch (e: Throwable) {
-                        Log.d(TAG, "Extraction page 1 depuis URL distante non disponible: ${e.message}")
+                        Log.d(TAG, "Extraction page 1 depuis PDF distant non disponible: ${e.message}")
                     } finally {
                         if (tempPdf.exists()) tempPdf.delete()
+                    }
+                }
+
+                // 5. Fallback pour les documents scannés : utiliser la 1ère image de imageUrisJson
+                val rawScanJson = doc.imageUrisJson?.trim().orEmpty()
+                if (rawScanJson.startsWith("[")) {
+                    val firstScanRef = try {
+                        val arr = JSONArray(rawScanJson)
+                        (0 until arr.length()).firstNotNullOfOrNull { idx ->
+                            arr.optString(idx, "").trim().takeIf { it.isNotBlank() }
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (!firstScanRef.isNullOrBlank()) {
+                        val mediaFile = resolveRemoteMediaToFile(context, firstScanRef)
+                        if (mediaFile != null && mediaFile.exists()) {
+                            val bmp = BitmapFactory.decodeFile(mediaFile.absolutePath)
+                            if (bmp != null) {
+                                val saved = saveBitmapToLocalCovers(context, docId, bmp)
+                                if (saved != null && saved.exists()) return@withPermit saved
+                            }
+                        }
                     }
                 }
 
@@ -335,9 +356,7 @@ object PdfThumbnailHelper {
                     FirebaseService(context).downloadStorageBytes(clean)
                 }
                 clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> {
-                    httpClient.newCall(Request.Builder().url(clean).build()).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.bytes() else null
-                    }
+                    NetworkHelper.downloadBytesResilient(clean)
                 }
                 else -> null
             }

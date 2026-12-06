@@ -9,11 +9,8 @@ import com.example.data.firebase.FirebaseService
 import com.example.data.model.DocumentEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 data class ExtractedDocumentContent(
     val textContent: String,
@@ -29,11 +26,6 @@ data class ExtractedDocumentContent(
  */
 object DocumentContentExtractor {
     private const val TAG = "DocContentExtractor"
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
 
     suspend fun extractRealContent(
         context: Context,
@@ -320,16 +312,13 @@ object DocumentContentExtractor {
                     if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
                 }
                 source.startsWith("http", ignoreCase = true) -> {
-                    val req = Request.Builder()
-                        .url(source)
-                        .addHeader("User-Agent", "BiblioBF-Android-Client")
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        val bytes = if (resp.isSuccessful) resp.body?.bytes() else null
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        } else null
-                    }
+                    val bytes = NetworkHelper.downloadBytesResilient(
+                        url = source,
+                        userAgent = "BiblioBF-Android-Client"
+                    )
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } else null
                 }
                 else -> {
                     val bytes = firebase.downloadStorageBytes(source)

@@ -43,17 +43,21 @@ fun PdfCoverView(
     document: DocumentEntity,
     modifier: Modifier = Modifier,
     isFavorite: Boolean = false,
-    onToggleFavorite: (() -> Unit)? = null
+    onToggleFavorite: (() -> Unit)? = null,
+    showTopStartRatingBadge: Boolean = true,
+    showBottomStartPdfBadge: Boolean = true,
+    showBottomEndPageBadge: Boolean = true
 ) {
     val context = LocalContext.current
-    
-    val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
-    var currentBitmap by remember(document.id) { mutableStateOf<Bitmap?>(memoryBitmap) }
-    var thumbFile by remember(document.id) { mutableStateOf<File?>(null) }
 
-    // Vérifier et déclencher le rendu/téléchargement local en arrière-plan (zéro I/O sur le thread UI)
-    LaunchedEffect(document.id, document.coverUrl) {
-        if (currentBitmap == null && thumbFile == null) {
+    val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
+    val initialLocalThumb = remember(document.id) { PdfThumbnailHelper.getLocalCoverFile(context, document.id) }
+    var currentBitmap by remember(document.id) { mutableStateOf<Bitmap?>(memoryBitmap) }
+    var thumbFile by remember(document.id) { mutableStateOf<File?>(initialLocalThumb) }
+
+    // Vérifier et déclencher le rendu/téléchargement local en arrière-plan (zéro I/O réseau sur le thread UI)
+    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl, document.imageUrisJson) {
+        if (currentBitmap == null && (thumbFile == null || thumbFile?.exists() != true)) {
             val resolvedFile = withContext(Dispatchers.IO) {
                 val localExisting = PdfThumbnailHelper.getLocalCoverFile(context, document.id)
                 if (localExisting != null && localExisting.exists() && localExisting.length() > 50) {
@@ -70,6 +74,15 @@ fun PdfCoverView(
         }
     }
 
+    val directCoilCoverUrl = remember(document.coverUrl) {
+        val raw = document.coverUrl?.trim().orEmpty()
+        raw.takeIf {
+            it.startsWith("http://", ignoreCase = true) ||
+                it.startsWith("https://", ignoreCase = true) ||
+                (it.startsWith("/") && File(it).exists())
+        }
+    }
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
@@ -80,7 +93,7 @@ fun PdfCoverView(
         val activeThumb = thumbFile
         val activeBmp = currentBitmap
         when {
-            activeThumb != null -> {
+            activeThumb != null && activeThumb.exists() -> {
                 AsyncImage(
                     model = activeThumb,
                     contentDescription = "Page 1 du document ${document.title}",
@@ -96,9 +109,9 @@ fun PdfCoverView(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            !document.coverUrl.isNullOrBlank() -> {
+            directCoilCoverUrl != null -> {
                 AsyncImage(
-                    model = document.coverUrl,
+                    model = directCoilCoverUrl,
                     contentDescription = "Page 1 du document ${document.title}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -158,7 +171,7 @@ fun PdfCoverView(
         }
 
         // Badge Note Étoile (en haut à gauche) - Uniquement si le document a été évalué
-        if (document.rating > 0f) {
+        if (showTopStartRatingBadge && document.rating > 0f) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -188,30 +201,32 @@ fun PdfCoverView(
         }
 
         // Badge rouge PDF
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 8.dp, bottom = 8.dp),
-            shape = RoundedCornerShape(4.dp),
-            color = Color(0xFFDC2626)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+        if (showBottomStartPdfBadge) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 8.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(4.dp),
+                color = Color(0xFFDC2626)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.PictureAsPdf,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(10.dp)
-                )
-                Spacer(modifier = Modifier.width(3.dp))
-                Text("PDF", fontSize = 8.5.sp, fontWeight = FontWeight.Black, color = Color.White)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PictureAsPdf,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("PDF", fontSize = 8.5.sp, fontWeight = FontWeight.Black, color = Color.White)
+                }
             }
         }
 
         // Badge nombre de pages
-        if (document.pageCount > 0) {
+        if (showBottomEndPageBadge && document.pageCount > 0) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

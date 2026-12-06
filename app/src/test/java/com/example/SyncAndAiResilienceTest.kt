@@ -198,4 +198,103 @@ class SyncAndAiResilienceTest {
         assertTrue(realCatalogHeader.contains("starter_pc_elec"))
         assertTrue(realCatalogHeader.contains("[DOC_CARD:id]"))
     }
+
+    @Test
+    fun ensureFirebaseApp_initializesDefaultAppUnderRobolectric() {
+        val app = com.example.util.ensureFirebaseApp(context)
+        assertNotNull(app)
+        assertTrue(com.google.firebase.FirebaseApp.getApps(context).isNotEmpty())
+        assertEquals(app!!.name, com.google.firebase.FirebaseApp.getInstance().name)
+    }
+
+    @Test
+    fun lightweightProjection_includesCoverUrlAndScannedImages() {
+        val projected = firebaseService.lightweightDocProjectedFieldsJson().toString()
+        assertTrue(projected.contains("\"coverUrl\""))
+        assertTrue(projected.contains("\"imageUrisJson\""))
+    }
+
+    @Test
+    fun repositoryMergeHydratedFields_preservesLocalCoverAndSamplePagesWhenIncomingIsLightweight() {
+        val repo = com.example.data.repository.BibliobfRepository(
+            documentDao = db.documentDao(),
+            readingDao = db.readingDao(),
+            interactionDao = db.interactionDao(),
+            badgeDao = db.badgeDao(),
+            notificationDao = db.notificationDao(),
+            userDao = db.userDao(),
+            chatMessageDao = db.chatMessageDao(),
+            context = context,
+            firebaseService = firebaseService
+        )
+        val existingHydrated = DocumentEntity(
+            id = "doc_bep1_elec",
+            title = "Cours Électrotechnique BEP 1",
+            description = "Description",
+            subject = "Électrotechnique",
+            gradeLevel = "BEP 1",
+            docType = "Cours",
+            category = "BEP",
+            year = 2025,
+            pdfUrl = "https://example.com/cours.pdf",
+            coverUrl = "https://example.com/cover.webp",
+            pdfSamplePagesJson = "[{\"textBody\":\"La loi d'Ohm relie tension U, résistance R et intensité I par U = R × I.\"}]",
+            imageUrisJson = "[\"https://example.com/page1.jpg\"]",
+            correctionsJson = "[{\"title\":\"Corrigé officiel\"}]"
+        )
+        val lightweightIncoming = existingHydrated.copy(
+            title = "Cours Électrotechnique BEP 1 (Maj)",
+            coverUrl = null,
+            pdfSamplePagesJson = "",
+            imageUrisJson = null,
+            correctionsJson = null
+        )
+
+        val merged = repo.mergeHydratedFields(existing = existingHydrated, incoming = lightweightIncoming)
+        assertEquals("Cours Électrotechnique BEP 1 (Maj)", merged.title)
+        assertEquals("https://example.com/cover.webp", merged.coverUrl)
+        assertTrue(merged.pdfSamplePagesJson.contains("loi d'Ohm"))
+        assertEquals("[\"https://example.com/page1.jpg\"]", merged.imageUrisJson)
+        assertEquals("[{\"title\":\"Corrigé officiel\"}]", merged.correctionsJson)
+    }
+
+    @Test
+    fun quizEligibilityHelper_extractsStructuredJsonPagesWhileRejectingDescriptionClones() {
+        val structuredJson = """
+            [
+              {
+                "title": "Chapitre 1 : La loi d'Ohm en courant continu",
+                "sectionHeader": "I. Définition et formule",
+                "textBody": "Aux bornes d'un conducteur ohmique, la tension U est proportionnelle à l'intensité I : U = R × I.",
+                "exercises": [
+                  {
+                    "instructions": "Calculer la résistance R pour U = 12 V et I = 0,5 A.",
+                    "questions": ["Quelle est la valeur exacte de R en ohms ?"],
+                    "solutionPreview": "R = U / I = 12 / 0,5 = 24 ohms."
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val extracted = com.example.util.QuizEligibilityHelper.extractCleanSampleBodyText(
+            pdfSamplePagesJson = structuredJson,
+            description = "Fiche de cours physique BEP 1"
+        )
+        assertTrue(extracted.contains("U = R × I"))
+        assertTrue(extracted.contains("24 ohms"))
+
+        val clonedDescJson = """
+            [
+              {
+                "textBody": "Voici un document très utile pour réviser efficacement les épreuves de fin d'année scolaire."
+              }
+            ]
+        """.trimIndent()
+        val rejected = com.example.util.QuizEligibilityHelper.extractCleanSampleBodyText(
+            pdfSamplePagesJson = clonedDescJson,
+            description = "Voici un document très utile pour réviser efficacement les épreuves de fin d'année scolaire."
+        )
+        assertTrue(rejected.isBlank())
+    }
 }
+

@@ -20,21 +20,13 @@ import com.example.data.firebase.FirebaseService
 import com.example.data.model.DocumentEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 object PdfStorageManager {
     private const val TAG = "PdfStorageManager"
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
 
     fun sanitizeDocId(docId: String): String {
         return docId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "unknown_doc" }
@@ -292,46 +284,21 @@ object PdfStorageManager {
                 for (candidateUrl in candidateUrls) {
                     try {
                         onProgress(0.2f)
-                        val reqBuilder = Request.Builder()
-                            .url(candidateUrl)
-                            .addHeader("User-Agent", "BiblioBF-Android-Client")
-
-                        client.newCall(reqBuilder.build()).execute().use { response ->
-                            if (response.isSuccessful) {
-                                val body = response.body
-                                if (body != null) {
-                                    val contentLength = body.contentLength()
-                                    val inputStream = body.byteStream()
-                                    val outputStream = FileOutputStream(tempFile)
-                                    try {
-                                        val buffer = ByteArray(16 * 1024)
-                                        var bytesRead: Int
-                                        var totalRead = 0L
-                                        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                                            outputStream.write(buffer, 0, bytesRead)
-                                            totalRead += bytesRead
-                                            if (contentLength > 0) {
-                                                val progress = (totalRead.toFloat() / contentLength).coerceIn(0.2f, 0.95f)
-                                                onProgress(progress)
-                                            }
-                                        }
-                                        outputStream.flush()
-                                    } finally {
-                                        try { outputStream.close() } catch (_: Exception) {}
-                                        try { inputStream.close() } catch (_: Exception) {}
-                                    }
-
-                                    if (tempFile.exists() && tempFile.length() > 50 && isPdfValid(tempFile)) {
-                                        if (targetFile.exists()) targetFile.delete()
-                                        if (tempFile.renameTo(targetFile)) {
-                                            downloadSucceeded = true
-                                        } else {
-                                            tempFile.copyTo(targetFile, overwrite = true)
-                                            tempFile.delete()
-                                            downloadSucceeded = true
-                                        }
-                                    }
-                                }
+                        val ok = NetworkHelper.downloadUrlToFileResilient(
+                            url = candidateUrl,
+                            targetFile = tempFile,
+                            userAgent = "BiblioBF-Android-Client",
+                            maxBytes = 50L * 1024L * 1024L,
+                            onProgress = onProgress
+                        )
+                        if (ok && tempFile.exists() && tempFile.length() > 50 && isPdfValid(tempFile)) {
+                            if (targetFile.exists()) targetFile.delete()
+                            if (tempFile.renameTo(targetFile)) {
+                                downloadSucceeded = true
+                            } else {
+                                tempFile.copyTo(targetFile, overwrite = true)
+                                tempFile.delete()
+                                downloadSucceeded = true
                             }
                         }
                     } catch (e: Exception) {
@@ -431,27 +398,21 @@ object PdfStorageManager {
                 for (candidateUrl in candidateUrls) {
                     try {
                         onProgress(0.25f)
-                        val req = Request.Builder()
-                            .url(candidateUrl)
-                            .addHeader("User-Agent", "BiblioBF-Android-Client")
-                            .build()
-                        client.newCall(req).execute().use { response ->
-                            val body = if (response.isSuccessful) response.body else null
-                            if (body != null) {
-                                FileOutputStream(tempFile).use { out ->
-                                    body.byteStream().copyTo(out)
-                                    out.flush()
-                                }
-                                if (isPdfValid(tempFile)) {
-                                    if (targetFile.exists()) targetFile.delete()
-                                    if (!tempFile.renameTo(targetFile)) {
-                                        tempFile.copyTo(targetFile, overwrite = true)
-                                        tempFile.delete()
-                                    }
-                                    onProgress(1.0f)
-                                    return@withContext targetFile
-                                }
+                        val ok = NetworkHelper.downloadUrlToFileResilient(
+                            url = candidateUrl,
+                            targetFile = tempFile,
+                            userAgent = "BiblioBF-Android-Client",
+                            maxBytes = 50L * 1024L * 1024L,
+                            onProgress = onProgress
+                        )
+                        if (ok && isPdfValid(tempFile)) {
+                            if (targetFile.exists()) targetFile.delete()
+                            if (!tempFile.renameTo(targetFile)) {
+                                tempFile.copyTo(targetFile, overwrite = true)
+                                tempFile.delete()
                             }
+                            onProgress(1.0f)
+                            return@withContext targetFile
                         }
                     } catch (e: Exception) {
                         Log.w(TAG, "downloadRealPdfOnly HTTP failed: ${e.message}")
@@ -529,25 +490,21 @@ object PdfStorageManager {
             for (candidateUrl in urls) {
                 try {
                     onProgress(0.25f)
-                    val reqBuilder = Request.Builder()
-                        .url(candidateUrl)
-                        .addHeader("User-Agent", "BiblioBF-Android-Client")
-                    client.newCall(reqBuilder.build()).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val bytes = response.body?.bytes()
-                            if (bytes != null && bytes.size > 50) {
-                                FileOutputStream(tempFile).use { it.write(bytes) }
-                                if (isPdfValid(tempFile)) {
-                                    if (targetFile.exists()) targetFile.delete()
-                                    if (!tempFile.renameTo(targetFile)) {
-                                        tempFile.copyTo(targetFile, overwrite = true)
-                                        tempFile.delete()
-                                    }
-                                    onProgress(1.0f)
-                                    return@withContext Result.success(targetFile)
-                                }
-                            }
+                    val ok = NetworkHelper.downloadUrlToFileResilient(
+                        url = candidateUrl,
+                        targetFile = tempFile,
+                        userAgent = "BiblioBF-Android-Client",
+                        maxBytes = 50L * 1024L * 1024L,
+                        onProgress = onProgress
+                    )
+                    if (ok && isPdfValid(tempFile)) {
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!tempFile.renameTo(targetFile)) {
+                            tempFile.copyTo(targetFile, overwrite = true)
+                            tempFile.delete()
                         }
+                        onProgress(1.0f)
+                        return@withContext Result.success(targetFile)
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Corrigé PDF download attempt failed for $candidateUrl: ${e.message}")

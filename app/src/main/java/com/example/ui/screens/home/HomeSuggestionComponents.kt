@@ -380,7 +380,8 @@ fun SuggestedDocumentCard(
             ) {
                 PdfCoverView(
                     document = document,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    showBottomEndPageBadge = false
                 )
 
                 // Badge de format / pages au pied de l'image
@@ -701,16 +702,17 @@ fun CompactGridSuggestedCard(
             ) {
                 PdfCoverView(
                     document = document,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    showTopStartRatingBadge = false
                 )
 
-                // Badge classe / niveau en haut à gauche (compact, une seule ligne, ne cache jamais la miniature)
+                // Badge classe / niveau en haut à gauche (compact, une seule ligne, sans chevauchement)
                 Surface(
                     shape = RoundedCornerShape(bottomEnd = 8.dp),
                     color = Color.Black.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .widthIn(max = 114.dp)
+                        .widthIn(max = 104.dp)
                 ) {
                     Text(
                         text = com.example.util.GradeMatcher.formatCompactGradeBadge(document.gradeLevel),
@@ -724,29 +726,31 @@ fun CompactGridSuggestedCard(
                     )
                 }
 
-                // Note ou pages en bas
-                Surface(
-                    shape = RoundedCornerShape(topStart = 8.dp),
-                    color = Color.Black.copy(alpha = 0.7f),
-                    modifier = Modifier.align(Alignment.BottomEnd)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // Badge note étoile en haut à droite si noté (aucun chevauchement avec PDF / pages en bas)
+                if (document.rating > 0f) {
+                    Surface(
+                        shape = RoundedCornerShape(bottomStart = 8.dp),
+                        color = Color.Black.copy(alpha = 0.7f),
+                        modifier = Modifier.align(Alignment.TopEnd)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = null,
-                            tint = Color(0xFFFBBF24),
-                            modifier = Modifier.size(10.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = if (document.rating > 0f) String.format(java.util.Locale.US, "%.1f", document.rating) else "${document.pageCount}p",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f", document.rating),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }

@@ -130,7 +130,7 @@ fun AiAssistantScreen(
         remember { mutableStateOf(null) }
     }
 
-    val aiTutor = remember { AiEducationalTutor() }
+    val aiTutor = remember(context) { AiEducationalTutor(context) }
 
     // Speech-To-Text Manager
     val sttManager = remember(context) { SpeechToTextManager(context) }

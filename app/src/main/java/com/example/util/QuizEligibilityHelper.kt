@@ -90,10 +90,36 @@ object QuizEligibilityHelper {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i)
                     if (obj != null) {
+                        val pageParts = mutableListOf<String>()
+                        val title = obj.optString("title", "").trim()
+                        val header = obj.optString("sectionHeader", "").trim()
                         val textBody = obj.optString("textBody", "").trim()
                         val isAutoPlaceholder = descNorm.isNotBlank() && textBody == descNorm
-                        if (textBody.length >= 60 && !isAutoPlaceholder) {
-                            extracted.append(textBody).append("\n\n")
+                        if (title.isNotBlank() && title != descNorm) pageParts.add(title)
+                        if (header.isNotBlank() && header != descNorm) pageParts.add(header)
+                        if (textBody.isNotBlank() && !isAutoPlaceholder) pageParts.add(textBody)
+
+                        val exercises = obj.optJSONArray("exercises")
+                        if (exercises != null) {
+                            for (eIdx in 0 until exercises.length()) {
+                                val ex = exercises.optJSONObject(eIdx) ?: continue
+                                val instr = ex.optString("instructions", "").trim()
+                                val sol = ex.optString("solutionPreview", "").trim()
+                                if (instr.isNotBlank()) pageParts.add(instr)
+                                val questions = ex.optJSONArray("questions")
+                                if (questions != null) {
+                                    for (qIdx in 0 until questions.length()) {
+                                        val q = questions.optString(qIdx, "").trim()
+                                        if (q.isNotBlank()) pageParts.add(q)
+                                    }
+                                }
+                                if (sol.isNotBlank()) pageParts.add(sol)
+                            }
+                        }
+
+                        val combinedPage = pageParts.joinToString("\n").trim()
+                        if (combinedPage.length >= 60 && combinedPage != descNorm) {
+                            extracted.append(combinedPage).append("\n\n")
                         }
                     } else {
                         val str = arr.optString(i, "").trim()

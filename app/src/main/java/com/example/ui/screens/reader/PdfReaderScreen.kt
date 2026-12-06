@@ -235,7 +235,7 @@ fun PdfReaderScreen(
                     return@launch
                 }
 
-                val tutor = com.example.data.ai.AiEducationalTutor()
+                val tutor = com.example.data.ai.AiEducationalTutor(context)
                 val (quiz, questions) = tutor.generateQuiz(
                     sourceId = doc.id,
                     sourceType = extracted.sourceKind,
