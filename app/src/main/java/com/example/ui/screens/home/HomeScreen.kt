@@ -352,7 +352,7 @@ fun HomeScreen(
                     Scaffold(
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(contentBlurRadius)
+                            .then(if (contentBlurRadius > 0.dp) Modifier.blur(contentBlurRadius) else Modifier)
                             .imePadding(),
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         snackbarHost = { SnackbarHost(snackbarHostState) },

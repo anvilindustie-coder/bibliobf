@@ -146,7 +146,8 @@ fun BibliobfBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .heightIn(min = 64.dp),
+                .heightIn(min = 64.dp)
+                .testTag("bibliobf_bottom_bar"),
             shape = RoundedCornerShape(24.dp),
             color = if (isDark) Color(0xEE1E293B) else Color(0xF7FFFFFF),
             border = BorderStroke(
@@ -158,6 +159,7 @@ fun BibliobfBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -282,8 +284,7 @@ private fun BottomNavGlassItem(
 
     Column(
         modifier = modifier
-            .fillMaxHeight()
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 4.dp)

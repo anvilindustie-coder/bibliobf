@@ -236,7 +236,9 @@ fun BibliobfNavGraph(
     }
 
     Scaffold(
-        modifier = Modifier.blur(navBlurRadius),
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (navBlurRadius > 0.dp) Modifier.blur(navBlurRadius) else Modifier),
         containerColor = if (ThemeState.isDarkMode) DarkBackground else LightBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
