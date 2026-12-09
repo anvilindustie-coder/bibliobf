@@ -8,14 +8,12 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 
 private const val TAG = "AppCheckInit"
 
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 const val FIREBASE_FALLBACK_PROJECT_ID = "biblio-bf-79bf5"
 const val FIREBASE_FALLBACK_API_KEY = "AIzaSyBTnyQKtRbJJnHc5QxxddofIg7yHxhotHI"
@@ -108,32 +106,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
-            val optionSiteKey = app.options.recaptchaSiteKey?.trim().orEmpty()
-            val directSiteKey = try {
-                context.getString(com.example.R.string.recaptcha_site_key).trim()
-            } catch (_: Throwable) {
-                ""
-            }
-            val resSiteKey = if (directSiteKey.isNotBlank()) {
-                directSiteKey
-            } else {
-                val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
-                if (resId != 0) context.getString(resId).trim() else ""
-            }
-            val siteKey = optionSiteKey.ifBlank { resSiteKey }
-
-            if (siteKey.isNotBlank()) {
-                try {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance()
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                } catch (recaptchaErr: Throwable) {
-                    Log.e(TAG, "RecaptchaAppCheckProviderFactory install error", recaptchaErr)
-                }
-            } else {
-                Log.e(TAG, "recaptcha_site_key not available in release package.")
-            }
+            // Exported release builds intentionally skip reCAPTCHA App Check so cloned/sideloaded
+            // and Play Store APKs use direct REST + remote key rotation without reCAPTCHA blocks.
+            Log.i(TAG, "Release build: reCAPTCHA App Check disabled.")
         }
     } catch (e: Throwable) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)

@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         com.example.util.configureAppCheck(this, intent)
         com.example.data.ai.AiEducationalTutor.initAppContext(applicationContext)
+        com.example.data.ai.RemoteApiKeyManager.prefetchIfNeeded(applicationContext)
         com.example.util.SmartNotificationManager.recordInstallTimeIfNeeded(applicationContext)
         com.example.util.AppForegroundTracker.setForeground(true)
         configureEdgeToEdge(resolveInitialDarkMode())

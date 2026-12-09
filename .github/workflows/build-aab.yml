@@ -53,6 +53,7 @@ jobs:
           check_secret "BIBLIOBF_GEMINI_KEY" "${BIBLIOBF_GEMINI_KEY:-}" "false"
           check_secret "GEMINI_API_KEY" "${GEMINI_API_KEY:-}" "false"
           check_secret "GITHUB_UPLOAD_RELAY_URL" "${GITHUB_UPLOAD_RELAY_URL:-}" "false"
+          check_secret "GITHUB_API_CONFIG_URL" "${GITHUB_API_CONFIG_URL:-}" "false"
           check_secret "GOOGLE_SERVICES_JSON" "${GOOGLE_SERVICES_JSON:-}" "false"
 
           if [ "$MISSING" -ne 0 ]; then
@@ -67,6 +68,7 @@ jobs:
           BIBLIOBF_GEMINI_KEY: ${{ secrets.BIBLIOBF_GEMINI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
+          GITHUB_API_CONFIG_URL: ${{ secrets.GITHUB_API_CONFIG_URL }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
 
       - name: Verifier le fichier Release Key
@@ -134,12 +136,15 @@ jobs:
             fi
             RELAY_URL="${GITHUB_UPLOAD_RELAY_URL:-https://bibliobf-upload.anvilindustie.workers.dev}"
             printf 'GITHUB_UPLOAD_RELAY_URL=%s\n' "$RELAY_URL"
+            API_CFG_URL="${GITHUB_API_CONFIG_URL:-https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/api-keys.json}"
+            printf 'GITHUB_API_CONFIG_URL=%s\n' "$API_CFG_URL"
           } > .env
           echo "[OK] .env prepare pour le build release."
         env:
           BIBLIOBF_GEMINI_KEY: ${{ secrets.BIBLIOBF_GEMINI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
+          GITHUB_API_CONFIG_URL: ${{ secrets.GITHUB_API_CONFIG_URL }}
 
       - name: Générer l'AAB et l'APK signés
         run: |
@@ -153,6 +158,7 @@ jobs:
           BIBLIOBF_GEMINI_KEY: ${{ secrets.BIBLIOBF_GEMINI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
+          GITHUB_API_CONFIG_URL: ${{ secrets.GITHUB_API_CONFIG_URL || format('https://raw.githubusercontent.com/{0}/main/api-keys.json', github.repository) }}
 
       - name: Publier l'AAB et l'APK
         uses: actions/upload-artifact@v6

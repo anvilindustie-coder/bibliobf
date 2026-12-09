@@ -206,6 +206,14 @@ test("valid document, comment, notification, reading session succeed and unknown
     })
   );
 
+  await assertSucceeds(
+    db.collection("bibliobf_meta").doc("ai_config").set({
+      apiKeys: ["AQ.DummyKeyExample1234567890"],
+      remoteConfigUrl: "https://raw.githubusercontent.com/example/repo/main/api-keys.json",
+      updatedAt: 1700000000000,
+    })
+  );
+
   await assertFails(
     db.collection("bibliobf_meta").doc("app_version").set({
       latestVersionCode: 0,

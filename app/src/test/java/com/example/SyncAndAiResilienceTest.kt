@@ -562,6 +562,124 @@ class SyncAndAiResilienceTest {
             context.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun vertexExpressKey_routesToAiPlatformAndAdaptsThinkingBudgetForGemini25() {
+        val aqKey = "AQ.Ab8RN6DummyExpressKeyExample12345"
+        val aizaKey = "AIzaSyDummyDeveloperKeyExample12345"
+
+        assertTrue(AiEducationalTutor.isVertexExpressApiKey(aqKey))
+        assertFalse(AiEducationalTutor.isVertexExpressApiKey(aizaKey))
+
+        val vertexUrl = AiEducationalTutor.buildGeminiRestEndpointUrl(aqKey, "gemini-2.5-flash")
+        assertTrue(vertexUrl.startsWith("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"))
+        assertFalse(vertexUrl.contains("key="))
+
+        val devUrl = AiEducationalTutor.buildGeminiRestEndpointUrl(aizaKey, "gemini-4-hydrogen")
+        assertTrue(devUrl.startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent"))
+
+        val gemini25Payload = aiTutor.buildGeminiRestChatRequestJson(
+            dynamicContextHeader = "[LANGUE OBLIGATOIRE: français]",
+            question = "Explique Pythagore",
+            chatHistory = emptyList(),
+            imageBase64 = null,
+            thinkingLevel = "minimal",
+            modelName = "gemini-2.5-flash"
+        )
+        val genCfg25 = gemini25Payload.getJSONObject("generationConfig")
+        val thinking25 = genCfg25.getJSONObject("thinkingConfig")
+        assertTrue(thinking25.has("thinkingBudget"))
+        assertEquals(0, thinking25.getInt("thinkingBudget"))
+        assertFalse(thinking25.has("thinkingLevel"))
+    }
+
+    @Test
+    fun remoteApiKeyManager_parsesGithubAndFirestorePayloadsAndRotatesFailedKeys() {
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        try {
+            val jsonObjPayload = """
+                {
+                  "_comment": "ignore me",
+                  "remoteConfigUrl": "https://raw.githubusercontent.com/user/repo/main/api-keys.json",
+                  "keys": [
+                    "YOUR_PRIMARY_GEMINI_API_KEY",
+                    "AIzaSyValidPrimaryKey0000000000000001",
+                    "AQ.Ab8RN6ValidBackupExpressKey00000002"
+                  ]
+                }
+            """.trimIndent()
+
+            val parsedObj = com.example.data.ai.RemoteApiKeyManager.parseRemoteKeysPayload(jsonObjPayload)
+            assertEquals(2, parsedObj.keys.size)
+            assertEquals("AIzaSyValidPrimaryKey0000000000000001", parsedObj.keys[0])
+            assertEquals("AQ.Ab8RN6ValidBackupExpressKey00000002", parsedObj.keys[1])
+            assertEquals(
+                "https://raw.githubusercontent.com/user/repo/main/api-keys.json",
+                parsedObj.remoteConfigUrl
+            )
+
+            val b64Inner = android.util.Base64.encodeToString(
+                """["AQ.Ab8RN6EncodedKeyFromGithub00000003"]""".toByteArray(),
+                android.util.Base64.NO_WRAP
+            )
+            val parsedB64 = com.example.data.ai.RemoteApiKeyManager.parseRemoteKeysPayload(
+                """{"keys_b64": "$b64Inner"}"""
+            )
+            assertEquals(listOf("AQ.Ab8RN6EncodedKeyFromGithub00000003"), parsedB64.keys)
+
+            val firestoreDoc = JSONObject(
+                """
+                {
+                  "fields": {
+                    "remoteConfigUrl": {"stringValue": "https://bibliobf.example.workers.dev/api-keys.json"},
+                    "apiKeys": {
+                      "arrayValue": {
+                        "values": [
+                          {"stringValue": "YOUR_BACKUP_GEMINI_API_KEY"},
+                          {"stringValue": "AIzaSyFirestoreLiveKey00000000000004"}
+                        ]
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+            val parsedFs = com.example.data.ai.RemoteApiKeyManager.parseFirestoreAiConfigDocument(firestoreDoc)
+            assertEquals(listOf("AIzaSyFirestoreLiveKey00000000000004"), parsedFs.keys)
+            assertEquals("https://bibliobf.example.workers.dev/api-keys.json", parsedFs.remoteConfigUrl)
+
+            // Health rotation test via SharedPreferences cache
+            context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE).edit()
+                .putString(
+                    "cached_remote_keys_json",
+                    """["AIzaSyKeyOne0000000000000000000001","AQ.Ab8RN6KeyTwo000000000000000000002"]"""
+                )
+                .commit()
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+
+            val initial = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
+            assertTrue(initial.indexOf("AIzaSyKeyOne0000000000000000000001") < initial.indexOf("AQ.Ab8RN6KeyTwo000000000000000000002"))
+
+            // Simulate HTTP 403 on KeyOne -> excluded immediately from ordered candidates
+            com.example.data.ai.RemoteApiKeyManager.markKeyFailed(context, "AIzaSyKeyOne0000000000000000000001", 403)
+            val after403 = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
+            assertFalse(after403.contains("AIzaSyKeyOne0000000000000000000001"))
+            assertTrue(after403.contains("AQ.Ab8RN6KeyTwo000000000000000000002"))
+
+            // Simulate HTTP 429 cooldown on KeyTwo -> pushed behind healthy keys during cooldown
+            com.example.data.ai.RemoteApiKeyManager.markKeyFailed(
+                context,
+                "AQ.Ab8RN6KeyTwo000000000000000000002",
+                429,
+                nowMillis = 1_000_000L
+            )
+            val afterCooldownExpiry = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(
+                context,
+                nowMillis = 1_120_000L
+            )
+            assertTrue(afterCooldownExpiry.contains("AQ.Ab8RN6KeyTwo000000000000000000002"))
+        } finally {
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        }
+    }
 }
-
-

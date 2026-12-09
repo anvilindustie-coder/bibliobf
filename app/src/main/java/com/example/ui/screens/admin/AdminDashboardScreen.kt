@@ -2308,6 +2308,106 @@ fun AdminDashboardScreen(
                                     }
                                 }
                             }
+
+                            item {
+                                var remoteKeysText by remember {
+                                    mutableStateOf(
+                                        com.example.data.ai.RemoteApiKeyManager
+                                            .getOrderedCandidateKeys(context)
+                                            .joinToString("\n")
+                                    )
+                                }
+                                var githubJsonUrlText by remember {
+                                    mutableStateOf(
+                                        com.example.data.ai.RemoteApiKeyManager
+                                            .getCustomGithubConfigUrl(context)
+                                    )
+                                }
+                                var isSavingAiKeys by remember { mutableStateOf(false) }
+
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(16.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.VpnKey,
+                                                contentDescription = null,
+                                                tint = ElectricBlueGlow,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = "Clés API IA (Rotation GitHub / Cloud)",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                                Text(
+                                                    text = "Changez vos clés (AIza... ou AQ....) ou l'URL api-keys.json sans jamais mettre à jour l'APK. Cache instantané, zéro ralentissement.",
+                                                    fontSize = 11.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(12.dp))
+
+                                        OutlinedTextField(
+                                            value = githubJsonUrlText,
+                                            onValueChange = { githubJsonUrlText = it },
+                                            label = { Text("URL GitHub raw / Worker (api-keys.json)") },
+                                            placeholder = { Text("https://raw.githubusercontent.com/.../api-keys.json") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        OutlinedTextField(
+                                            value = remoteKeysText,
+                                            onValueChange = { remoteKeysText = it },
+                                            label = { Text("Clés API de secours (1 par ligne ou séparées par virgule)") },
+                                            placeholder = { Text("AIza...\nAQ....") },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+
+                                        Spacer(modifier = Modifier.height(12.dp))
+
+                                        LiquidGlassButton(
+                                            text = if (isSavingAiKeys) "Synchronisation..." else "Mettre à jour les clés IA",
+                                            icon = if (isSavingAiKeys) null else Icons.Filled.CloudUpload,
+                                            isLoading = isSavingAiKeys,
+                                            onClick = {
+                                                isSavingAiKeys = true
+                                                coroutineScope.launch {
+                                                    val res = com.example.data.ai.RemoteApiKeyManager.publishCloudAiConfig(
+                                                        context = context,
+                                                        rawKeysInput = remoteKeysText,
+                                                        remoteConfigUrl = githubJsonUrlText
+                                                    )
+                                                    isSavingAiKeys = false
+                                                    res.fold(
+                                                        onSuccess = { count ->
+                                                            remoteKeysText = com.example.data.ai.RemoteApiKeyManager
+                                                                .getOrderedCandidateKeys(context)
+                                                                .joinToString("\n")
+                                                            snackbarHostState.showSnackbar("Config IA enregistrée ($count clé(s) active(s) immédiatement) !")
+                                                        },
+                                                        onFailure = { err ->
+                                                            snackbarHostState.showSnackbar(err.message ?: "Erreur d'enregistrement des clés IA.")
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

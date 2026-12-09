@@ -62,6 +62,12 @@ android {
         ?: "https://bibliobf-upload.anvilindustie.workers.dev"
     ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "GITHUB_UPLOAD_RELAY_URL", "\"$envGithubRelayUrl\"")
+    val envGithubApiConfigUrl = (
+      System.getenv("GITHUB_API_CONFIG_URL")?.takeIf { it.isNotBlank() }
+        ?: dotEnvMap["GITHUB_API_CONFIG_URL"]?.takeIf { it.isNotBlank() }
+        ?: ""
+    ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "GITHUB_API_CONFIG_URL", "\"$envGithubApiConfigUrl\"")
   }
 
   signingConfigs {
@@ -137,6 +143,7 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("GEMINI_API_KEY")
   ignoreList.add("GITHUB_UPLOAD_RELAY_URL")
+  ignoreList.add("GITHUB_API_CONFIG_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -174,7 +181,7 @@ dependencies {
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
-  implementation(libs.firebase.appcheck.recaptcha)
+  // implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)

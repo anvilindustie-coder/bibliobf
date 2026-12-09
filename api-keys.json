@@ -1,0 +1,7 @@
+{
+  "_comment": "Ajoutez vos cles API Gemini (AIza... ou AQ....) dans le tableau 'keys' ci-dessous. Pour un depot public, preferez un Gist secret, un Worker Cloudflare ou la console Admin/Firestore afin d'eviter la revocation automatique par Google.",
+  "keys": [
+    "YOUR_PRIMARY_GEMINI_API_KEY",
+    "YOUR_BACKUP_GEMINI_API_KEY"
+  ]
+}
