@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
@@ -37,8 +37,10 @@ object ProfilePhotoManager {
     private const val JPEG_QUALITY = 78
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .dns(NetworkHelper.ipv4FirstDns)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     /**
@@ -231,13 +233,14 @@ object ProfilePhotoManager {
             } else if (remoteAvatar.startsWith("http://") || remoteAvatar.startsWith("https://")) {
                 // Téléchargement distant
                 val request = Request.Builder().url(remoteAvatar).build()
-                val response = httpClient.newCall(request).execute()
-                if (response.isSuccessful) {
-                    val bytes = response.body?.bytes()
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        destinationFile.writeBytes(bytes)
-                        Log.d(TAG, "Avatar téléchargé depuis URL (${bytes.size / 1024} Ko)")
-                        return@withContext destinationFile
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val bytes = response.body?.bytes()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            destinationFile.writeBytes(bytes)
+                            Log.d(TAG, "Avatar téléchargé depuis URL (${bytes.size / 1024} Ko)")
+                            return@withContext destinationFile
+                        }
                     }
                 }
             } else if (remoteAvatar.startsWith("/")) {

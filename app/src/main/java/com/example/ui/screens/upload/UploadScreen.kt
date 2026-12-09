@@ -207,11 +207,17 @@ fun UploadScreen(
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameIndex != -1 && cursor.moveToFirst()) {
-                        name = cursor.getString(nameIndex)
+                        name = cursor.getString(nameIndex) ?: name
                     }
                 }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null || bytes.size < 4) {
+                val bytes = com.example.util.PdfStorageManager.readUriBytesBounded(
+                    context = context,
+                    uri = uri,
+                    maxBytes = 35 * 1024 * 1024
+                ).getOrElse { err ->
+                    throw Exception(err.message ?: "Fichier inaccessible ou trop volumineux.")
+                }
+                if (bytes.size < 4) {
                     throw Exception("Fichier inaccessible ou vide.")
                 }
                 val isValidPdf = bytes[0] == '%'.code.toByte() &&
@@ -220,9 +226,6 @@ fun UploadScreen(
                         bytes[3] == 'F'.code.toByte()
                 if (!isValidPdf) {
                     throw Exception("Le fichier sélectionné n'est pas un document PDF valide.")
-                }
-                if (bytes.size > 35 * 1024 * 1024) {
-                    throw Exception("Ce PDF dépasse la limite autorisée (35 Mo).")
                 }
 
                 withContext(Dispatchers.Main) {
@@ -322,10 +325,14 @@ fun UploadScreen(
                     context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                         val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (nameIndex != -1 && cursor.moveToFirst()) {
-                            name = cursor.getString(nameIndex)
+                            name = cursor.getString(nameIndex) ?: name
                         }
                     }
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    val bytes = com.example.util.PdfStorageManager.readUriBytesBounded(
+                        context = context,
+                        uri = uri,
+                        maxBytes = 40 * 1024 * 1024
+                    ).getOrElse { ByteArray(0) }
                     val isValidPdf = bytes.size >= 4 &&
                             bytes[0] == '%'.code.toByte() &&
                             bytes[1] == 'P'.code.toByte() &&
@@ -482,13 +489,15 @@ fun UploadScreen(
             }
             val pdfUri = scanResult?.pdf?.uri
             if (pdfUri != null && selectedFileBytes == null) {
-                try {
-                    val bytes = context.contentResolver.openInputStream(pdfUri)?.use { it.readBytes() }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        selectedFileBytes = bytes
-                        selectedFileName = "Sujet_Numerise_${System.currentTimeMillis()}.pdf"
-                    }
-                } catch (_: Exception) {}
+                val bytes = com.example.util.PdfStorageManager.readUriBytesBounded(
+                    context = context,
+                    uri = pdfUri,
+                    maxBytes = 35 * 1024 * 1024
+                ).getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    selectedFileBytes = bytes
+                    selectedFileName = "Sujet_Numerise_${System.currentTimeMillis()}.pdf"
+                }
             }
         }
     }
@@ -497,12 +506,25 @@ fun UploadScreen(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
-        if (success && temporaryCameraUri != null) {
+        val capturedUri = temporaryCameraUri
+        if (success && capturedUri != null) {
             coroutineScope.launch {
-                val croppedUri = DocumentEdgeCropper.autoDetectAndCrop(context, temporaryCameraUri!!)
+                val croppedUri = DocumentEdgeCropper.autoDetectAndCrop(context, capturedUri)
                 scannedImageUris.add(croppedUri)
                 runOcrOnScannedImages()
                 snackbarHostState.showSnackbar("Document capturé et bordures ajustées !")
+            }
+        }
+    }
+
+    fun launchDirectCameraSafely() {
+        runCatching {
+            val uri = createTempCameraUri(context)
+            temporaryCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Impossible d'ouvrir l'appareil photo sur cet appareil.")
             }
         }
     }
@@ -512,18 +534,17 @@ fun UploadScreen(
         if (activity != null) {
             scannerClient.getStartScanIntent(activity)
                 .addOnSuccessListener { intentSender ->
-                    documentScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    runCatching {
+                        documentScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    }.onFailure {
+                        launchDirectCameraSafely()
+                    }
                 }
                 .addOnFailureListener {
-                    // Fallback to direct camera with auto-edge-cropping
-                    val uri = createTempCameraUri(context)
-                    temporaryCameraUri = uri
-                    cameraLauncher.launch(uri)
+                    launchDirectCameraSafely()
                 }
         } else {
-            val uri = createTempCameraUri(context)
-            temporaryCameraUri = uri
-            cameraLauncher.launch(uri)
+            launchDirectCameraSafely()
         }
     }
 
@@ -584,10 +605,15 @@ fun UploadScreen(
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameIndex != -1 && cursor.moveToFirst()) {
-                        name = cursor.getString(nameIndex)
+                        name = cursor.getString(nameIndex) ?: name
                     }
                 }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytesRes = com.example.util.PdfStorageManager.readUriBytesBounded(
+                    context = context,
+                    uri = uri,
+                    maxBytes = 35 * 1024 * 1024
+                )
+                val bytes = bytesRes.getOrNull()
                 val isValidPdf = bytes != null && bytes.size >= 4 &&
                     bytes[0] == '%'.code.toByte() &&
                     bytes[1] == 'P'.code.toByte() &&
@@ -595,7 +621,9 @@ fun UploadScreen(
                     bytes[3] == 'F'.code.toByte()
                 if (!isValidPdf || bytes == null) {
                     withContext(Dispatchers.Main) {
-                        snackbarHostState.showSnackbar("Le corrigé sélectionné n'est pas un PDF valide.")
+                        snackbarHostState.showSnackbar(
+                            bytesRes.exceptionOrNull()?.message ?: "Le corrigé sélectionné n'est pas un PDF valide."
+                        )
                     }
                     return@launch
                 }
@@ -657,22 +685,35 @@ fun UploadScreen(
         }
     }
 
+    fun launchCorrectionCameraSafely() {
+        runCatching {
+            val uri = createTempCameraUri(context)
+            tempCorrectionCameraUri = uri
+            correctionCameraLauncher.launch(uri)
+        }.onFailure {
+            activeCorrectionAppendId = null
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Impossible d'ouvrir l'appareil photo pour le corrigé.")
+            }
+        }
+    }
+
     fun launchCorrectionScanner() {
         val activity = context.findActivity()
         if (activity != null) {
             scannerClient.getStartScanIntent(activity)
                 .addOnSuccessListener { intentSender ->
-                    correctionScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    runCatching {
+                        correctionScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    }.onFailure {
+                        launchCorrectionCameraSafely()
+                    }
                 }
                 .addOnFailureListener {
-                    val uri = createTempCameraUri(context)
-                    tempCorrectionCameraUri = uri
-                    correctionCameraLauncher.launch(uri)
+                    launchCorrectionCameraSafely()
                 }
         } else {
-            val uri = createTempCameraUri(context)
-            tempCorrectionCameraUri = uri
-            correctionCameraLauncher.launch(uri)
+            launchCorrectionCameraSafely()
         }
     }
 
@@ -706,6 +747,7 @@ fun UploadScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = { 
@@ -1785,7 +1827,7 @@ fun UploadScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(40.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }

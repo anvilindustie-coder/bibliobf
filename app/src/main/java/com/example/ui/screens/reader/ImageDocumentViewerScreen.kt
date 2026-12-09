@@ -212,21 +212,24 @@ fun ImageDocumentViewerScreen(
                     IconButton(
                         onClick = {
                             if (!isSavingToGallery && safePaths.isNotEmpty()) {
-                                isSavingToGallery = true
-                                coroutineScope.launch {
-                                    val currentPath = safePaths[pagerState.currentPage]
-                                    val success = saveImageToPhoneGallery(
-                                        context = context,
-                                        imagePath = currentPath,
-                                        title = "${document.title}_page_${pagerState.currentPage + 1}"
-                                    )
-                                    isSavingToGallery = false
-                                    val msg = if (success) {
-                                        "Page ${pagerState.currentPage + 1} enregistrée dans vos photos !"
-                                    } else {
-                                        "Erreur lors de l'enregistrement dans la galerie."
+                                val targetPage = pagerState.currentPage
+                                val currentPath = safePaths.getOrNull(targetPage)
+                                if (currentPath != null) {
+                                    isSavingToGallery = true
+                                    coroutineScope.launch {
+                                        val success = saveImageToPhoneGallery(
+                                            context = context,
+                                            imagePath = currentPath,
+                                            title = "${document.title}_page_${targetPage + 1}"
+                                        )
+                                        isSavingToGallery = false
+                                        val msg = if (success) {
+                                            "Page ${targetPage + 1} enregistrée dans vos photos !"
+                                        } else {
+                                            "Erreur lors de l'enregistrement dans la galerie."
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
                                     }
-                                    snackbarHostState.showSnackbar(msg)
                                 }
                             }
                         },

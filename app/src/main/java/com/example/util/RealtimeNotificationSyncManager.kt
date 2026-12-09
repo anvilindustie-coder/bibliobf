@@ -98,19 +98,21 @@ object RealtimeNotificationSyncManager {
             val notifId = item.optString("id")
             if (notifId.isBlank()) continue
 
-            val alreadyShown = NotificationManagerHelper.hasNotificationBeenShownOnDevice(appContext, notifId)
-            if (!alreadyShown) {
-                val title = item.optString("title", "Nouvelle notification")
-                val message = item.optString("message", "")
-                val category = item.optString("category", "SYSTEM")
-                val targetDocId = item.optString("target_doc_id").takeIf { it.isNotBlank() }
-                val createdAt = item.optLong("created_at", System.currentTimeMillis())
+            val title = item.optString("title", "Nouvelle notification")
+            val message = item.optString("message", "")
+            val category = item.optString("category", "SYSTEM")
+            val targetDocId = item.optString("target_doc_id").takeIf { it.isNotBlank() }
+            val createdAt = item.optLong("created_at", System.currentTimeMillis())
 
-                val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(appContext, createdAt)
-                val targetSaveUserId = userId ?: "device_guest"
+            val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(appContext, createdAt)
+            val targetSaveUserId = userId ?: "device_guest"
+            val scopedRowId = "${targetSaveUserId}_$notifId"
 
+            val existing = db.notificationDao().getNotificationById(targetSaveUserId, scopedRowId)
+                ?: db.notificationDao().getNotificationById(targetSaveUserId, notifId)
+            if (existing == null) {
                 val entity = NotificationEntity(
-                    id = notifId,
+                    id = scopedRowId,
                     userId = targetSaveUserId,
                     title = title,
                     message = message,
@@ -122,7 +124,10 @@ object RealtimeNotificationSyncManager {
                 try {
                     db.notificationDao().insertNotification(entity)
                 } catch (_: Exception) {}
+            }
 
+            val alreadyShown = NotificationManagerHelper.hasNotificationBeenShownOnDevice(appContext, notifId)
+            if (!alreadyShown) {
                 if (isPreInstall) {
                     NotificationManagerHelper.markNotificationAsShownOnDevice(appContext, notifId)
                 } else {

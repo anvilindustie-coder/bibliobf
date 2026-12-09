@@ -251,7 +251,7 @@ private fun LearnHubMainContent(
             .statusBarsPadding()
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp)
-            .padding(top = 8.dp, bottom = 75.dp) // Leave space for bottom nav
+            .padding(top = 8.dp, bottom = 24.dp)
     ) {
         // -------------------------------------------------------------
         // TOP STATS BAR (Streak, Coris, XP, Notifications, Profile)
@@ -265,8 +265,11 @@ private fun LearnHubMainContent(
         ) {
             // Left: User Stats (Streak, Cowries, XP)
             Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // 1. Streak
                 Row(
@@ -283,7 +286,9 @@ private fun LearnHubMainContent(
                         text = "${userStats.activeStreakDays.coerceAtLeast(1)}",
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFFF7A00),
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -301,7 +306,9 @@ private fun LearnHubMainContent(
                         text = "${userStats.corisBalance.coerceAtLeast(10)}",
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFFFB300),
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -320,7 +327,10 @@ private fun LearnHubMainContent(
                         text = "${userStats.totalXp.coerceAtLeast(10)} XP",
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF818CF8),
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -618,7 +628,9 @@ private fun LearnHubMainContent(
         // -------------------------------------------------------------
         // Row 1: ASTUCES & FLASHCARDS
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Card 1: 1. ASTUCES
@@ -650,7 +662,9 @@ private fun LearnHubMainContent(
 
         // Row 2: QUIZ & COURS VIDÉOS
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Card 3: 3. QUIZ
@@ -700,7 +714,8 @@ private fun LearningToolGridCard(
 ) {
     Surface(
         modifier = modifier
-            .height(135.dp)
+            .fillMaxHeight()
+            .heightIn(min = 132.dp)
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -756,14 +771,16 @@ private fun LearningToolGridCard(
                 }
 
                 // Middle: Title & Subtitle
-                Column {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             fontSize = 13.5.sp
-                        )
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -773,7 +790,7 @@ private fun LearningToolGridCard(
                             fontSize = 10.5.sp,
                             lineHeight = 13.sp
                         ),
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

@@ -243,13 +243,20 @@ fun HeroProfileHeaderCard(
                         text = "$totalXp XP",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFCBD5E1)
+                        color = Color(0xFFCBD5E1),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(end = 8.dp)
                     )
                     Text(
                         text = "$nextThreshold XP → Niv. ${currentLevel + 1}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF94A3B8)
+                        color = Color(0xFF94A3B8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -340,6 +347,9 @@ fun HeroProfileHeaderCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -353,7 +363,9 @@ fun HeroProfileHeaderCard(
                                 text = "XP DE SAISON",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFCBD5E1)
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -361,7 +373,9 @@ fun HeroProfileHeaderCard(
                             text = "${stats.seasonXp} · global $totalXp",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -502,14 +516,17 @@ fun ProfileStatsTab(
     ) {
         // Two side-by-side cards: Coris & Rang National
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Coris Card
             Card(
                 modifier = Modifier
                     .weight(1f)
-                    .height(95.dp),
+                    .fillMaxHeight()
+                    .heightIn(min = 95.dp),
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -554,7 +571,8 @@ fun ProfileStatsTab(
             Card(
                 modifier = Modifier
                     .weight(1f)
-                    .height(95.dp),
+                    .fillMaxHeight()
+                    .heightIn(min = 95.dp),
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -1598,13 +1616,23 @@ fun ProfileInviteTab(
                         )
                         type = "text/plain"
                     }
-                    val shareIntent = Intent.createChooser(sendIntent, "Inviter via...")
-                    context.startActivity(shareIntent)
-                    onInviteShared()
+                    try {
+                        val shareIntent = Intent.createChooser(sendIntent, "Inviter via...").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(shareIntent)
+                        onInviteShared()
+                    } catch (_: Exception) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Aucune application de partage disponible.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .heightIn(min = 50.dp)
                     .testTag("btn_invite_share"),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = SlateBluePrimary)

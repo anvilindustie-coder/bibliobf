@@ -6,6 +6,7 @@ import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.DocumentEntity
 import com.example.data.model.DownloadEntity
+import com.example.util.NetworkHelper
 import com.example.util.PdfStorageManager
 import com.example.util.PdfThumbnailHelper
 import kotlinx.coroutines.*
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import java.io.File
 import java.io.RandomAccessFile
@@ -36,9 +38,23 @@ sealed interface DownloadStatus {
 object AppDownloadManager {
     private const val TAG = "AppDownloadManager"
 
+    private val http11Client = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .dns(NetworkHelper.ipv4FirstDns)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .dns(NetworkHelper.ipv4FirstDns)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val downloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -167,7 +183,12 @@ object AppDownloadManager {
                         }
 
                         try {
-                            client.newCall(reqBuilder.build()).execute().use { response ->
+                            val activeClient = if (candidateUrl.contains("workers.dev", ignoreCase = true) || candidateUrl.contains("github", ignoreCase = true)) {
+                                http11Client
+                            } else {
+                                client
+                            }
+                            activeClient.newCall(reqBuilder.build()).execute().use { response ->
                                 val responseCode = response.code
 
                                 if (response.isSuccessful || responseCode == 206) {
@@ -311,6 +332,7 @@ object AppDownloadManager {
                             canResume = false
                         )
                     )
+                    onComplete(false)
                     return@launch
                 }
 
@@ -334,11 +356,11 @@ object AppDownloadManager {
                     )
                     db.documentDao().incrementDownloadCount(doc.id)
 
-                    // Synchroniser immédiatement les statistiques de téléchargement vers Firestore
+                    // Synchroniser uniquement le compteur de téléchargements vers Firestore sans écraser les autres champs
                     try {
                         val updated = db.documentDao().getDocumentByIdDirect(doc.id)
                         if (updated != null) {
-                            FirebaseService(context).syncDocumentToFirestore(updated)
+                            FirebaseService(context).syncDocumentDownloadCount(updated)
                         }
                     } catch (_: Exception) {}
 

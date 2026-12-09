@@ -79,11 +79,7 @@ class MainActivity : ComponentActivity() {
             android.util.Log.e("MainActivity", "LanguageState init caught: ${e.message}")
         }
 
-        try {
-            database = BibliobfDatabase.getInstance(applicationContext)
-        } catch (e: Throwable) {
-            android.util.Log.e("MainActivity", "Database init caught: ${e.message}")
-        }
+        database = BibliobfDatabase.getInstance(applicationContext)
 
         val firebaseService = com.example.data.firebase.FirebaseService(applicationContext)
 
@@ -292,21 +288,25 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         com.example.util.AppForegroundTracker.setForeground(true)
         com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
-        com.example.util.AppStudyTimeTracker.startTracking(
-            scope = lifecycleScope,
-            repository = repository,
-            getCurrentUserId = { authRepository.currentUserId.value }
-        )
+        if (::repository.isInitialized && ::authRepository.isInitialized) {
+            com.example.util.AppStudyTimeTracker.startTracking(
+                scope = lifecycleScope,
+                repository = repository,
+                getCurrentUserId = { authRepository.currentUserId.value }
+            )
+        }
     }
 
     override fun onPause() {
         super.onPause()
         com.example.util.AppForegroundTracker.setForeground(false)
-        com.example.util.AppStudyTimeTracker.flushSession(
-            scope = lifecycleScope,
-            repository = repository,
-            getCurrentUserId = { authRepository.currentUserId.value }
-        )
+        if (::repository.isInitialized && ::authRepository.isInitialized) {
+            com.example.util.AppStudyTimeTracker.flushSession(
+                scope = lifecycleScope,
+                repository = repository,
+                getCurrentUserId = { authRepository.currentUserId.value }
+            )
+        }
     }
 
     override fun onStop() {

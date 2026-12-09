@@ -264,8 +264,9 @@ fun CorrectionContentViewer(
                             .padding(20.dp)
                     )
                 }
-                renderer != null && pageCount > 0 -> {
-                    val r = renderer!!
+                else -> {
+                    val r = renderer
+                    if (r != null && pageCount > 0) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val density = LocalDensity.current
                         val renderWidth = with(density) { maxWidth.roundToPx() }.coerceIn(500, 1080)
@@ -312,6 +313,7 @@ fun CorrectionContentViewer(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -329,7 +331,7 @@ fun CorrectionContentViewer(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
                 ) { pageIdx ->
-                    val path = paths[pageIdx]
+                    val path = paths.getOrNull(pageIdx) ?: return@HorizontalPager
                     val pageContext = androidx.compose.ui.platform.LocalContext.current
                     var resolvedFile by remember(path) {
                         mutableStateOf(File(path).takeIf { it.exists() && it.length() > 50 })

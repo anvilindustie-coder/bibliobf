@@ -129,6 +129,7 @@ fun ProfileSetupScreen(
     LiquidGlassBackground {
         Scaffold(
             containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 Row(
                     modifier = Modifier
@@ -191,6 +192,8 @@ fun ProfileSetupScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
+                    .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .testTag("screen_profile_setup"),
@@ -599,7 +602,7 @@ fun ProfileSetupScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .heightIn(min = 50.dp)
                         .testTag("btn_save_profile_setup"),
                     icon = Icons.Filled.CheckCircle
                 )
@@ -609,7 +612,7 @@ fun ProfileSetupScreen(
                     onClick = { handleSkip() },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp),
+                        .heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder)
                 ) {

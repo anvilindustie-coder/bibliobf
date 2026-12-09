@@ -364,11 +364,16 @@ fun AdminDashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(
                             onClick = onNavigateBack,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(42.dp)
                                 .clip(CircleShape)
                                 .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
                                 .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
@@ -381,23 +386,27 @@ fun AdminDashboardScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
 
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "Administration",
-                                    fontSize = 17.sp,
+                                    fontSize = 16.5.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
                                 text = "Contrôle élèves & Importation réelle",
                                 fontSize = 10.sp,
-                                color = ElectricBlueGlow
+                                color = ElectricBlueGlow,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -405,7 +414,7 @@ fun AdminDashboardScreen(
                     // Action buttons in TopBar: Personal Account, Sync & Logout
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         // Alert badge exclusively for admin for pending document requests
                         if (pendingRequestsCount > 0) {
@@ -416,21 +425,23 @@ fun AdminDashboardScreen(
                                 modifier = Modifier.clickable { selectedTab = 1 }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.NotificationsActive,
                                         contentDescription = null,
                                         tint = Color(0xFFEF4444),
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(13.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
                                     Text(
                                         text = "$pendingRequestsCount req.",
                                         color = Color(0xFFEF4444),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -444,16 +455,18 @@ fun AdminDashboardScreen(
                             modifier = Modifier.clickable { onNavigateToPersonalAccount() }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.School, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(Icons.Filled.School, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
                                 Text(
                                     text = "Mon Espace",
                                     color = ElectricBlueGlow,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -468,7 +481,7 @@ fun AdminDashboardScreen(
                                 }
                             },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
                                 .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
@@ -480,7 +493,7 @@ fun AdminDashboardScreen(
                         IconButton(
                             onClick = { showLogoutDialog = true },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(BibliobfRed.copy(alpha = 0.15f))
                                 .border(1.dp, BibliobfRed.copy(alpha = 0.6f), CircleShape)
@@ -585,7 +598,11 @@ fun AdminDashboardScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 10.dp)
+                                        ) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(Icons.Filled.Verified, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
@@ -593,7 +610,9 @@ fun AdminDashboardScreen(
                                                     "Statistiques 100% Réelles",
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 14.sp,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                             Text(
@@ -1320,11 +1339,11 @@ fun AdminDashboardScreen(
                                                     onClick = { requestToDelete = req },
                                                     shape = RoundedCornerShape(8.dp),
                                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BibliobfRed),
-                                                    modifier = Modifier.height(34.dp)
+                                                    modifier = Modifier.heightIn(min = 38.dp)
                                                 ) {
                                                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Supprimer", fontSize = 11.sp)
+                                                    Text("Supprimer", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
 
                                                 if (isPending) {
@@ -1336,11 +1355,11 @@ fun AdminDashboardScreen(
                                                         },
                                                         shape = RoundedCornerShape(8.dp),
                                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                                        modifier = Modifier.height(34.dp)
+                                                        modifier = Modifier.heightIn(min = 38.dp)
                                                     ) {
                                                         Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                                                         Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("Marquer disponible", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                                        Text("Marquer disponible", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     }
                                                 }
                                             }
@@ -1877,7 +1896,7 @@ fun AdminDashboardScreen(
                                                     },
                                                     singleLine = true,
                                                     shape = RoundedCornerShape(10.dp),
-                                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                                                 )
                                                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -3444,7 +3463,7 @@ fun AdminDashboardScreen(
                     OutlinedTextField(
                         value = editSchool,
                         onValueChange = { editSchool = it },
-                        label = { Text("Établissement / Lycée") },
+                        label = { Text("Établissement scolaire") },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -4274,10 +4293,15 @@ fun AdminEditDocumentDialog(
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameIndex != -1 && cursor.moveToFirst()) {
-                        name = cursor.getString(nameIndex)
+                        name = cursor.getString(nameIndex) ?: name
                     }
                 }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytesRes = com.example.util.PdfStorageManager.readUriBytesBounded(
+                    context = context,
+                    uri = uri,
+                    maxBytes = 35 * 1024 * 1024
+                )
+                val bytes = bytesRes.getOrNull()
                 val isValidPdf = bytes != null && bytes.size >= 4 &&
                     bytes[0] == '%'.code.toByte() &&
                     bytes[1] == 'P'.code.toByte() &&
@@ -4285,7 +4309,8 @@ fun AdminEditDocumentDialog(
                     bytes[3] == 'F'.code.toByte()
                 if (!isValidPdf || bytes == null) {
                     withContext(Dispatchers.Main) {
-                        correctionStatusHint = "Le fichier sélectionné n'est pas un PDF valide."
+                        correctionStatusHint = bytesRes.exceptionOrNull()?.message
+                            ?: "Le fichier sélectionné n'est pas un PDF valide."
                     }
                     return@launch
                 }
@@ -4361,22 +4386,33 @@ fun AdminEditDocumentDialog(
         }
     }
 
+    fun launchAdminCorrectionCameraSafely() {
+        runCatching {
+            val uri = createAdminTempCameraUri(context)
+            tempCameraUri = uri
+            correctionCameraLauncher.launch(uri)
+        }.onFailure {
+            activeAppendPendingId = null
+            correctionStatusHint = "Impossible d'ouvrir l'appareil photo pour le corrigé."
+        }
+    }
+
     fun launchAdminCorrectionScanner() {
         val activity = context.findAdminActivity()
         if (activity != null) {
             scannerClient.getStartScanIntent(activity)
                 .addOnSuccessListener { intentSender ->
-                    correctionScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    runCatching {
+                        correctionScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    }.onFailure {
+                        launchAdminCorrectionCameraSafely()
+                    }
                 }
                 .addOnFailureListener {
-                    val uri = createAdminTempCameraUri(context)
-                    tempCameraUri = uri
-                    correctionCameraLauncher.launch(uri)
+                    launchAdminCorrectionCameraSafely()
                 }
         } else {
-            val uri = createAdminTempCameraUri(context)
-            tempCameraUri = uri
-            correctionCameraLauncher.launch(uri)
+            launchAdminCorrectionCameraSafely()
         }
     }
 

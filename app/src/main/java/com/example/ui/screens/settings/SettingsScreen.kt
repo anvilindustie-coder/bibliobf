@@ -174,13 +174,14 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         IconButton(
                             onClick = onNavigateBack,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(if (isDark) Color(0x221E293B) else Color(0x22FFFFFF))
                                 .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
@@ -194,17 +195,21 @@ fun SettingsScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = AppStrings.t("nav_settings"),
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Black,
-                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = AppStrings.t("settings_subtitle"),
                                 fontSize = 11.5.sp,
-                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -521,7 +526,7 @@ fun SettingsScreen(
                         onClick = { showConfirmLogoutDialog = true },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("btn_settings_logout")
                             .semantics { contentDescription = AppStrings.t("settings_btn_logout") },
                         shape = RoundedCornerShape(18.dp),
@@ -552,7 +557,7 @@ fun SettingsScreen(
                         onClick = { showDeleteAccountDialog = true },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_settings_delete_account"),
                         shape = RoundedCornerShape(14.dp)
                     ) {
@@ -1665,7 +1670,12 @@ fun AccessibilitySettingsDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
@@ -1685,7 +1695,9 @@ fun AccessibilitySettingsDialog(
                             text = AppStrings.t("settings_row_accessibility"),
                             fontWeight = FontWeight.Black,
                             fontSize = 16.5.sp,
-                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(onClick = {
@@ -2376,11 +2388,25 @@ fun StorageSettingsDialog(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(AppStrings.t("settings_storage_offline_docs"), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = AppStrings.t("settings_storage_offline_docs"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
                             Text(downloadedDocsSizeMb, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(AppStrings.t("settings_storage_cache_thumbs"), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = AppStrings.t("settings_storage_cache_thumbs"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
                             Text(cacheSizeMb, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
                         }
                     }
@@ -2540,10 +2566,15 @@ fun PrivacySettingsDialog(
                 // Bouton Paramètres Système
                 OutlinedButton(
                     onClick = {
-                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = Uri.fromParts("package", context.packageName, null)
+                        try {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Impossible d'ouvrir les paramètres système.", Toast.LENGTH_SHORT).show()
                         }
-                        context.startActivity(intent)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)

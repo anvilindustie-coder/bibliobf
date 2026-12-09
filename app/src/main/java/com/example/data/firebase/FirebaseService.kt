@@ -10,6 +10,7 @@ import com.example.data.model.DocumentEntity
 import com.example.data.model.UserEntity
 import com.example.util.CloudReadingProgressRecord
 import com.example.util.CloudUserStatsSnapshot
+import com.example.util.NetworkHelper
 import com.example.util.UserStatsCloudPersistence
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -29,7 +30,6 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -39,9 +39,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
 import java.text.Normalizer
@@ -235,8 +232,46 @@ class FirebaseService(private val context: Context) {
     // Stocke PDF, vignettes, images scannées et corrigés sans Storage payant
     // -------------------------------------------------------------
 
+    internal fun sanitizeFirestoreId(raw: String, maxLen: Int = 160): String {
+        return raw.trim()
+            .replace(Regex("[^a-zA-Z0-9_.@-]"), "_")
+            .ifBlank { "id_${System.currentTimeMillis()}" }
+            .take(maxLen)
+    }
+
     private fun sanitizePathSegment(raw: String): String {
         return raw.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    }
+
+    private fun uploadChunkViaRest(
+        chunkId: String,
+        fileKey: String,
+        chunkIndex: Int,
+        totalChunks: Int,
+        mimeType: String,
+        slice: ByteArray,
+        createdAt: Long
+    ): Boolean {
+        val cfg = resolveFirestoreRestConfig() ?: return false
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val encodedId = URLEncoder.encode(chunkId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_FILE_CHUNKS/$encodedId?key=$apiKey"
+            val fieldsObj = JSONObject()
+                .put("id", JSONObject().put("stringValue", chunkId))
+                .put("fileKey", JSONObject().put("stringValue", fileKey))
+                .put("chunkIndex", JSONObject().put("integerValue", chunkIndex.toString()))
+                .put("totalChunks", JSONObject().put("integerValue", totalChunks.toString()))
+                .put("mimeType", JSONObject().put("stringValue", mimeType))
+                .put("data", JSONObject().put("bytesValue", android.util.Base64.encodeToString(slice, android.util.Base64.NO_WRAP)))
+                .put("createdAt", JSONObject().put("integerValue", createdAt.toString()))
+            val body = JSONObject().put("fields", fieldsObj).toString()
+            val resp = executeRestRequest("PATCH", endpoint, body)
+            resp != null && resp.code in 200..299
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST chunk upload error for $chunkId: ${e.message}")
+            false
+        }
     }
 
     private suspend fun uploadChunkedBytes(
@@ -244,38 +279,50 @@ class FirebaseService(private val context: Context) {
         bytes: ByteArray,
         mimeType: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext Result.failure(Exception("Firestore non disponible."))
         if (bytes.isEmpty()) return@withContext Result.failure(Exception("Fichier vide."))
         if (bytes.size > MAX_FILE_UPLOAD_BYTES) {
             return@withContext Result.failure(Exception("Fichier trop volumineux (> 25 Mo)."))
         }
         try {
-            val cleanKey = sanitizePathSegment(fileKey).take(180)
+            val cleanKey = sanitizePathSegment(fileKey).ifBlank { "file" }.take(180)
+            val cleanMime = mimeType.take(80)
             val totalChunks = ((bytes.size + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES).coerceAtLeast(1)
             val now = System.currentTimeMillis()
+            val db = firestore
 
             for (index in 0 until totalChunks) {
                 val start = index * CHUNK_SIZE_BYTES
                 val end = minOf(bytes.size, start + CHUNK_SIZE_BYTES)
                 val slice = bytes.copyOfRange(start, end)
                 val chunkId = "${cleanKey}_c$index".take(200)
-                val payload = hashMapOf<String, Any>(
-                    "id" to chunkId,
-                    "fileKey" to cleanKey,
-                    "chunkIndex" to index,
-                    "totalChunks" to totalChunks,
-                    "mimeType" to mimeType.take(80),
-                    "data" to Blob.fromBytes(slice),
-                    "createdAt" to now
+                var chunkOk = uploadChunkViaRest(
+                    chunkId = chunkId,
+                    fileKey = cleanKey,
+                    chunkIndex = index,
+                    totalChunks = totalChunks,
+                    mimeType = cleanMime,
+                    slice = slice,
+                    createdAt = now
                 )
-                val ok = withTimeoutOrNull(20_000L) {
-                    db.collection(COLLECTION_FILE_CHUNKS)
-                        .document(chunkId)
-                        .set(payload)
-                        .await()
-                    true
-                } ?: false
-                if (!ok) {
+                if (!chunkOk && db != null) {
+                    val payload = hashMapOf<String, Any>(
+                        "id" to chunkId,
+                        "fileKey" to cleanKey,
+                        "chunkIndex" to index,
+                        "totalChunks" to totalChunks,
+                        "mimeType" to cleanMime,
+                        "data" to Blob.fromBytes(slice),
+                        "createdAt" to now
+                    )
+                    chunkOk = withTimeoutOrNull(20_000L) {
+                        db.collection(COLLECTION_FILE_CHUNKS)
+                            .document(chunkId)
+                            .set(payload)
+                            .await()
+                        true
+                    } == true
+                }
+                if (!chunkOk) {
                     return@withContext Result.failure(Exception("Délai dépassé lors de l'envoi du bloc $index/$totalChunks."))
                 }
             }
@@ -286,11 +333,24 @@ class FirebaseService(private val context: Context) {
         }
     }
 
-    private val relayHttpClient: OkHttpClient by lazy {
+    private val relayHttp11Client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .dns(NetworkHelper.ipv4FirstDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(90, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val relayHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(NetworkHelper.ipv4FirstDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -301,30 +361,32 @@ class FirebaseService(private val context: Context) {
     ): String? {
         val baseUrl = BuildConfig.GITHUB_UPLOAD_RELAY_URL.trim().trimEnd('/')
         if (baseUrl.isBlank() || bytes.isEmpty()) return null
-        return try {
-            val cleanName = sanitizePathSegment(fileName).take(160)
-            val encodedName = URLEncoder.encode(cleanName, "UTF-8")
-            val endpoint = "$baseUrl/upload?name=$encodedName"
-            val body = bytes.toRequestBody(mimeType.toMediaTypeOrNull())
-            val req = Request.Builder()
-                .url(endpoint)
-                .post(body)
-                .addHeader("X-App-Client", "BiblioBF-Android")
-                .build()
-            relayHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "GitHub relay upload HTTP ${resp.code} for $cleanName")
-                    return null
+        val cleanName = sanitizePathSegment(fileName).ifBlank { "file.bin" }.take(160)
+        val encodedName = URLEncoder.encode(cleanName, "UTF-8")
+        val endpoint = "$baseUrl/upload?name=$encodedName"
+        for (client in listOf(relayHttp11Client, relayHttpClient)) {
+            try {
+                val body = bytes.toRequestBody(mimeType.toMediaTypeOrNull())
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .post(body)
+                    .addHeader("X-App-Client", "BiblioBF-Android")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "GitHub relay upload HTTP ${resp.code} for $cleanName")
+                        return null
+                    }
+                    val raw = resp.body?.string().orEmpty()
+                    val json = JSONObject(raw)
+                    val url = json.optString("url", "").trim()
+                    if (url.startsWith("https://")) return url
                 }
-                val raw = resp.body?.string().orEmpty()
-                val json = JSONObject(raw)
-                val url = json.optString("url", "").trim()
-                if (url.startsWith("https://")) url else null
+            } catch (e: Throwable) {
+                Log.w(TAG, "GitHub relay upload attempt failed for $fileName: ${e.message}")
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "GitHub relay upload error for $fileName: ${e.message}")
-            null
         }
+        return null
     }
 
     suspend fun uploadDocumentPdf(docId: String, fileBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
@@ -576,16 +638,90 @@ class FirebaseService(private val context: Context) {
     // FIRESTORE CLOUD DOCUMENTS & CORRECTIONS SYNC
     // -------------------------------------------------------------
 
-    suspend fun syncDocumentToFirestore(document: DocumentEntity): Boolean = withContext(Dispatchers.IO) {
+    private fun patchDocumentFieldsViaRest(
+        docId: String,
+        fieldsMap: Map<String, Any?>,
+        useUpdateMask: Boolean
+    ): RestResponse? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        val cleanId = sanitizeFirestoreId(docId)
+        val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+        val maskQuery = if (useUpdateMask && fieldsMap.isNotEmpty()) {
+            "&" + fieldsMap.keys.joinToString("&") { "updateMask.fieldPaths=${URLEncoder.encode(it, "UTF-8")}" }
+        } else ""
+        val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS/$encodedId?key=$apiKey$maskQuery"
+        val fieldsObj = JSONObject().apply {
+            fieldsMap.forEach { (k, v) -> put(k, toFirestoreRestValue(v)) }
+        }
+        val payload = JSONObject().put("fields", fieldsObj).toString()
+        return executeRestRequest("PATCH", endpoint, payload)
+    }
+
+    suspend fun syncDocumentDownloadCount(document: DocumentEntity): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = sanitizeFirestoreId(document.id)
+        val patch = hashMapOf<String, Any?>(
+            "downloadCount" to document.downloadCount.coerceAtLeast(0),
+            "updatedAt" to System.currentTimeMillis()
+        )
+        val restResp = patchDocumentFieldsViaRest(cleanId, patch, useUpdateMask = true)
+        if (restResp != null && restResp.code in 200..299) {
+            return@withContext true
+        }
+        if (restResp?.code == 404) {
+            return@withContext syncDocumentToFirestore(document)
+        }
         val db = firestore ?: return@withContext false
         try {
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_DOCUMENTS)
+                    .document(cleanId)
+                    .set(patch, SetOptions.merge())
+                    .await()
+                true
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun syncDocumentRating(document: DocumentEntity): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = sanitizeFirestoreId(document.id)
+        val patch = hashMapOf<String, Any?>(
+            "rating" to document.rating.coerceIn(0f, 5f).toDouble(),
+            "updatedAt" to System.currentTimeMillis()
+        )
+        val restResp = patchDocumentFieldsViaRest(cleanId, patch, useUpdateMask = true)
+        if (restResp != null && restResp.code in 200..299) {
+            return@withContext true
+        }
+        if (restResp?.code == 404) {
+            return@withContext syncDocumentToFirestore(document)
+        }
+        val db = firestore ?: return@withContext false
+        try {
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_DOCUMENTS)
+                    .document(cleanId)
+                    .set(patch, SetOptions.merge())
+                    .await()
+                true
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun syncDocumentToFirestore(document: DocumentEntity): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val cleanId = sanitizeFirestoreId(document.id)
             val (cleanKeywords, embeddedCorr, embeddedImgs) = CorrectionJsonHelper.extractAllFromKeywords(document.contentKeywords)
             val finalCorrections = document.correctionsJson ?: embeddedCorr
             val finalImages = document.imageUrisJson ?: embeddedImgs
 
             val safeTitle = document.title.trim().ifBlank { "Document BiblioBF" }.take(300)
             val docData = hashMapOf<String, Any?>(
-                "id" to document.id,
+                "id" to cleanId,
                 "title" to safeTitle,
                 "authorName" to document.authorName.take(200),
                 "authorId" to document.authorId.take(160),
@@ -613,13 +749,18 @@ class FirebaseService(private val context: Context) {
                 "correctionsJson" to finalCorrections?.take(200_000),
                 "updatedAt" to System.currentTimeMillis()
             )
+            val restResp = patchDocumentFieldsViaRest(cleanId, docData, useUpdateMask = true)
+            if (restResp != null && restResp.code in 200..299) {
+                return@withContext true
+            }
+            val db = firestore ?: return@withContext false
             withTimeoutOrNull(10_000L) {
                 db.collection(COLLECTION_DOCUMENTS)
-                    .document(document.id)
+                    .document(cleanId)
                     .set(docData, SetOptions.merge())
                     .await()
-            }
-            true
+                true
+            } == true
         } catch (e: Exception) {
             Log.e(TAG, "Error syncing document to Firestore", e)
             false
@@ -627,24 +768,43 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun deleteDocumentFromFirestore(docId: String): Boolean = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext false
-        try {
-            withTimeoutOrNull(8_000L) {
-                db.collection(COLLECTION_DOCUMENTS).document(docId).delete().await()
+        val cleanId = sanitizeFirestoreId(docId)
+        val cfg = resolveFirestoreRestConfig()
+        var deletedRemote = false
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS/$encodedId?key=$apiKey"
+            val resp = executeRestRequest("DELETE", endpoint)
+            if (resp != null && (resp.code in 200..299 || resp.code == 404)) {
+                deletedRemote = true
             }
-            deleteDocumentStorageFiles(docId)
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "Error deleting document from Firestore: ${e.message}")
-            false
         }
+        if (!deletedRemote) {
+            val db = firestore
+            if (db != null) {
+                try {
+                    deletedRemote = withTimeoutOrNull(8_000L) {
+                        db.collection(COLLECTION_DOCUMENTS).document(cleanId).delete().await()
+                        true
+                    } == true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error deleting document from Firestore: ${e.message}")
+                }
+            }
+        }
+        try {
+            deleteDocumentStorageFiles(cleanId)
+        } catch (_: Throwable) {}
+        deletedRemote
     }
 
     data class DeltaDocumentsResult(
         val activeDocs: List<DocumentEntity>,
         val hiddenDocIds: List<String>,
         val maxUpdatedAt: Long,
-        val succeeded: Boolean
+        val succeeded: Boolean,
+        val isCompleteSnapshot: Boolean = true
     )
 
     private fun parseDocumentSnapshot(doc: DocumentSnapshot): Pair<DocumentEntity?, Boolean> {
@@ -885,12 +1045,13 @@ class FirebaseService(private val context: Context) {
         val (projectId, apiKey, dbId) = cfg
         return try {
             val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val queryLimit = 2000
             val structuredQuery = JSONObject().apply {
                 put("select", JSONObject().put("fields", lightweightDocProjectedFieldsJson()))
                 put("from", JSONArray().apply {
                     put(JSONObject().apply { put("collectionId", COLLECTION_DOCUMENTS) })
                 })
-                put("limit", 1000)
+                put("limit", queryLimit)
             }
             val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
             val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
@@ -900,7 +1061,7 @@ class FirebaseService(private val context: Context) {
             }
             val raw = resp.body.trim()
             if (raw.isBlank() || !raw.startsWith("[")) {
-                return DeltaDocumentsResult(emptyList(), emptyList(), 0L, true)
+                return DeltaDocumentsResult(emptyList(), emptyList(), 0L, succeeded = true, isCompleteSnapshot = true)
             }
             val arr = JSONArray(raw)
             val active = mutableListOf<DocumentEntity>()
@@ -918,7 +1079,8 @@ class FirebaseService(private val context: Context) {
                     active.add(entity)
                 }
             }
-            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+            val complete = arr.length() < queryLimit
+            DeltaDocumentsResult(active, hidden, maxUpdated, succeeded = true, isCompleteSnapshot = complete)
         } catch (e: Throwable) {
             Log.w(TAG, "REST lightweight documents fetch exception: ${e.message}")
             null
@@ -934,22 +1096,28 @@ class FirebaseService(private val context: Context) {
             var maxUpdated = 0L
             var pageToken: String? = null
             var pageCount = 0
+            var completedCleanly = false
 
-            while (pageCount < 60) {
+            while (pageCount < 120) {
                 pageCount++
                 val tokenParam = if (!pageToken.isNullOrBlank()) {
                     "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}"
                 } else {
                     ""
                 }
-                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS?pageSize=10&key=$apiKey$tokenParam"
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS?pageSize=50&key=$apiKey$tokenParam"
                 val resp = executeRestRequest("GET", endpoint)
                 if (resp == null || resp.code !in 200..299) {
-                    if (pageCount == 1) {
-                        Log.w(TAG, "REST paginated docs page 1 failed (${resp?.code}); falling back to lightweight projection")
-                        return fetchCloudDocumentsLightweightViaRest()
+                    Log.w(TAG, "REST paginated docs page $pageCount failed (${resp?.code}); falling back to lightweight projection")
+                    val lightweight = fetchCloudDocumentsLightweightViaRest()
+                    if (lightweight != null && lightweight.succeeded && lightweight.activeDocs.size >= active.size) {
+                        return lightweight
                     }
-                    break
+                    return if (active.isNotEmpty() || hidden.isNotEmpty()) {
+                        DeltaDocumentsResult(active, hidden, maxUpdated, succeeded = true, isCompleteSnapshot = false)
+                    } else {
+                        lightweight
+                    }
                 }
                 val obj = JSONObject(resp.body)
                 val docsArr = obj.optJSONArray("documents")
@@ -967,9 +1135,18 @@ class FirebaseService(private val context: Context) {
                     }
                 }
                 pageToken = obj.optString("nextPageToken", "").takeIf { it.isNotBlank() }
-                if (pageToken == null) break
+                if (pageToken == null) {
+                    completedCleanly = true
+                    break
+                }
             }
-            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+            if (!completedCleanly) {
+                val lightweight = fetchCloudDocumentsLightweightViaRest()
+                if (lightweight != null && lightweight.succeeded && lightweight.activeDocs.size >= active.size) {
+                    return lightweight
+                }
+            }
+            DeltaDocumentsResult(active, hidden, maxUpdated, succeeded = true, isCompleteSnapshot = completedCleanly)
         } catch (e: Throwable) {
             Log.w(TAG, "REST paginated documents fetch failed: ${e.message}")
             fetchCloudDocumentsLightweightViaRest()
@@ -982,6 +1159,7 @@ class FirebaseService(private val context: Context) {
         return try {
             val safeSince = (sinceMillis - 5_000L).coerceAtLeast(0L)
             val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val queryLimit = 500
             val structuredQuery = JSONObject().apply {
                 put("from", JSONArray().apply {
                     put(JSONObject().apply { put("collectionId", COLLECTION_DOCUMENTS) })
@@ -993,7 +1171,7 @@ class FirebaseService(private val context: Context) {
                         put("value", JSONObject().apply { put("integerValue", safeSince.toString()) })
                     })
                 })
-                put("limit", 400)
+                put("limit", queryLimit)
             }
             val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
             val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
@@ -1003,7 +1181,7 @@ class FirebaseService(private val context: Context) {
             }
             val raw = resp.body.trim()
             if (raw.isBlank() || !raw.startsWith("[")) {
-                return DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, true)
+                return DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, succeeded = true, isCompleteSnapshot = true)
             }
             val arr = JSONArray(raw)
             val active = mutableListOf<DocumentEntity>()
@@ -1021,7 +1199,8 @@ class FirebaseService(private val context: Context) {
                     active.add(entity)
                 }
             }
-            DeltaDocumentsResult(active, hidden, maxUpdated, true)
+            val complete = arr.length() < queryLimit
+            DeltaDocumentsResult(active, hidden, maxUpdated, succeeded = true, isCompleteSnapshot = complete)
         } catch (e: Throwable) {
             Log.w(TAG, "REST delta docs fetch exception: ${e.message}")
             null
@@ -1236,72 +1415,11 @@ class FirebaseService(private val context: Context) {
         data object NetworkError : RestUsersOutcome()
     }
 
-    private fun resolveViaDoH(hostname: String): List<InetAddress> {
-        val cleanHost = hostname.trim()
-        if (cleanHost.isBlank()) return emptyList()
-        val dohEndpoints = listOf(
-            "https://1.1.1.1/dns-query?name=${URLEncoder.encode(cleanHost, "UTF-8")}&type=A",
-            "https://8.8.8.8/resolve?name=${URLEncoder.encode(cleanHost, "UTF-8")}&type=A"
-        )
-        for (urlStr in dohEndpoints) {
-            try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4_000
-                    readTimeout = 4_000
-                    useCaches = false
-                    setRequestProperty("Accept", "application/dns-json")
-                }
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
-                    val out = mutableListOf<InetAddress>()
-                    for (i in 0 until answers.length()) {
-                        val ans = answers.optJSONObject(i) ?: continue
-                        if (ans.optInt("type", 0) == 1) {
-                            val ip = ans.optString("data", "").trim()
-                            if (ip.isNotBlank()) {
-                                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { out.add(it) }
-                            }
-                        }
-                    }
-                    if (out.isNotEmpty()) return out
-                } else {
-                    conn.disconnect()
-                }
-            } catch (_: Throwable) {
-                // Try next DoH endpoint
-            }
-        }
-        return emptyList()
-    }
-
-    private val ipv4FirstDns: Dns by lazy {
-        object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val systemAddresses = try {
-                    Dns.SYSTEM.lookup(hostname)
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-                if (systemAddresses.isNotEmpty()) {
-                    val ipv4 = systemAddresses.filterIsInstance<Inet4Address>()
-                    val ipv6 = systemAddresses.filterIsInstance<Inet6Address>()
-                    return if (ipv4.isNotEmpty()) ipv4 + ipv6 else systemAddresses
-                }
-                val doh = resolveViaDoH(hostname)
-                if (doh.isNotEmpty()) return doh
-                return Dns.SYSTEM.lookup(hostname)
-            }
-        }
-    }
-
-    // HTTP/1.1 primary client with IPv4-first DNS (immune to VPN HTTP/2 & IPv6 stalls)
+    // HTTP/1.1 primary client with shared IPv4-first DNS (immune to VPN HTTP/2 & IPv6 stalls)
     private val restHttp11Client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
-            .dns(ipv4FirstDns)
+            .dns(NetworkHelper.ipv4FirstDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(35, TimeUnit.SECONDS)
@@ -1311,7 +1429,7 @@ class FirebaseService(private val context: Context) {
 
     private val restHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(ipv4FirstDns)
+            .dns(NetworkHelper.ipv4FirstDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(35, TimeUnit.SECONDS)
@@ -1772,7 +1890,8 @@ class FirebaseService(private val context: Context) {
                 while (keys.hasNext()) {
                     val day = keys.next().trim()
                     val vObj = dailyFields.optJSONObject(day)
-                    val mins = vObj?.optString("integerValue")?.toIntOrNull() ?: 0
+                    val mins = vObj?.optString("integerValue")?.toIntOrNull()
+                        ?: if (vObj?.has("doubleValue") == true) vObj.optDouble("doubleValue", 0.0).toInt() else 0
                     if (day.isNotBlank() && mins > 0) dailyMap[day] = mins
                 }
                 if (dailyMap.isNotEmpty()) {
@@ -2117,10 +2236,11 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun deleteUserFromFirestore(userId: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanUserId = sanitizeFirestoreId(userId)
         val cfg = resolveFirestoreRestConfig()
         if (cfg != null) {
             val (projectId, apiKey, dbId) = cfg
-            val encodedId = URLEncoder.encode(userId, "UTF-8")
+            val encodedId = URLEncoder.encode(cleanUserId, "UTF-8")
             val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_USERS/$encodedId?key=$apiKey"
             val resp = executeRestRequest("DELETE", endpoint)
             if (resp != null && (resp.code in 200..299 || resp.code == 404)) {
@@ -2130,9 +2250,9 @@ class FirebaseService(private val context: Context) {
         val db = firestore ?: return@withContext false
         try {
             withTimeoutOrNull(8_000L) {
-                db.collection(COLLECTION_USERS).document(userId).delete().await()
-            }
-            true
+                db.collection(COLLECTION_USERS).document(cleanUserId).delete().await()
+                true
+            } == true
         } catch (e: Exception) {
             Log.w(TAG, "Error deleting user from Firestore: ${e.message}")
             false
@@ -2176,6 +2296,7 @@ class FirebaseService(private val context: Context) {
         role: String,
         grade: String
     ): Boolean = withContext(Dispatchers.IO) {
+        val cleanUserId = sanitizeFirestoreId(userId)
         val safeRole = role.trim().uppercase().let { if (it == "ADMIN") "ADMIN" else "USER" }
         val cleanGrade = grade.trim().take(80)
         val now = System.currentTimeMillis()
@@ -2184,18 +2305,18 @@ class FirebaseService(private val context: Context) {
             "gradeLevel" to cleanGrade,
             "updatedAt" to now
         )
-        if (syncUserViaRest(userId, patch).succeeded) {
+        if (syncUserViaRest(cleanUserId, patch).succeeded) {
             return@withContext true
         }
         val db = firestore ?: return@withContext false
         try {
             withTimeoutOrNull(8_000L) {
                 db.collection(COLLECTION_USERS)
-                    .document(userId)
+                    .document(cleanUserId)
                     .set(patch, SetOptions.merge())
                     .await()
-            }
-            true
+                true
+            } == true
         } catch (e: Exception) {
             Log.w(TAG, "updateUserRoleAndGradeInFirestore failed: ${e.message}")
             false
@@ -2213,26 +2334,42 @@ class FirebaseService(private val context: Context) {
         totalPages: Int,
         durationSeconds: Int
     ): Boolean = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext false
         if (userId.isBlank() || docId.isBlank()) return@withContext false
         try {
-            val sessionId = "${userId}_$docId".take(160)
-            val payload = hashMapOf<String, Any>(
+            val cleanUserId = sanitizeFirestoreId(userId)
+            val cleanDocId = sanitizeFirestoreId(docId)
+            val sessionId = sanitizeFirestoreId("${cleanUserId}_$cleanDocId", maxLen = 160)
+            val now = System.currentTimeMillis()
+            val payload = hashMapOf<String, Any?>(
                 "id" to sessionId,
-                "userId" to userId.take(160),
-                "docId" to docId.take(160),
+                "userId" to cleanUserId,
+                "docId" to cleanDocId,
                 "pageNumber" to pageNumber.coerceAtLeast(0),
                 "totalPages" to totalPages.coerceAtLeast(1),
                 "durationSeconds" to durationSeconds.coerceAtLeast(0),
-                "updatedAt" to System.currentTimeMillis()
+                "updatedAt" to now
             )
+            val cfg = resolveFirestoreRestConfig()
+            if (cfg != null) {
+                val (projectId, apiKey, dbId) = cfg
+                val encodedId = URLEncoder.encode(sessionId, "UTF-8")
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_READING_SESSIONS/$encodedId?key=$apiKey"
+                val fieldsObj = JSONObject().apply {
+                    payload.forEach { (k, v) -> put(k, toFirestoreRestValue(v)) }
+                }
+                val resp = executeRestRequest("PATCH", endpoint, JSONObject().put("fields", fieldsObj).toString())
+                if (resp != null && resp.code in 200..299) {
+                    return@withContext true
+                }
+            }
+            val db = firestore ?: return@withContext false
             withTimeoutOrNull(6_000L) {
                 db.collection(COLLECTION_READING_SESSIONS)
                     .document(sessionId)
                     .set(payload, SetOptions.merge())
                     .await()
-            }
-            true
+                true
+            } == true
         } catch (e: Exception) {
             Log.d(TAG, "recordReadingSession warning: ${e.message}")
             false
@@ -2252,37 +2389,130 @@ class FirebaseService(private val context: Context) {
         category: String,
         targetDocId: String?
     ): Boolean = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext false
         try {
             val notifId = "notif_cloud_${System.currentTimeMillis()}_${(1000..9999).random()}"
             val cleanType = targetType.trim().uppercase().let {
                 if (it == "GRADE" || it == "USER") it else "ALL"
             }
+            val cleanTitle = title.trim().ifBlank { "Nouvelle notification" }.take(200)
+            val cleanMessage = message.trim().ifBlank { cleanTitle }.take(2000)
+            val cleanCategory = category.trim().ifBlank { "SYSTEM" }.take(80)
+            val now = System.currentTimeMillis()
             val payload = hashMapOf<String, Any?>(
                 "id" to notifId,
                 "targetType" to cleanType,
-                "targetGrade" to targetGrade?.takeIf { it.isNotBlank() }?.take(80),
-                "targetUserId" to targetUserId?.takeIf { it.isNotBlank() }?.take(160),
-                "title" to title.trim().ifBlank { "Nouvelle notification" }.take(200),
-                "message" to message.trim().ifBlank { title.trim() }.take(2000),
-                "category" to category.trim().ifBlank { "SYSTEM" }.take(80),
-                "targetDocId" to targetDocId?.takeIf { it.isNotBlank() }?.take(160),
-                "createdAt" to System.currentTimeMillis()
+                "targetGrade" to targetGrade?.trim()?.takeIf { it.isNotBlank() }?.take(80),
+                "targetUserId" to targetUserId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+                "title" to cleanTitle,
+                "message" to cleanMessage,
+                "category" to cleanCategory,
+                "targetDocId" to targetDocId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+                "createdAt" to now
             )
+            val cfg = resolveFirestoreRestConfig()
+            if (cfg != null) {
+                val (projectId, apiKey, dbId) = cfg
+                val encodedId = URLEncoder.encode(notifId, "UTF-8")
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_NOTIFICATIONS/$encodedId?key=$apiKey"
+                val fieldsObj = JSONObject().apply {
+                    payload.forEach { (k, v) -> put(k, toFirestoreRestValue(v)) }
+                }
+                val resp = executeRestRequest("PATCH", endpoint, JSONObject().put("fields", fieldsObj).toString())
+                if (resp != null && resp.code in 200..299) {
+                    return@withContext true
+                }
+            }
+            val db = firestore ?: return@withContext false
             withTimeoutOrNull(8_000L) {
                 db.collection(COLLECTION_NOTIFICATIONS)
                     .document(notifId)
                     .set(payload, SetOptions.merge())
                     .await()
-            }
-            true
+                true
+            } == true
         } catch (e: Exception) {
             Log.w(TAG, "Could not send broadcast notification to Firestore: ${e.message}")
             false
         }
     }
 
+    private fun fetchBroadcastNotificationsViaRest(userGrade: String?, userId: String?): List<JSONObject>? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val sevenDaysAgo = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val structuredQuery = JSONObject().apply {
+                put("from", JSONArray().apply {
+                    put(JSONObject().apply { put("collectionId", COLLECTION_NOTIFICATIONS) })
+                })
+                put("where", JSONObject().apply {
+                    put("fieldFilter", JSONObject().apply {
+                        put("field", JSONObject().apply { put("fieldPath", "createdAt") })
+                        put("op", "GREATER_THAN_OR_EQUAL")
+                        put("value", JSONObject().apply { put("integerValue", sevenDaysAgo.toString()) })
+                    })
+                })
+                put("orderBy", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("field", JSONObject().apply { put("fieldPath", "createdAt") })
+                        put("direction", "DESCENDING")
+                    })
+                })
+                put("limit", 30)
+            }
+            val resp = executeRestRequest("POST", endpoint, JSONObject().put("structuredQuery", structuredQuery).toString())
+                ?: return null
+            if (resp.code !in 200..299) return null
+            val raw = resp.body.trim()
+            if (raw.isBlank() || !raw.startsWith("[")) return emptyList()
+
+            val arr = JSONArray(raw)
+            val result = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val docObj = arr.optJSONObject(i)?.optJSONObject("document") ?: continue
+                val fields = docObj.optJSONObject("fields") ?: continue
+                fun str(k: String): String = fields.optJSONObject(k)?.optString("stringValue")?.trim().orEmpty()
+                val docId = docObj.optString("name", "").substringAfterLast("/").trim()
+                val targetType = str("targetType").ifBlank { "ALL" }.uppercase()
+                val targetGrade = str("targetGrade")
+                val targetUser = str("targetUserId")
+                val isMatch = when (targetType) {
+                    "ALL" -> true
+                    "GRADE" -> targetGrade.equals("Tous", ignoreCase = true) ||
+                        (!userGrade.isNullOrBlank() && targetGrade.isNotBlank() &&
+                            targetGrade.equals(userGrade.trim(), ignoreCase = true))
+                    "USER" -> !userId.isNullOrBlank() && targetUser.isNotBlank() && targetUser == userId.trim()
+                    else -> false
+                }
+                if (isMatch) {
+                    val createdAt = fields.optJSONObject("createdAt")?.optString("integerValue")?.toLongOrNull()
+                        ?: System.currentTimeMillis()
+                    result.add(
+                        JSONObject().apply {
+                            put("id", str("id").ifBlank { docId })
+                            put("title", str("title").ifBlank { "Nouvelle notification" })
+                            put("message", str("message"))
+                            put("category", str("category").ifBlank { "SYSTEM" })
+                            put("target_type", targetType)
+                            put("target_grade", targetGrade)
+                            put("target_user_id", targetUser)
+                            put("target_doc_id", str("targetDocId"))
+                            put("created_at", createdAt)
+                        }
+                    )
+                }
+            }
+            result
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST broadcast notifications fetch warning: ${e.message}")
+            null
+        }
+    }
+
     suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String?): List<JSONObject> = withContext(Dispatchers.IO) {
+        fetchBroadcastNotificationsViaRest(userGrade, userId)?.let { return@withContext it }
+
         val db = firestore ?: return@withContext emptyList()
         try {
             val sevenDaysAgo = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
@@ -2303,8 +2533,9 @@ class FirebaseService(private val context: Context) {
 
                 val isMatch = when (targetType) {
                     "ALL" -> true
-                    "GRADE" -> !userGrade.isNullOrBlank() && targetGrade.isNotBlank() &&
-                        targetGrade.equals(userGrade.trim(), ignoreCase = true)
+                    "GRADE" -> targetGrade.equals("Tous", ignoreCase = true) ||
+                        (!userGrade.isNullOrBlank() && targetGrade.isNotBlank() &&
+                            targetGrade.equals(userGrade.trim(), ignoreCase = true))
                     "USER" -> !userId.isNullOrBlank() && targetUser.isNotBlank() &&
                         targetUser == userId.trim()
                     else -> false
@@ -2360,7 +2591,65 @@ class FirebaseService(private val context: Context) {
     // FIRESTORE DOCUMENT COMMENTS
     // -------------------------------------------------------------
 
+    private fun fetchDocumentCommentsViaRest(docId: String): List<DocumentCommentEntity>? {
+        val cfg = resolveFirestoreRestConfig() ?: return null
+        val (projectId, apiKey, dbId) = cfg
+        return try {
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+            val structuredQuery = JSONObject().apply {
+                put("from", JSONArray().apply {
+                    put(JSONObject().apply { put("collectionId", COLLECTION_COMMENTS) })
+                })
+                put("where", JSONObject().apply {
+                    put("fieldFilter", JSONObject().apply {
+                        put("field", JSONObject().apply { put("fieldPath", "docId") })
+                        put("op", "EQUAL")
+                        put("value", JSONObject().apply { put("stringValue", docId) })
+                    })
+                })
+                put("limit", 300)
+            }
+            val resp = executeRestRequest("POST", endpoint, JSONObject().put("structuredQuery", structuredQuery).toString())
+                ?: return null
+            if (resp.code !in 200..299) return null
+            val raw = resp.body.trim()
+            if (raw.isBlank() || !raw.startsWith("[")) return emptyList()
+
+            val arr = JSONArray(raw)
+            val comments = mutableListOf<DocumentCommentEntity>()
+            for (i in 0 until arr.length()) {
+                val docObj = arr.optJSONObject(i)?.optJSONObject("document") ?: continue
+                val fields = docObj.optJSONObject("fields") ?: continue
+                fun str(k: String): String = fields.optJSONObject(k)?.optString("stringValue").orEmpty()
+                val text = str("text").trim()
+                if (text.isBlank()) continue
+                val fallbackId = docObj.optString("name", "").substringAfterLast("/").trim()
+                val createdAt = fields.optJSONObject("createdAtMillis")?.optString("integerValue")?.toLongOrNull()
+                    ?: System.currentTimeMillis()
+                comments.add(
+                    DocumentCommentEntity(
+                        id = str("id").ifBlank { fallbackId },
+                        docId = str("docId").ifBlank { docId },
+                        userId = str("userId").ifBlank { "user" },
+                        userName = str("userName").ifBlank { "Élève" },
+                        userGrade = str("userGrade"),
+                        text = text,
+                        parentId = str("parentId").takeIf { it.isNotBlank() && it != "null" },
+                        replyToUserName = str("replyToUserName").takeIf { it.isNotBlank() && it != "null" },
+                        createdAtMillis = createdAt
+                    )
+                )
+            }
+            comments.sortedBy { it.createdAtMillis }
+        } catch (e: Throwable) {
+            Log.w(TAG, "REST fetchDocumentComments warning for $docId: ${e.message}")
+            null
+        }
+    }
+
     suspend fun fetchDocumentComments(docId: String): List<DocumentCommentEntity> = withContext(Dispatchers.IO) {
+        fetchDocumentCommentsViaRest(docId)?.let { return@withContext it }
+
         val db = firestore ?: return@withContext emptyList()
         try {
             val snapshot = withTimeoutOrNull(8_000L) {
@@ -2391,26 +2680,42 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun postDocumentComment(comment: DocumentCommentEntity): Boolean = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext false
+        val cleanText = comment.text.trim().take(2000)
+        if (cleanText.isBlank()) return@withContext false
         try {
+            val cleanId = sanitizeFirestoreId(comment.id)
             val payload = hashMapOf<String, Any?>(
-                "id" to comment.id,
-                "docId" to comment.docId,
-                "userId" to comment.userId,
-                "userName" to comment.userName.ifBlank { "Élève" }.take(200),
+                "id" to cleanId,
+                "docId" to sanitizeFirestoreId(comment.docId),
+                "userId" to sanitizeFirestoreId(comment.userId),
+                "userName" to comment.userName.trim().ifBlank { "Élève" }.take(200),
                 "userGrade" to comment.userGrade.take(80),
-                "text" to comment.text.trim().take(2000),
-                "parentId" to comment.parentId?.takeIf { it.isNotBlank() },
-                "replyToUserName" to comment.replyToUserName?.takeIf { it.isNotBlank() },
+                "text" to cleanText,
+                "parentId" to comment.parentId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+                "replyToUserName" to comment.replyToUserName?.trim()?.takeIf { it.isNotBlank() }?.take(200),
                 "createdAtMillis" to comment.createdAtMillis.coerceAtLeast(0L)
             )
+            val cfg = resolveFirestoreRestConfig()
+            if (cfg != null) {
+                val (projectId, apiKey, dbId) = cfg
+                val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_COMMENTS/$encodedId?key=$apiKey"
+                val fieldsObj = JSONObject().apply {
+                    payload.forEach { (k, v) -> put(k, toFirestoreRestValue(v)) }
+                }
+                val resp = executeRestRequest("PATCH", endpoint, JSONObject().put("fields", fieldsObj).toString())
+                if (resp != null && resp.code in 200..299) {
+                    return@withContext true
+                }
+            }
+            val db = firestore ?: return@withContext false
             withTimeoutOrNull(8_000L) {
                 db.collection(COLLECTION_COMMENTS)
-                    .document(comment.id)
+                    .document(cleanId)
                     .set(payload, SetOptions.merge())
                     .await()
-            }
-            true
+                true
+            } == true
         } catch (e: Exception) {
             Log.w(TAG, "postDocumentComment error: ${e.message}")
             false
@@ -2418,12 +2723,23 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun deleteDocumentComment(commentId: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = sanitizeFirestoreId(commentId)
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_COMMENTS/$encodedId?key=$apiKey"
+            val resp = executeRestRequest("DELETE", endpoint)
+            if (resp != null && (resp.code in 200..299 || resp.code == 404)) {
+                return@withContext true
+            }
+        }
         val db = firestore ?: return@withContext false
         try {
             withTimeoutOrNull(6_000L) {
-                db.collection(COLLECTION_COMMENTS).document(commentId).delete().await()
-            }
-            true
+                db.collection(COLLECTION_COMMENTS).document(cleanId).delete().await()
+                true
+            } == true
         } catch (e: Exception) {
             Log.w(TAG, "deleteDocumentComment error: ${e.message}")
             false

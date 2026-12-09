@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -90,9 +92,10 @@ fun LearnFlashcardsView(
         activeDeckForStudy = null
     }
 
-    if (activeDeckForStudy != null && activeCards.isNotEmpty()) {
+    val currentStudyDeck = activeDeckForStudy
+    if (currentStudyDeck != null && activeCards.isNotEmpty()) {
         FlashcardStudySessionView(
-            deck = activeDeckForStudy!!,
+            deck = currentStudyDeck,
             cards = activeCards,
             currentIndex = currentCardIndex,
             isAnswerRevealed = isAnswerRevealed,
@@ -119,7 +122,7 @@ fun LearnFlashcardsView(
                 val currentCard = activeCards.getOrNull(currentCardIndex)
                 if (currentCard != null) {
                     coroutineScope.launch {
-                        repository.updateFlashcardMastery(userId, activeDeckForStudy!!.id, currentCard.id, isMastered)
+                        repository.updateFlashcardMastery(userId, currentStudyDeck.id, currentCard.id, isMastered)
                     }
                 }
                 if (currentCardIndex + 1 < activeCards.size) {
@@ -225,7 +228,7 @@ fun LearnFlashcardsView(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 90.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Banner
@@ -604,7 +607,7 @@ private fun FlashcardStudySessionView(
             .statusBarsPadding()
             .background(bgColor)
             .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = 20.dp)
+            .padding(top = 12.dp, bottom = 16.dp)
     ) {
         // Top Bar
         Row(
@@ -775,7 +778,8 @@ private fun FlashcardStudySessionView(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {

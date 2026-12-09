@@ -87,13 +87,13 @@ fun LearnAstucesView(
         activeAstuceForReading = null
     }
 
-    if (activeAstuceForReading != null) {
+    activeAstuceForReading?.let { currentAstuce ->
         AstuceNativeReaderView(
-            astuce = activeAstuceForReading!!,
+            astuce = currentAstuce,
             onBack = { activeAstuceForReading = null },
             onToggleFavorite = { isFav ->
                 coroutineScope.launch {
-                    repository.toggleAstuceFavorite(activeAstuceForReading!!.id, isFav)
+                    repository.toggleAstuceFavorite(currentAstuce.id, isFav)
                     activeAstuceForReading = activeAstuceForReading?.copy(isFavorite = isFav)
                 }
             }
@@ -233,7 +233,7 @@ fun LearnAstucesView(
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .align(Alignment.CenterHorizontally),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Hero Banner BiblioBF

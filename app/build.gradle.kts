@@ -22,10 +22,45 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    val envGeminiKey = System.getenv("GEMINI_API_KEY") ?: ""
-    buildConfigField("String", "GEMINI_API_KEY", "\"$envGeminiKey\"")
-    val envGithubRelayUrl = System.getenv("GITHUB_UPLOAD_RELAY_URL")?.takeIf { it.isNotBlank() }
+    val dotEnvMap = mutableMapOf<String, String>()
+    listOf(file("${rootDir}/.env.example"), file("${rootDir}/.env")).forEach { envFile ->
+      if (envFile.exists()) {
+        envFile.readLines(Charsets.UTF_8).forEach { line ->
+          val trimmed = line.trim()
+          if (trimmed.isNotEmpty() && !trimmed.startsWith("#") && trimmed.contains("=")) {
+            val idx = trimmed.indexOf('=')
+            val key = trimmed.substring(0, idx).trim()
+            val value = trimmed.substring(idx + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+            if (key.isNotEmpty()) dotEnvMap[key] = value
+          }
+        }
+      }
+    }
+    fun isUsableApiKey(candidate: String?): Boolean {
+      val v = candidate?.trim().orEmpty()
+      val u = v.uppercase()
+      return v.isNotBlank() &&
+        u != "YOUR_GEMINI_API_KEY" &&
+        u != "GEMINI_API_KEY_DEFAULT_VALUE" &&
+        !u.startsWith("YOUR_") &&
+        !u.startsWith("REPLACE_")
+    }
+    val rawGeminiKey = (
+      System.getenv("BIBLIOBF_GEMINI_KEY")?.takeIf(::isUsableApiKey)
+        ?: dotEnvMap["BIBLIOBF_GEMINI_KEY"]?.takeIf(::isUsableApiKey)
+        ?: System.getenv("GEMINI_API_KEY")?.takeIf(::isUsableApiKey)
+        ?: dotEnvMap["GEMINI_API_KEY"]?.takeIf(::isUsableApiKey)
+        ?: dotEnvMap["BIBLIOBF_GEMINI_KEY"]
+        ?: dotEnvMap["GEMINI_API_KEY"]
+        ?: ""
+    ).trim()
+    val escapedGeminiKey = rawGeminiKey.replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "GEMINI_API_KEY", "\"$escapedGeminiKey\"")
+    val envGithubRelayUrl = (
+      System.getenv("GITHUB_UPLOAD_RELAY_URL")?.takeIf { it.isNotBlank() }
+        ?: dotEnvMap["GITHUB_UPLOAD_RELAY_URL"]?.takeIf { it.isNotBlank() }
         ?: "https://bibliobf-upload.anvilindustie.workers.dev"
+    ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "GITHUB_UPLOAD_RELAY_URL", "\"$envGithubRelayUrl\"")
   }
 

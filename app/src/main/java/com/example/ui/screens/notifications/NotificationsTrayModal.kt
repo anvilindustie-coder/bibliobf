@@ -101,7 +101,12 @@ fun NotificationsTrayModal(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = Color.White.copy(alpha = 0.22f),
@@ -119,17 +124,21 @@ fun NotificationsTrayModal(
 
                                     Spacer(modifier = Modifier.width(10.dp))
 
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "Notifications & Suivi",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 17.sp,
-                                            color = Color.White
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = if (selectedTab == 0) "Tout marquer comme lu" else "$fulfilledCount disponible${if (fulfilledCount > 1) "s" else ""}",
                                             fontSize = 11.5.sp,
                                             color = Color.White.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.clickable(enabled = selectedTab == 0) {
                                                 onMarkAllAsRead()
                                             }
@@ -141,7 +150,7 @@ fun NotificationsTrayModal(
                                     shape = RoundedCornerShape(10.dp),
                                     color = Color.White.copy(alpha = 0.22f),
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(40.dp)
                                         .clickable { onDismiss() }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -489,8 +498,8 @@ fun DocumentRequestStatusCard(
                         onClick = onOpenDocument,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 38.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.MenuBook,
@@ -499,14 +508,14 @@ fun DocumentRequestStatusCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Ouvrir", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("Ouvrir", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                 }
 
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,

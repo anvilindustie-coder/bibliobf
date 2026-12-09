@@ -308,7 +308,7 @@ fun BadgeCelebrationDialog(
                                 onClick = onDismiss,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp)
+                                    .heightIn(min = 52.dp)
                                     .shadow(8.dp, shape = RoundedCornerShape(16.dp), spotColor = Color(0xFF0284C7)),
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(

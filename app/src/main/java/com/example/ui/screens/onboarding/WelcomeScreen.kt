@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -77,6 +79,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
+private data class OnboardingViewportMetrics(
+    val isTinyHeight: Boolean,
+    val isCompactHeight: Boolean,
+    val isTallHeight: Boolean,
+    val isNarrowWidth: Boolean,
+    val isWideWidth: Boolean,
+    val fontScale: Float
+)
+
 @Composable
 fun WelcomeScreen(
     onNavigateToAuth: (isSignUp: Boolean) -> Unit
@@ -85,6 +96,7 @@ fun WelcomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val isDark = ThemeState.isDarkMode
     val reduceMotion = ThemeState.reduceAnimations
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.45f)
 
     val pagerState = rememberPagerState(pageCount = { 4 })
 
@@ -105,8 +117,8 @@ fun WelcomeScreen(
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "onboarding_float")
         val value by infiniteTransition.animateFloat(
-            initialValue = -4f,
-            targetValue = 4f,
+            initialValue = -3f,
+            targetValue = 3f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 2700, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -120,93 +132,123 @@ fun WelcomeScreen(
         isDark = isDark,
         modifier = Modifier.testTag("onboarding_container")
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .navigationBarsPadding()
         ) {
-            // 1. EN-TÊTE : Logo BiblioBF + Raccourci Passer
-            OnboardingHeaderBar(
-                isDark = isDark,
-                onSkip = {
-                    HapticHelper.performClick(context)
-                    onNavigateToAuth(true)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            val metrics = OnboardingViewportMetrics(
+                isTinyHeight = maxHeight < 540.dp,
+                isCompactHeight = maxHeight < 690.dp,
+                isTallHeight = maxHeight >= 850.dp,
+                isNarrowWidth = maxWidth < 360.dp,
+                isWideWidth = maxWidth >= 600.dp,
+                fontScale = fontScale
             )
+            val horizontalPad = if (metrics.isNarrowWidth) 12.dp else 16.dp
+            val maxContentWidth = if (metrics.isWideWidth) 540.dp else 460.dp
 
-            // 2. PAGER FLUIDE AVEC PARALLAXE SUR LES 4 ÉCRANS
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) { pageIndex ->
-                val pageOffset = ((pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction)
-                val absOffset = pageOffset.absoluteValue.coerceIn(0f, 1f)
-                val contentAlpha = if (reduceMotion) 1f else (1f - absOffset * 0.45f).coerceIn(0.2f, 1f)
-
-                Box(
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // 1. EN-TÊTE : Logo BiblioBF + Raccourci Passer
+                OnboardingHeaderBar(
+                    isDark = isDark,
+                    metrics = metrics,
+                    onSkip = {
+                        HapticHelper.performClick(context)
+                        onNavigateToAuth(true)
+                    },
                     modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("onboarding_page_$pageIndex"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    OnboardingSlideContent(
-                        pageIndex = pageIndex,
-                        isCurrentPage = pagerState.currentPage == pageIndex,
-                        pageOffset = pageOffset,
-                        contentAlpha = contentAlpha,
-                        isDark = isDark,
-                        reduceMotion = reduceMotion,
-                        floatOffset = floatOffset
-                    )
-                }
-            }
+                        .fillMaxWidth()
+                        .widthIn(max = maxContentWidth)
+                        .padding(
+                            horizontal = horizontalPad,
+                            vertical = when {
+                                metrics.isTinyHeight -> 2.dp
+                                metrics.isCompactHeight -> 4.dp
+                                else -> 6.dp
+                            }
+                        )
+                )
 
-            // 3. ZONE INFÉRIEURE : 4 points élastiques + boutons discrets Retour / Continuer
-            OnboardingBottomControls(
-                currentPage = pagerState.currentPage,
-                isDark = isDark,
-                reduceMotion = reduceMotion,
-                onBack = {
-                    HapticHelper.performClick(context)
-                    coroutineScope.launch {
-                        pagerState.animateScrollToPage(
-                            page = (pagerState.currentPage - 1).coerceAtLeast(0),
-                            animationSpec = if (reduceMotion) tween(0) else spring(
-                                dampingRatio = 0.85f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                // 2. PAGER FLUIDE AVEC PARALLAXE SUR LES 4 ÉCRANS
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) { pageIndex ->
+                    val pageOffset = ((pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction)
+                    val absOffset = pageOffset.absoluteValue.coerceIn(0f, 1f)
+                    val contentAlpha = if (reduceMotion) 1f else (1f - absOffset * 0.45f).coerceIn(0.2f, 1f)
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("onboarding_page_$pageIndex"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OnboardingSlideContent(
+                            pageIndex = pageIndex,
+                            isCurrentPage = pagerState.currentPage == pageIndex,
+                            pageOffset = pageOffset,
+                            contentAlpha = contentAlpha,
+                            isDark = isDark,
+                            reduceMotion = reduceMotion,
+                            floatOffset = floatOffset,
+                            viewportMetrics = metrics,
+                            maxContentWidth = maxContentWidth,
+                            horizontalPad = horizontalPad
                         )
                     }
-                },
-                onNextOrStart = {
-                    HapticHelper.performClick(context)
-                    if (pagerState.currentPage < 3) {
+                }
+
+                // 3. ZONE INFÉRIEURE : 4 points élastiques + boutons Retour / Continuer
+                OnboardingBottomControls(
+                    currentPage = pagerState.currentPage,
+                    isDark = isDark,
+                    reduceMotion = reduceMotion,
+                    metrics = metrics,
+                    onBack = {
+                        HapticHelper.performClick(context)
                         coroutineScope.launch {
                             pagerState.animateScrollToPage(
-                                page = pagerState.currentPage + 1,
+                                page = (pagerState.currentPage - 1).coerceAtLeast(0),
                                 animationSpec = if (reduceMotion) tween(0) else spring(
                                     dampingRatio = 0.85f,
                                     stiffness = Spring.StiffnessMediumLow
                                 )
                             )
                         }
-                    } else {
-                        onNavigateToAuth(true)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            )
+                    },
+                    onNextOrStart = {
+                        HapticHelper.performClick(context)
+                        if (pagerState.currentPage < 3) {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = pagerState.currentPage + 1,
+                                    animationSpec = if (reduceMotion) tween(0) else spring(
+                                        dampingRatio = 0.85f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                        } else {
+                            onNavigateToAuth(true)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = maxContentWidth)
+                        .padding(
+                            horizontal = horizontalPad,
+                            vertical = if (metrics.isTinyHeight) 6.dp else if (metrics.isCompactHeight) 8.dp else 10.dp
+                        )
+                )
+            }
         }
     }
 }
@@ -214,9 +256,11 @@ fun WelcomeScreen(
 @Composable
 private fun OnboardingHeaderBar(
     isDark: Boolean,
+    metrics: OnboardingViewportMetrics,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val logoSize = if (metrics.isTinyHeight) 34.dp else 38.dp
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -229,7 +273,7 @@ private fun OnboardingHeaderBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = if (isDark) OnboardingPalette.CardBgDark else Color.White,
                 shadowElevation = if (isDark) 0.dp else 2.dp
             ) {
@@ -237,15 +281,15 @@ private fun OnboardingHeaderBar(
                     painter = painterResource(id = R.drawable.icone_biblio_bf),
                     contentDescription = "Logo BiblioBF",
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(logoSize)
+                        .clip(RoundedCornerShape(10.dp))
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(if (metrics.isNarrowWidth) 8.dp else 10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "BiblioBF",
-                    fontSize = 20.sp,
+                    fontSize = if (metrics.isTinyHeight) 16.5.sp else 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -253,7 +297,7 @@ private fun OnboardingHeaderBar(
                 )
                 Text(
                     text = "Bibliothèque éducative",
-                    fontSize = 12.5.sp,
+                    fontSize = if (metrics.isTinyHeight) 10.5.sp else 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -271,26 +315,28 @@ private fun OnboardingHeaderBar(
                 if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
             ),
             shadowElevation = if (isDark) 0.dp else 2.dp,
-            modifier = Modifier.testTag("onboarding_skip_button")
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("onboarding_skip_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = if (metrics.isNarrowWidth) 12.dp else 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Passer",
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false,
                     color = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
                 )
-                Spacer(modifier = Modifier.width(5.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = "Passer l'introduction",
                     tint = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -305,7 +351,10 @@ private fun OnboardingSlideContent(
     contentAlpha: Float,
     isDark: Boolean,
     reduceMotion: Boolean,
-    floatOffset: Float
+    floatOffset: Float,
+    viewportMetrics: OnboardingViewportMetrics,
+    maxContentWidth: Dp,
+    horizontalPad: Dp
 ) {
     val entryProgress = remember(pageIndex) { Animatable(if (reduceMotion) 1f else 0f) }
     LaunchedEffect(isCurrentPage, reduceMotion) {
@@ -325,26 +374,32 @@ private fun OnboardingSlideContent(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 560.dp)
-            .padding(horizontal = 16.dp),
+            .widthIn(max = maxContentWidth)
+            .padding(horizontal = horizontalPad),
         contentAlignment = Alignment.Center
     ) {
-        val narrowWidth = maxWidth < 360.dp
-        val compactHeight = maxHeight < 520.dp
-        val veryCompact = maxHeight < 420.dp
-        val illustrationHeight: Dp = if (compactHeight) {
-            (maxHeight * 0.34f).coerceIn(130.dp, 210.dp)
-        } else {
-            (maxHeight * 0.45f).coerceIn(220.dp, 315.dp)
+        val narrowWidth = maxWidth < 340.dp || viewportMetrics.isNarrowWidth
+        val slideVeryCompact = maxHeight < 380.dp || viewportMetrics.isTinyHeight
+        val slideCompact = maxHeight < 510.dp || viewportMetrics.isCompactHeight
+        val fontShrink = ((viewportMetrics.fontScale - 1f) * 42f).dp
+        val baseIllustrationHeight: Dp = when {
+            slideVeryCompact -> (maxHeight * 0.25f).coerceIn(76.dp, 118.dp)
+            slideCompact -> (maxHeight * 0.29f).coerceIn(110.dp, 158.dp)
+            viewportMetrics.isTallHeight -> (maxHeight * 0.34f).coerceIn(165.dp, 220.dp)
+            else -> (maxHeight * 0.31f).coerceIn(140.dp, 190.dp)
         }
+        val illustrationHeight = (baseIllustrationHeight - fontShrink).coerceAtLeast(74.dp)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = if (veryCompact) 4.dp else 8.dp),
+                .padding(vertical = if (slideVeryCompact) 2.dp else 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = if (compactHeight) Arrangement.spacedBy(if (veryCompact) 6.dp else 10.dp) else Arrangement.SpaceEvenly
+            verticalArrangement = Arrangement.spacedBy(
+                space = if (slideVeryCompact) 6.dp else if (slideCompact) 10.dp else 12.dp,
+                alignment = Alignment.CenterVertically
+            )
         ) {
             val (drawableRes, imgDescription) = when (pageIndex) {
                 0 -> R.drawable.img_onboarding_library to "Jeune lycéen africain bien coiffé utilisant BiblioBF sur smartphone entouré de livres"
@@ -353,14 +408,13 @@ private fun OnboardingSlideContent(
                 else -> R.drawable.img_onboarding_community to "Trois jeunes étudiants africains bien coiffés de la communauté BiblioBF"
             }
 
-            val heroParallaxX = if (reduceMotion) 0f else pageOffset * -48f
+            val heroParallaxX = if (reduceMotion) 0f else pageOffset * -42f
             val heroScale = if (reduceMotion) {
                 1f
             } else {
-                (0.94f + 0.06f * entryProgress.value) * (1f - pageOffset.absoluteValue.coerceIn(0f, 1f) * 0.06f)
+                (0.95f + 0.05f * entryProgress.value) * (1f - pageOffset.absoluteValue.coerceIn(0f, 1f) * 0.05f)
             }
 
-            // Grande illustration sans bordure, fondue avec l'arrière-plan bleu ciel
             OnboardingHeroIllustration(
                 drawableRes = drawableRes,
                 contentDescription = imgDescription,
@@ -374,14 +428,13 @@ private fun OnboardingSlideContent(
                     .graphicsLayer { alpha = contentAlpha }
             )
 
-            // Contenu textuel + cartes propres avec parallaxe douce et entrée fluide
-            val bodyParallaxX = if (reduceMotion) 0f else pageOffset * 20f
-            val bodySlideY = if (reduceMotion) 0f else (1f - entryProgress.value) * 24f
+            val bodyParallaxX = if (reduceMotion) 0f else pageOffset * 18f
+            val bodySlideY = if (reduceMotion) 0f else (1f - entryProgress.value) * 20f
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
+                    .padding(horizontal = 2.dp)
                     .graphicsLayer {
                         alpha = contentAlpha * entryProgress.value
                         translationX = bodyParallaxX
@@ -389,10 +442,38 @@ private fun OnboardingSlideContent(
                     }
             ) {
                 when (pageIndex) {
-                    0 -> Screen1LibraryContent(isDark = isDark, compact = compactHeight, narrow = narrowWidth, active = isCurrentPage, reduceMotion = reduceMotion)
-                    1 -> Screen2AssistantContent(isDark = isDark, compact = compactHeight, active = isCurrentPage, reduceMotion = reduceMotion)
-                    2 -> Screen3LearnContent(isDark = isDark, compact = compactHeight, narrow = narrowWidth, active = isCurrentPage, reduceMotion = reduceMotion)
-                    else -> Screen4CommunityContent(isDark = isDark, compact = compactHeight, narrow = narrowWidth, active = isCurrentPage, reduceMotion = reduceMotion)
+                    0 -> Screen1LibraryContent(
+                        isDark = isDark,
+                        compact = slideCompact,
+                        veryCompact = slideVeryCompact,
+                        narrow = narrowWidth,
+                        active = isCurrentPage,
+                        reduceMotion = reduceMotion
+                    )
+                    1 -> Screen2AssistantContent(
+                        isDark = isDark,
+                        compact = slideCompact,
+                        veryCompact = slideVeryCompact,
+                        narrow = narrowWidth,
+                        active = isCurrentPage,
+                        reduceMotion = reduceMotion
+                    )
+                    2 -> Screen3LearnContent(
+                        isDark = isDark,
+                        compact = slideCompact,
+                        veryCompact = slideVeryCompact,
+                        narrow = narrowWidth,
+                        active = isCurrentPage,
+                        reduceMotion = reduceMotion
+                    )
+                    else -> Screen4CommunityContent(
+                        isDark = isDark,
+                        compact = slideCompact,
+                        veryCompact = slideVeryCompact,
+                        narrow = narrowWidth,
+                        active = isCurrentPage,
+                        reduceMotion = reduceMotion
+                    )
                 }
             }
         }
@@ -406,11 +487,33 @@ private fun OnboardingTitleBlock(
     suffix: String = "",
     subtitle: String,
     isDark: Boolean,
-    compact: Boolean
+    compact: Boolean,
+    veryCompact: Boolean
 ) {
     val primaryTextColor = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight
     val highlightColor = if (isDark) OnboardingPalette.SkyBlue else OnboardingPalette.BiblioBlue
     val secondaryTextColor = if (isDark) OnboardingPalette.TextSecondaryDark else OnboardingPalette.TextSecondaryLight
+
+    val titleSize = when {
+        veryCompact -> 17.5.sp
+        compact -> 19.5.sp
+        else -> 21.5.sp
+    }
+    val titleLineHeight = when {
+        veryCompact -> 21.5.sp
+        compact -> 24.5.sp
+        else -> 26.5.sp
+    }
+    val subtitleSize = when {
+        veryCompact -> 11.5.sp
+        compact -> 12.5.sp
+        else -> 13.5.sp
+    }
+    val subtitleLineHeight = when {
+        veryCompact -> 15.5.sp
+        compact -> 17.sp
+        else -> 18.5.sp
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -424,8 +527,8 @@ private fun OnboardingTitleBlock(
                 }
                 append(suffix)
             },
-            fontSize = if (compact) 22.sp else 26.sp,
-            lineHeight = if (compact) 27.sp else 32.5.sp,
+            fontSize = titleSize,
+            lineHeight = titleLineHeight,
             letterSpacing = (-0.3).sp,
             fontWeight = FontWeight.ExtraBold,
             color = primaryTextColor,
@@ -433,45 +536,45 @@ private fun OnboardingTitleBlock(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(if (veryCompact) 5.dp else 7.dp))
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(32.dp)
-                    .height(4.dp)
+                    .width(26.dp)
+                    .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(OnboardingPalette.BiblioBlueBright)
             )
             Box(
                 modifier = Modifier
-                    .width(13.dp)
-                    .height(4.dp)
+                    .width(10.dp)
+                    .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(OnboardingPalette.GreenAccent)
             )
             Box(
                 modifier = Modifier
-                    .width(8.dp)
-                    .height(4.dp)
+                    .width(6.dp)
+                    .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(OnboardingPalette.YellowAccent)
             )
         }
 
-        Spacer(modifier = Modifier.height(if (compact) 8.dp else 11.dp))
+        Spacer(modifier = Modifier.height(if (veryCompact) 5.dp else if (compact) 7.dp else 9.dp))
 
         Text(
             text = subtitle,
-            fontSize = if (compact) 13.5.sp else 15.5.sp,
-            lineHeight = if (compact) 19.sp else 22.sp,
+            fontSize = subtitleSize,
+            lineHeight = subtitleLineHeight,
             fontWeight = FontWeight.Medium,
             color = secondaryTextColor,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(0.96f)
+            modifier = Modifier.fillMaxWidth(0.95f)
         )
     }
 }
@@ -503,7 +606,7 @@ private fun StaggeredItemMotion(
     Box(
         modifier = modifier.graphicsLayer {
             alpha = progress.value
-            translationY = if (reduceMotion) 0f else (1f - progress.value) * 18f
+            translationY = if (reduceMotion) 0f else (1f - progress.value) * 16f
             val s = if (reduceMotion) 1f else 0.96f + 0.04f * progress.value
             scaleX = s
             scaleY = s
@@ -517,13 +620,14 @@ private fun StaggeredItemMotion(
 private fun Screen1LibraryContent(
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
     narrow: Boolean,
     active: Boolean,
     reduceMotion: Boolean
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 11.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (veryCompact) 8.dp else if (compact) 10.dp else 12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         OnboardingTitleBlock(
@@ -532,7 +636,8 @@ private fun Screen1LibraryContent(
             suffix = " à votre disposition",
             subtitle = "Cours, sujets, astuces et bien plus encore pour réussir vos études !",
             isDark = isDark,
-            compact = compact
+            compact = compact,
+            veryCompact = veryCompact
         )
 
         OnboardingTwoByTwoGrid(
@@ -544,6 +649,7 @@ private fun Screen1LibraryContent(
             ),
             isDark = isDark,
             compact = compact,
+            veryCompact = veryCompact,
             narrow = narrow,
             active = active,
             reduceMotion = reduceMotion
@@ -556,12 +662,14 @@ private fun Screen1LibraryContent(
 private fun Screen2AssistantContent(
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
+    narrow: Boolean,
     active: Boolean,
     reduceMotion: Boolean
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 11.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (veryCompact) 8.dp else if (compact) 10.dp else 12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         OnboardingTitleBlock(
@@ -570,7 +678,8 @@ private fun Screen2AssistantContent(
             suffix = " intelligent",
             subtitle = "Posez vos questions, comprenez vos cours et progressez à votre rythme grâce à votre assistant.",
             isDark = isDark,
-            compact = compact
+            compact = compact,
+            veryCompact = veryCompact
         )
 
         val features = listOf(
@@ -581,10 +690,11 @@ private fun Screen2AssistantContent(
             Feature2DItem("Soutien aux révisions", Onboarding2DIconType.ASSISTANT_REVISIONS, AccentTone.BLUE)
         )
 
+        val pillGap = if (veryCompact || narrow) 6.dp else 8.dp
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+            horizontalArrangement = Arrangement.spacedBy(pillGap, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(pillGap)
         ) {
             features.forEachIndexed { index, item ->
                 StaggeredItemMotion(
@@ -592,7 +702,13 @@ private fun Screen2AssistantContent(
                     active = active,
                     reduceMotion = reduceMotion
                 ) {
-                    Feature2DPill(item = item, isDark = isDark, compact = compact)
+                    Feature2DPill(
+                        item = item,
+                        isDark = isDark,
+                        compact = compact,
+                        veryCompact = veryCompact,
+                        narrow = narrow
+                    )
                 }
             }
         }
@@ -603,13 +719,14 @@ private fun Screen2AssistantContent(
 private fun Screen3LearnContent(
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
     narrow: Boolean,
     active: Boolean,
     reduceMotion: Boolean
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 11.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (veryCompact) 8.dp else if (compact) 10.dp else 12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         OnboardingTitleBlock(
@@ -617,7 +734,8 @@ private fun Screen3LearnContent(
             highlight = "autrement",
             subtitle = "Découvrez des méthodes efficaces pour mieux comprendre, mémoriser et réussir.",
             isDark = isDark,
-            compact = compact
+            compact = compact,
+            veryCompact = veryCompact
         )
 
         OnboardingTwoByTwoGrid(
@@ -629,6 +747,7 @@ private fun Screen3LearnContent(
             ),
             isDark = isDark,
             compact = compact,
+            veryCompact = veryCompact,
             narrow = narrow,
             active = active,
             reduceMotion = reduceMotion
@@ -640,13 +759,14 @@ private fun Screen3LearnContent(
 private fun Screen4CommunityContent(
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
     narrow: Boolean,
     active: Boolean,
     reduceMotion: Boolean
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 11.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (veryCompact) 8.dp else if (compact) 10.dp else 12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         OnboardingTitleBlock(
@@ -654,12 +774,13 @@ private fun Screen4CommunityContent(
             highlight = "communauté BiblioBF",
             subtitle = "Retrouvez les ressources adaptées à votre classe et démarrez vos révisions dès maintenant.",
             isDark = isDark,
-            compact = compact
+            compact = compact,
+            veryCompact = veryCompact
         )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)
         ) {
             val items = listOf(
                 Feature2DItem("Selon votre classe", Onboarding2DIconType.COMMUNAUTE_CLASSE, AccentTone.BLUE),
@@ -677,6 +798,7 @@ private fun Screen4CommunityContent(
                         item = item,
                         isDark = isDark,
                         compact = compact,
+                        veryCompact = veryCompact,
                         narrow = narrow,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -711,11 +833,12 @@ private fun OnboardingTwoByTwoGrid(
     items: List<Feature2DItem>,
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
     narrow: Boolean,
     active: Boolean,
     reduceMotion: Boolean
 ) {
-    val gap = if (narrow) 10.dp else 12.dp
+    val gap = if (narrow || veryCompact) 7.dp else 9.dp
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(gap)
@@ -725,10 +848,10 @@ private fun OnboardingTwoByTwoGrid(
             horizontalArrangement = Arrangement.spacedBy(gap)
         ) {
             StaggeredItemMotion(0, active, reduceMotion, modifier = Modifier.weight(1f)) {
-                Feature2DHorizontalCard(item = items[0], isDark = isDark, compact = compact, narrow = narrow, modifier = Modifier.fillMaxWidth())
+                Feature2DHorizontalCard(item = items[0], isDark = isDark, compact = compact, veryCompact = veryCompact, narrow = narrow, modifier = Modifier.fillMaxWidth())
             }
             StaggeredItemMotion(1, active, reduceMotion, modifier = Modifier.weight(1f)) {
-                Feature2DHorizontalCard(item = items[1], isDark = isDark, compact = compact, narrow = narrow, modifier = Modifier.fillMaxWidth())
+                Feature2DHorizontalCard(item = items[1], isDark = isDark, compact = compact, veryCompact = veryCompact, narrow = narrow, modifier = Modifier.fillMaxWidth())
             }
         }
         Row(
@@ -736,10 +859,10 @@ private fun OnboardingTwoByTwoGrid(
             horizontalArrangement = Arrangement.spacedBy(gap)
         ) {
             StaggeredItemMotion(2, active, reduceMotion, modifier = Modifier.weight(1f)) {
-                Feature2DHorizontalCard(item = items[2], isDark = isDark, compact = compact, narrow = narrow, modifier = Modifier.fillMaxWidth())
+                Feature2DHorizontalCard(item = items[2], isDark = isDark, compact = compact, veryCompact = veryCompact, narrow = narrow, modifier = Modifier.fillMaxWidth())
             }
             StaggeredItemMotion(3, active, reduceMotion, modifier = Modifier.weight(1f)) {
-                Feature2DHorizontalCard(item = items[3], isDark = isDark, compact = compact, narrow = narrow, modifier = Modifier.fillMaxWidth())
+                Feature2DHorizontalCard(item = items[3], isDark = isDark, compact = compact, veryCompact = veryCompact, narrow = narrow, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -750,46 +873,57 @@ private fun Feature2DHorizontalCard(
     item: Feature2DItem,
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
     narrow: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val iconBoxSize = when {
+        veryCompact -> 28.dp
+        compact -> 31.dp
+        else -> 34.dp
+    }
+    val iconSize = when {
+        veryCompact -> 17.dp
+        compact -> 19.dp
+        else -> 21.dp
+    }
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(15.dp),
         color = if (isDark) OnboardingPalette.CardBgDark else OnboardingPalette.CardBgLight,
         border = BorderStroke(
             1.dp,
             if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
         ),
-        shadowElevation = if (isDark) 0.dp else 3.dp
+        shadowElevation = if (isDark) 0.dp else 2.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (narrow) 10.dp else 13.dp,
-                    vertical = if (compact) 9.dp else 13.dp
+                    horizontal = if (narrow) 8.dp else 10.dp,
+                    vertical = if (veryCompact) 6.dp else if (compact) 7.5.dp else 9.dp
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 34.dp else 42.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(iconBoxSize)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(badgeBackground(item.tone, isDark)),
                 contentAlignment = Alignment.Center
             ) {
                 Onboarding2DIcon(
                     type = item.iconType,
                     isDark = isDark,
-                    size = if (compact) 21.dp else 26.dp
+                    size = iconSize
                 )
             }
-            Spacer(modifier = Modifier.width(if (narrow) 8.dp else 11.dp))
+            Spacer(modifier = Modifier.width(if (narrow) 7.dp else 9.dp))
             Text(
                 text = item.label,
-                fontSize = if (compact) 12.sp else if (narrow) 13.5.sp else 14.5.sp,
-                lineHeight = if (compact) 15.sp else 18.sp,
+                fontSize = if (veryCompact || narrow) 11.5.sp else if (compact) 12.sp else 12.5.sp,
+                lineHeight = if (veryCompact) 14.sp else 15.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
                 maxLines = 2,
@@ -804,10 +938,12 @@ private fun Feature2DHorizontalCard(
 private fun Feature2DPill(
     item: Feature2DItem,
     isDark: Boolean,
-    compact: Boolean
+    compact: Boolean,
+    veryCompact: Boolean,
+    narrow: Boolean
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = if (isDark) OnboardingPalette.CardBgDark else OnboardingPalette.CardBgLight,
         border = BorderStroke(
             1.dp,
@@ -817,27 +953,32 @@ private fun Feature2DPill(
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (compact) 11.dp else 14.dp,
-                vertical = if (compact) 8.dp else 10.dp
+                horizontal = if (veryCompact || narrow) 9.dp else 11.dp,
+                vertical = if (veryCompact) 5.5.dp else if (compact) 6.5.dp else 7.5.dp
             ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 28.dp else 32.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .size(if (veryCompact) 23.dp else if (compact) 25.dp else 27.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(badgeBackground(item.tone, isDark)),
                 contentAlignment = Alignment.Center
             ) {
-                Onboarding2DIcon(type = item.iconType, isDark = isDark, size = if (compact) 19.dp else 22.dp)
+                Onboarding2DIcon(
+                    type = item.iconType,
+                    isDark = isDark,
+                    size = if (veryCompact) 16.dp else if (compact) 18.dp else 19.dp
+                )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(7.dp))
             Text(
                 text = item.label,
-                fontSize = if (compact) 12.5.sp else 13.5.sp,
+                fontSize = if (veryCompact || narrow) 11.5.sp else 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -848,40 +989,48 @@ private fun Feature2DVerticalTile(
     item: Feature2DItem,
     isDark: Boolean,
     compact: Boolean,
+    veryCompact: Boolean,
     narrow: Boolean,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(15.dp),
         color = if (isDark) OnboardingPalette.CardBgDark else OnboardingPalette.CardBgLight,
         border = BorderStroke(
             1.dp,
             if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
         ),
-        shadowElevation = if (isDark) 0.dp else 3.dp
+        shadowElevation = if (isDark) 0.dp else 2.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (narrow) 6.dp else 8.dp, vertical = if (compact) 10.dp else 14.dp),
+                .padding(
+                    horizontal = if (narrow) 5.dp else 7.dp,
+                    vertical = if (veryCompact) 7.dp else if (compact) 9.dp else 11.dp
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 36.dp else 44.dp)
+                    .size(if (veryCompact) 30.dp else if (compact) 33.dp else 36.dp)
                     .clip(CircleShape)
                     .background(badgeBackground(item.tone, isDark)),
                 contentAlignment = Alignment.Center
             ) {
-                Onboarding2DIcon(type = item.iconType, isDark = isDark, size = if (compact) 21.dp else 25.dp)
+                Onboarding2DIcon(
+                    type = item.iconType,
+                    isDark = isDark,
+                    size = if (veryCompact) 18.dp else if (compact) 20.dp else 22.dp
+                )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = item.label,
-                fontSize = if (compact) 11.5.sp else 13.sp,
-                lineHeight = if (compact) 14.5.sp else 16.5.sp,
+                fontSize = if (veryCompact || narrow) 10.5.sp else 11.5.sp,
+                lineHeight = if (veryCompact || narrow) 13.5.sp else 14.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextPrimaryLight,
                 textAlign = TextAlign.Center,
@@ -897,6 +1046,7 @@ private fun OnboardingBottomControls(
     currentPage: Int,
     isDark: Boolean,
     reduceMotion: Boolean,
+    metrics: OnboardingViewportMetrics,
     onBack: () -> Unit,
     onNextOrStart: () -> Unit,
     modifier: Modifier = Modifier
@@ -907,14 +1057,14 @@ private fun OnboardingBottomControls(
     ) {
         // 4 points indicateurs de progression avec ressort doux
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(bottom = 14.dp)
+            modifier = Modifier.padding(bottom = if (metrics.isTinyHeight) 6.dp else 10.dp)
         ) {
             repeat(4) { index ->
                 val isSelected = currentPage == index
                 val dotWidth by animateDpAsState(
-                    targetValue = if (isSelected) 28.dp else 8.5.dp,
+                    targetValue = if (isSelected) 24.dp else 7.5.dp,
                     animationSpec = if (reduceMotion) tween(0) else spring(
                         dampingRatio = 0.72f,
                         stiffness = Spring.StiffnessMediumLow
@@ -935,7 +1085,7 @@ private fun OnboardingBottomControls(
 
                 Box(
                     modifier = Modifier
-                        .height(8.5.dp)
+                        .height(7.5.dp)
                         .width(dotWidth)
                         .clip(CircleShape)
                         .background(dotColor)
@@ -943,7 +1093,7 @@ private fun OnboardingBottomControls(
             }
         }
 
-        // Boutons confortables et lisibles (Retour absent sur l'écran 1)
+        // Boutons confortables avec cible tactile >= 48dp (Retour absent sur l'écran 1)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -955,7 +1105,7 @@ private fun OnboardingBottomControls(
             if (currentPage > 0) {
                 Surface(
                     onClick = onBack,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (isDark) OnboardingPalette.CardBgDark else Color.White,
                     contentColor = if (isDark) OnboardingPalette.TextPrimaryDark else OnboardingPalette.TextSecondaryLight,
                     border = BorderStroke(
@@ -963,21 +1113,23 @@ private fun OnboardingBottomControls(
                         if (isDark) OnboardingPalette.CardBorderDark else OnboardingPalette.CardBorderLight
                     ),
                     shadowElevation = if (isDark) 0.dp else 2.dp,
-                    modifier = Modifier.testTag("onboarding_back_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("onboarding_back_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Retour à l'écran précédent",
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "Retour",
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -989,11 +1141,13 @@ private fun OnboardingBottomControls(
 
             Surface(
                 onClick = onNextOrStart,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = OnboardingPalette.BiblioBlue,
                 contentColor = Color.White,
                 shadowElevation = if (isDark) 0.dp else 3.dp,
-                modifier = Modifier.testTag("onboarding_next_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("onboarding_next_button")
             ) {
                 AnimatedContent(
                     targetState = if (currentPage == 3) "Commencer" else "Continuer",
@@ -1007,12 +1161,12 @@ private fun OnboardingBottomControls(
                     label = "next_button_label"
                 ) { labelText ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = labelText,
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -1021,7 +1175,7 @@ private fun OnboardingBottomControls(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }

@@ -430,8 +430,8 @@ object EducationalImageHelper {
                 val murlRegex = Regex(""""murl"\s*:\s*"(https?://[^"]+)"""", RegexOption.IGNORE_CASE)
                 for (match in murlRegex.findAll(decodedHtml)) {
                     val candidate = match.groupValues.getOrNull(1)
-                    if (isSupportedRasterUrl(candidate)) {
-                        found.add(candidate!!)
+                    if (candidate != null && isSupportedRasterUrl(candidate)) {
+                        found.add(candidate)
                         if (found.size >= 4) break
                     }
                 }
@@ -517,8 +517,8 @@ object EducationalImageHelper {
                         val json = JSONObject(sResp.body?.string() ?: return@use)
                         val orig = json.optJSONObject("originalimage")?.optString("source")
                         val thumb = json.optJSONObject("thumbnail")?.optString("source")
-                        if (isSupportedRasterUrl(thumb)) found.add(thumb!!)
-                        if (isSupportedRasterUrl(orig)) found.add(orig!!)
+                        if (thumb != null && isSupportedRasterUrl(thumb)) found.add(thumb)
+                        if (orig != null && isSupportedRasterUrl(orig)) found.add(orig)
                     }
                 }
             }

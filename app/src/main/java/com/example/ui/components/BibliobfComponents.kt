@@ -146,7 +146,7 @@ fun BibliobfBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .height(64.dp),
+                .heightIn(min = 64.dp),
             shape = RoundedCornerShape(24.dp),
             color = if (isDark) Color(0xEE1E293B) else Color(0xF7FFFFFF),
             border = BorderStroke(
@@ -157,8 +157,8 @@ fun BibliobfBottomBar(
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val context = LocalContext.current
@@ -197,7 +197,7 @@ fun BibliobfBottomBar(
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(

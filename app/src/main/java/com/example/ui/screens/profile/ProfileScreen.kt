@@ -125,7 +125,8 @@ fun ProfileScreen(
 
     LiquidGlassBackground {
         Scaffold(
-            containerColor = Color.Transparent
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { paddingValues ->
             LazyColumn(
                 modifier = Modifier
@@ -133,7 +134,7 @@ fun ProfileScreen(
                     .padding(paddingValues)
                     .statusBarsPadding()
                     .testTag("screen_profile"),
-                contentPadding = PaddingValues(bottom = 110.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // 1. HERO PROFILE CARD (Directly matching mockups 1 & 2)
@@ -212,9 +213,9 @@ fun ProfileScreen(
     }
 
     // Modal popup dialog when touching a badge
-    if (selectedBadgeForDetail != null) {
+    selectedBadgeForDetail?.let { badge ->
         BadgeDetailDialog(
-            badge = selectedBadgeForDetail!!,
+            badge = badge,
             isDark = isDark,
             onDismiss = { selectedBadgeForDetail = null }
         )

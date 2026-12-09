@@ -4,6 +4,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -14,6 +15,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.DarkBackground
+import com.example.ui.theme.LightBackground
 import com.example.ui.theme.ThemeState
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -234,7 +237,7 @@ fun BibliobfNavGraph(
 
     Scaffold(
         modifier = Modifier.blur(navBlurRadius),
-        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        containerColor = if (ThemeState.isDarkMode) DarkBackground else LightBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (shouldShowBottomBar) {
@@ -246,7 +249,10 @@ fun BibliobfNavGraph(
         }
     ) { innerPadding ->
         Box(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
         ) {
             val reduceAnim = ThemeState.reduceAnimations
             NavHost(

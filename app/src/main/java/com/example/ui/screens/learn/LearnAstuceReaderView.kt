@@ -180,7 +180,7 @@ fun AstuceNativeReaderView(
                 .widthIn(max = 680.dp)
                 .align(Alignment.CenterHorizontally)
                 .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // 1. Titre + En-tête compact + Badges

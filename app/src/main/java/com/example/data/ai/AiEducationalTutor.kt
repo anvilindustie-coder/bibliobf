@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import com.example.BuildConfig
+import com.example.util.NetworkHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -28,13 +30,26 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class AiServiceException(
     val userFriendlyMessage: String,
     cause: Throwable? = null
 ) : Exception(userFriendlyMessage, cause)
+
+class GeminiRestException(
+    val httpCode: Int,
+    message: String,
+    cause: Throwable? = null
+) : Exception(message, cause)
 
 data class ChatMessage(
     val id: String = "msg_${System.currentTimeMillis()}",
@@ -368,6 +383,101 @@ Règles essentielles :
             }
         }
 
+        private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+        private const val FALLBACK_LITE_MODEL_NAME = "gemini-3.5-flash-lite"
+        private const val SAFETY_FLASH_MODEL_NAME = "gemini-3.8-flash"
+        private const val GEMINI_REST_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+        private val restStreamingClient: OkHttpClient by lazy {
+            NetworkHelper.vpnResilientHttp11Client.newBuilder()
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(35, TimeUnit.SECONDS)
+                .build()
+        }
+
+        internal fun resolveConfiguredGeminiApiKey(rawKey: String = BuildConfig.GEMINI_API_KEY): String? {
+            val trimmed = rawKey.trim()
+            if (trimmed.isBlank()) return null
+            val upper = trimmed.uppercase()
+            if (upper == "YOUR_GEMINI_API_KEY" ||
+                upper == "GEMINI_API_KEY_DEFAULT_VALUE" ||
+                upper == "NULL" ||
+                upper == "UNDEFINED" ||
+                upper.startsWith("YOUR_") ||
+                upper.startsWith("REPLACE_")
+            ) {
+                return null
+            }
+            return trimmed
+        }
+
+        internal fun parseGeminiSseDataPayload(jsonPayload: String): String {
+            val trimmed = jsonPayload.trim()
+            if (trimmed.isBlank() || trimmed == "[DONE]") return ""
+            val obj = JSONObject(trimmed)
+            val errObj = obj.optJSONObject("error")
+            if (errObj != null) {
+                val code = errObj.optInt("code", 500)
+                val msg = errObj.optString("message", "Erreur de l'API Gemini")
+                throw GeminiRestException(code, "HTTP $code $msg")
+            }
+            val candidates = obj.optJSONArray("candidates") ?: return ""
+            if (candidates.length() == 0) return ""
+            val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return ""
+            val parts = content.optJSONArray("parts") ?: return ""
+            val out = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val text = part.optString("text", "")
+                if (text.isNotEmpty()) {
+                    out.append(text)
+                }
+            }
+            return out.toString()
+        }
+
+        private fun buildRestQuizSchemaJson(): JSONObject = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("questions", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("items", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("question", JSONObject().put("type", "STRING").put("description", "Texte de la question"))
+                            put("a", JSONObject().put("type", "STRING").put("description", "Option A"))
+                            put("b", JSONObject().put("type", "STRING").put("description", "Option B"))
+                            put("c", JSONObject().put("type", "STRING").put("description", "Option C"))
+                            put("d", JSONObject().put("type", "STRING").put("description", "Option D"))
+                            put("correctIndex", JSONObject().put("type", "INTEGER").put("description", "Index 0..3 de la bonne réponse"))
+                            put("explanation", JSONObject().put("type", "STRING").put("description", "Explication courte"))
+                        })
+                        put("required", JSONArray(listOf("question", "a", "b", "c", "d", "correctIndex", "explanation")))
+                    })
+                })
+            })
+            put("required", JSONArray(listOf("questions")))
+        }
+
+        private fun buildRestFlashcardsSchemaJson(): JSONObject = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("cards", JSONObject().apply {
+                    put("type", "ARRAY")
+                    put("items", JSONObject().apply {
+                        put("type", "OBJECT")
+                        put("properties", JSONObject().apply {
+                            put("question", JSONObject().put("type", "STRING").put("description", "Question, concept clé ou formule recto"))
+                            put("answer", JSONObject().put("type", "STRING").put("description", "Réponse détaillée, définition ou application verso"))
+                        })
+                        put("required", JSONArray(listOf("question", "answer")))
+                    })
+                })
+            })
+            put("required", JSONArray(listOf("cards")))
+        }
+
         private const val PRIMARY_CHAT_TIMEOUT_MS = 25_000L
         private const val FALLBACK_CHAT_TIMEOUT_MS = 35_000L
         private const val STRUCTURED_PRIMARY_TIMEOUT_MS = 25_000L
@@ -473,12 +583,11 @@ Règles essentielles :
         return sb.toString().trim()
     }
 
-    private fun buildFirebaseAiContents(
+    private fun buildNormalizedChatTurns(
         dynamicContextHeader: String,
         question: String,
-        chatHistory: List<ChatMessage>,
-        imageBase64: String?
-    ): List<Content> {
+        chatHistory: List<ChatMessage>
+    ): List<Pair<String, String>> {
         val validTurns = mutableListOf<Pair<String, String>>()
         val filteredHistory = chatHistory.filter {
             val t = it.text
@@ -490,12 +599,15 @@ Règles essentielles :
                 !t.contains("Une erreur est survenue lors de la communication") &&
                 !t.contains("Attestation") &&
                 !t.contains("App Check") &&
+                !t.contains("Clé API Gemini") &&
                 !t.contains("Délai dépassé") &&
                 !t.contains("HTTP 403") &&
+                !t.contains("HTTP 401") &&
                 !t.contains("HTTP 400") &&
                 !t.startsWith("⚠️") &&
                 !t.startsWith("⏳") &&
                 !t.startsWith("🔒") &&
+                !t.startsWith("🔑") &&
                 !t.startsWith("📡")
         }.takeLast(6)
 
@@ -528,7 +640,16 @@ Règles essentielles :
         } else {
             validTurns.add("user" to enrichedQuestion)
         }
+        return validTurns
+    }
 
+    private fun buildFirebaseAiContents(
+        dynamicContextHeader: String,
+        question: String,
+        chatHistory: List<ChatMessage>,
+        imageBase64: String?
+    ): List<Content> {
+        val validTurns = buildNormalizedChatTurns(dynamicContextHeader, question, chatHistory)
         val bitmap = decodeInlineBitmap(imageBase64)
         val contents = mutableListOf<Content>()
         validTurns.forEachIndexed { index, (role, text) ->
@@ -545,8 +666,200 @@ Règles essentielles :
         return contents
     }
 
+    internal fun buildGeminiRestChatRequestJson(
+        dynamicContextHeader: String,
+        question: String,
+        chatHistory: List<ChatMessage>,
+        imageBase64: String?,
+        imageMimeType: String = "image/jpeg",
+        thinkingLevel: String = "low",
+        omitThinkingConfig: Boolean = false
+    ): JSONObject {
+        val validTurns = buildNormalizedChatTurns(dynamicContextHeader, question, chatHistory)
+        val cleanImageData = imageBase64
+            ?.substringAfter("base64,")
+            ?.replace("\n", "")
+            ?.replace("\r", "")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        val safeMime = imageMimeType.trim().ifBlank { "image/jpeg" }
+
+        val contentsArray = JSONArray()
+        validTurns.forEachIndexed { index, (role, text) ->
+            val isFinalUserTurn = (index == validTurns.size - 1 && role == "user")
+            val partsArray = JSONArray().apply {
+                put(JSONObject().put("text", text))
+                if (isFinalUserTurn && cleanImageData != null) {
+                    put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject()
+                                .put("mimeType", safeMime)
+                                .put("data", cleanImageData)
+                        )
+                    )
+                }
+            }
+            contentsArray.put(
+                JSONObject()
+                    .put("role", role)
+                    .put("parts", partsArray)
+            )
+        }
+
+        val generationConfig = JSONObject()
+            .put("temperature", 0.55)
+            .put("maxOutputTokens", 4096)
+        if (!omitThinkingConfig) {
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel.lowercase()))
+        }
+
+        val systemInstruction = JSONObject().put(
+            "parts",
+            JSONArray().put(JSONObject().put("text", STATIC_BIBLIOBF_SYSTEM_INSTRUCTION))
+        )
+
+        return JSONObject()
+            .put("systemInstruction", systemInstruction)
+            .put("contents", contentsArray)
+            .put("generationConfig", generationConfig)
+    }
+
+    private fun encodeBitmapForRest(bitmap: Bitmap): String {
+        val maxDim = maxOf(bitmap.width, bitmap.height)
+        val scaled = if (maxDim > 1280 && bitmap.width > 0 && bitmap.height > 0) {
+            val ratio = 1280f / maxDim.toFloat()
+            val targetW = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        } else {
+            bitmap
+        }
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+        if (scaled !== bitmap) {
+            scaled.recycle()
+        }
+        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun buildGeminiRestStructuredRequestJson(
+        promptText: String,
+        pageBitmaps: List<Bitmap>,
+        responseSchemaJson: JSONObject,
+        thinkingLevel: String,
+        omitThinkingConfig: Boolean = false
+    ): JSONObject {
+        val partsArray = JSONArray().apply {
+            put(JSONObject().put("text", promptText))
+            pageBitmaps.take(4).forEach { bmp ->
+                val encoded = encodeBitmapForRest(bmp)
+                if (encoded.isNotBlank()) {
+                    put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject()
+                                .put("mimeType", "image/jpeg")
+                                .put("data", encoded)
+                        )
+                    )
+                }
+            }
+        }
+        val contentsArray = JSONArray().put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", partsArray)
+        )
+        val generationConfig = JSONObject()
+            .put("temperature", 0.35)
+            .put("maxOutputTokens", 4096)
+            .put("responseMimeType", "application/json")
+            .put("responseSchema", responseSchemaJson)
+        if (!omitThinkingConfig) {
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel.lowercase()))
+        }
+
+        return JSONObject()
+            .put("contents", contentsArray)
+            .put("generationConfig", generationConfig)
+    }
+
+    private suspend fun streamGeminiRest(
+        apiKey: String,
+        modelName: String,
+        requestJson: JSONObject,
+        timeoutMs: Long,
+        onChunk: suspend (String) -> Unit
+    ): Boolean {
+        val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+        val url = "$GEMINI_REST_BASE_URL/$modelName:streamGenerateContent?alt=sse&key=$encodedKey"
+        val body = requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("Accept", "text/event-stream")
+            .build()
+
+        return withTimeout(timeoutMs) {
+            val call = restStreamingClient.newCall(request)
+            var gotText = false
+            try {
+                call.execute().use { response ->
+                    val respBody = response.body
+                    if (!response.isSuccessful || respBody == null) {
+                        val rawErr = respBody?.string().orEmpty()
+                        val apiMessage = runCatching {
+                            JSONObject(rawErr).optJSONObject("error")?.optString("message", "").orEmpty()
+                        }.getOrDefault("")
+                        val detail = apiMessage.ifBlank { rawErr.take(240).ifBlank { response.message } }
+                        throw GeminiRestException(response.code, "HTTP ${response.code} $detail")
+                    }
+
+                    val eventBuffer = StringBuilder()
+                    respBody.charStream().buffered().use { reader ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val line = reader.readLine() ?: break
+                            when {
+                                line.startsWith("data:") -> {
+                                    if (eventBuffer.isNotEmpty()) eventBuffer.append('\n')
+                                    eventBuffer.append(line.removePrefix("data:").trimStart())
+                                }
+                                line.isBlank() -> {
+                                    if (eventBuffer.isNotEmpty()) {
+                                        val payload = eventBuffer.toString()
+                                        eventBuffer.setLength(0)
+                                        val delta = parseGeminiSseDataPayload(payload)
+                                        if (delta.isNotEmpty()) {
+                                            gotText = true
+                                            onChunk(delta)
+                                        }
+                                    }
+                                }
+                                // Ignore SSE comments (":...") or event/id lines
+                            }
+                        }
+                        if (eventBuffer.isNotEmpty()) {
+                            val delta = parseGeminiSseDataPayload(eventBuffer.toString())
+                            if (delta.isNotEmpty()) {
+                                gotText = true
+                                onChunk(delta)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                call.cancel()
+            }
+            gotText
+        }
+    }
+
     /**
-     * Ask the educational assistant with real-time progressive streaming via Firebase AI Logic.
+     * Ask the educational assistant with real-time progressive streaming.
+     * Uses direct Gemini Developer REST API whenever GEMINI_API_KEY is configured (works on cloned
+     * APKs and physical devices without Firebase App Check), falling back to Firebase AI Logic otherwise.
      */
     fun askTutorStream(
         question: String,
@@ -589,90 +902,212 @@ Règles essentielles :
             availableAstucesContext = availableAstucesContext
         )
 
-        val firebaseContents = buildFirebaseAiContents(
-            dynamicContextHeader = dynamicHeader,
-            question = effectiveQuestion,
-            chatHistory = chatHistory,
-            imageBase64 = imageBase64
-        )
+        var receivedAnyToken = false
+        val directApiKey = resolveConfiguredGeminiApiKey()
 
-        suspend fun kotlinx.coroutines.flow.FlowCollector<String>.streamAttempt(
-            model: GenerativeModel,
-            timeoutMs: Long
-        ): Boolean {
-            var gotToken = false
-            withTimeout(timeoutMs) {
-                model.generateContentStream(firebaseContents).collect { chunk ->
-                    val rawChunk = chunk.text
-                    if (!rawChunk.isNullOrEmpty()) {
-                        val cleaned = cleanAiToken(rawChunk)
-                        if (cleaned.isNotEmpty()) {
-                            gotToken = true
-                            accumulatedSoFar.append(cleaned)
-                            emit(cleaned)
-                        }
-                    }
+        if (directApiKey != null) {
+            var shouldFailover = false
+            var trySafetyModelOn404 = false
+            val primaryPayload = buildGeminiRestChatRequestJson(
+                dynamicContextHeader = dynamicHeader,
+                question = effectiveQuestion,
+                chatHistory = chatHistory,
+                imageBase64 = imageBase64,
+                imageMimeType = imageMimeType,
+                thinkingLevel = "low"
+            )
+
+            suspend fun emitCleanRestDelta(rawChunk: String) {
+                val cleaned = cleanAiToken(rawChunk)
+                if (cleaned.isNotEmpty()) {
+                    accumulatedSoFar.append(cleaned)
+                    emit(cleaned)
                 }
             }
-            return gotToken
-        }
 
-        var receivedAnyToken = false
-        var shouldFailoverToLite = false
-
-        try {
-            receivedAnyToken = streamAttempt(getPrimaryChatModel(context, languageCode), PRIMARY_CHAT_TIMEOUT_MS)
-            if (!receivedAnyToken) {
-                shouldFailoverToLite = true
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            if (accumulatedSoFar.isNotEmpty()) {
-                receivedAnyToken = true
-            } else {
-                Log.w("AiEducationalTutor", "Primary chat model timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; failing over to lite", e)
-                shouldFailoverToLite = true
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (accumulatedSoFar.isNotEmpty()) {
-                receivedAnyToken = true
-            } else if (isTransientAiFailure(e)) {
-                Log.w("AiEducationalTutor", "Primary chat model hit transient error; failing over to lite", e)
-                shouldFailoverToLite = true
-            } else {
-                Log.e("AiEducationalTutor", "Primary chat model non-transient failure [${e.javaClass.simpleName}]: ${e.message}", e)
-                throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
-            }
-        }
-
-        if (shouldFailoverToLite && accumulatedSoFar.isEmpty()) {
             try {
-                receivedAnyToken = streamAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
+                receivedAnyToken = streamGeminiRest(
+                    apiKey = directApiKey,
+                    modelName = PRIMARY_MODEL_NAME,
+                    requestJson = primaryPayload,
+                    timeoutMs = PRIMARY_CHAT_TIMEOUT_MS,
+                    onChunk = ::emitCleanRestDelta
+                )
+                if (!receivedAnyToken) shouldFailover = true
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 if (accumulatedSoFar.isNotEmpty()) {
                     receivedAnyToken = true
                 } else {
-                    Log.e("AiEducationalTutor", "Fallback lite chat model timed out after ${FALLBACK_CHAT_TIMEOUT_MS}ms", e)
-                    throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                    Log.w("AiEducationalTutor", "Direct REST primary timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; failing over", e)
+                    shouldFailover = true
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (accumulatedSoFar.isNotEmpty()) {
                     receivedAnyToken = true
+                } else if (isTransientAiFailure(e) || (e is GeminiRestException && e.httpCode == 404)) {
+                    Log.w("AiEducationalTutor", "Direct REST primary error (${e.message}); failing over to lite", e)
+                    shouldFailover = true
                 } else {
-                    Log.e("AiEducationalTutor", "Fallback lite chat model failed [${e.javaClass.simpleName}]: ${e.message}", e)
+                    Log.e("AiEducationalTutor", "Direct REST primary non-transient failure [${e.javaClass.simpleName}]: ${e.message}", e)
                     throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                }
+            }
+
+            if (shouldFailover && accumulatedSoFar.isEmpty()) {
+                val litePayload = buildGeminiRestChatRequestJson(
+                    dynamicContextHeader = dynamicHeader,
+                    question = effectiveQuestion,
+                    chatHistory = chatHistory,
+                    imageBase64 = imageBase64,
+                    imageMimeType = imageMimeType,
+                    thinkingLevel = "minimal"
+                )
+                try {
+                    receivedAnyToken = streamGeminiRest(
+                        apiKey = directApiKey,
+                        modelName = FALLBACK_LITE_MODEL_NAME,
+                        requestJson = litePayload,
+                        timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
+                        onChunk = ::emitCleanRestDelta
+                    )
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (accumulatedSoFar.isNotEmpty()) {
+                        receivedAnyToken = true
+                    } else {
+                        Log.e("AiEducationalTutor", "Direct REST lite timed out after ${FALLBACK_CHAT_TIMEOUT_MS}ms", e)
+                        throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (accumulatedSoFar.isNotEmpty()) {
+                        receivedAnyToken = true
+                    } else if (e is GeminiRestException && e.httpCode == 404) {
+                        Log.w("AiEducationalTutor", "Lite model 404, trying safety flash model", e)
+                        trySafetyModelOn404 = true
+                    } else {
+                        Log.e("AiEducationalTutor", "Direct REST lite failed [${e.javaClass.simpleName}]: ${e.message}", e)
+                        throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                    }
+                }
+            }
+
+            if (trySafetyModelOn404 && accumulatedSoFar.isEmpty()) {
+                val safetyPayload = buildGeminiRestChatRequestJson(
+                    dynamicContextHeader = dynamicHeader,
+                    question = effectiveQuestion,
+                    chatHistory = chatHistory,
+                    imageBase64 = imageBase64,
+                    imageMimeType = imageMimeType,
+                    omitThinkingConfig = true
+                )
+                try {
+                    receivedAnyToken = streamGeminiRest(
+                        apiKey = directApiKey,
+                        modelName = SAFETY_FLASH_MODEL_NAME,
+                        requestJson = safetyPayload,
+                        timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
+                        onChunk = ::emitCleanRestDelta
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (accumulatedSoFar.isNotEmpty()) {
+                        receivedAnyToken = true
+                    } else {
+                        throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                    }
+                }
+            }
+        } else {
+            val firebaseContents = buildFirebaseAiContents(
+                dynamicContextHeader = dynamicHeader,
+                question = effectiveQuestion,
+                chatHistory = chatHistory,
+                imageBase64 = imageBase64
+            )
+
+            suspend fun kotlinx.coroutines.flow.FlowCollector<String>.streamAttempt(
+                model: GenerativeModel,
+                timeoutMs: Long
+            ): Boolean {
+                var gotToken = false
+                withTimeout(timeoutMs) {
+                    model.generateContentStream(firebaseContents).collect { chunk ->
+                        val rawChunk = chunk.text
+                        if (!rawChunk.isNullOrEmpty()) {
+                            val cleaned = cleanAiToken(rawChunk)
+                            if (cleaned.isNotEmpty()) {
+                                gotToken = true
+                                accumulatedSoFar.append(cleaned)
+                                emit(cleaned)
+                            }
+                        }
+                    }
+                }
+                return gotToken
+            }
+
+            var shouldFailoverToLite = false
+
+            try {
+                receivedAnyToken = streamAttempt(getPrimaryChatModel(context, languageCode), PRIMARY_CHAT_TIMEOUT_MS)
+                if (!receivedAnyToken) {
+                    shouldFailoverToLite = true
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (accumulatedSoFar.isNotEmpty()) {
+                    receivedAnyToken = true
+                } else {
+                    Log.w("AiEducationalTutor", "Primary chat model timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; failing over to lite", e)
+                    shouldFailoverToLite = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (accumulatedSoFar.isNotEmpty()) {
+                    receivedAnyToken = true
+                } else if (isTransientAiFailure(e)) {
+                    Log.w("AiEducationalTutor", "Primary chat model hit transient error; failing over to lite", e)
+                    shouldFailoverToLite = true
+                } else {
+                    Log.e("AiEducationalTutor", "Primary chat model non-transient failure [${e.javaClass.simpleName}]: ${e.message}", e)
+                    throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                }
+            }
+
+            if (shouldFailoverToLite && accumulatedSoFar.isEmpty()) {
+                try {
+                    receivedAnyToken = streamAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (accumulatedSoFar.isNotEmpty()) {
+                        receivedAnyToken = true
+                    } else {
+                        Log.e("AiEducationalTutor", "Fallback lite chat model timed out after ${FALLBACK_CHAT_TIMEOUT_MS}ms", e)
+                        throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (accumulatedSoFar.isNotEmpty()) {
+                        receivedAnyToken = true
+                    } else {
+                        Log.e("AiEducationalTutor", "Fallback lite chat model failed [${e.javaClass.simpleName}]: ${e.message}", e)
+                        throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
+                    }
                 }
             }
         }
 
         if (!receivedAnyToken || accumulatedSoFar.isBlank()) {
             val emptyErr = IllegalStateException("Le modèle n'a renvoyé aucun texte.")
-            Log.e("AiEducationalTutor", "Empty Firebase AI chat response", emptyErr)
+            Log.e("AiEducationalTutor", "Empty AI chat response", emptyErr)
             throw AiServiceException(formatAiErrorMessage(emptyErr, languageCode), emptyErr)
         }
 
@@ -735,83 +1170,24 @@ Règles essentielles :
         availableDocumentsContext: String? = null,
         availableAstucesContext: String? = null
     ): String = withContext(Dispatchers.IO) {
-        val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
-            when (languageCode.lowercase()) {
-                "en" -> "Carefully analyze this photo of an exercise or lesson. Transcribe the statement faithfully and solve it step by step clearly."
-                "ar" -> "حلل هذه الصورة بدقة، واكتب نص التمرين، ثم اشرح الحل خطوة بخطوة بوضوح."
-                "de" -> "Analysiere dieses Foto sorgfältig, übertrage die Aufgabe und löse sie klar Schritt für Schritt."
-                else -> "Analyse attentivement cette photo d'exercice ou de cours. Retranscris fidèlement l'énoncé et résous-le étape par étape de manière claire et détaillée."
-            }
-        } else {
-            question
-        }
-        val isExplicitImgReq = imageBase64.isNullOrBlank() && isExplicitImageRequest(effectiveQuestion)
-
-        val dynamicHeader = buildLeanDynamicContext(
-            question = effectiveQuestion,
+        val buffer = StringBuilder()
+        askTutorStream(
+            question = question,
             userGrade = userGrade,
             userName = userName,
+            chatHistory = chatHistory,
             activeDocTitle = activeDocTitle,
             activeSubject = activeSubject,
             activePageContent = activePageContent,
             languageCode = languageCode,
-            isExplicitImageReq = isExplicitImgReq,
+            imageBase64 = imageBase64,
+            imageMimeType = imageMimeType,
             availableDocumentsContext = availableDocumentsContext,
             availableAstucesContext = availableAstucesContext
-        )
-
-        val firebaseContents = buildFirebaseAiContents(
-            dynamicContextHeader = dynamicHeader,
-            question = effectiveQuestion,
-            chatHistory = chatHistory,
-            imageBase64 = imageBase64
-        )
-
-        suspend fun unaryAttempt(model: GenerativeModel, timeoutMs: Long): String {
-            return withTimeout(timeoutMs) {
-                val buffer = StringBuilder()
-                model.generateContentStream(firebaseContents).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        buffer.append(delta)
-                    }
-                }
-                buffer.toString()
-            }
+        ).collect { chunk ->
+            buffer.append(chunk)
         }
-
-        val rawText = try {
-            unaryAttempt(getPrimaryChatModel(context, languageCode), PRIMARY_CHAT_TIMEOUT_MS)
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w("AiEducationalTutor", "Primary unary chat timed out after ${PRIMARY_CHAT_TIMEOUT_MS}ms; falling back", e)
-            try {
-                unaryAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
-            } catch (fallbackErr: CancellationException) {
-                throw fallbackErr
-            } catch (fallbackErr: Throwable) {
-                Log.e("AiEducationalTutor", "Fallback unary chat failed", fallbackErr)
-                throw AiServiceException(formatAiErrorMessage(fallbackErr, languageCode), fallbackErr)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                Log.e("AiEducationalTutor", "Non-transient unary chat failure", e)
-                throw AiServiceException(formatAiErrorMessage(e, languageCode), e)
-            }
-            Log.w("AiEducationalTutor", "Primary unary chat transient failure; falling back", e)
-            try {
-                unaryAttempt(getLiteFallbackChatModel(context, languageCode), FALLBACK_CHAT_TIMEOUT_MS)
-            } catch (fallbackErr: CancellationException) {
-                throw fallbackErr
-            } catch (fallbackErr: Throwable) {
-                Log.e("AiEducationalTutor", "Fallback unary chat failed", fallbackErr)
-                throw AiServiceException(formatAiErrorMessage(fallbackErr, languageCode), fallbackErr)
-            }
-        }
-
-        val cleaned = cleanAiResponse(rawText)
+        val cleaned = cleanAiResponse(buffer.toString())
         if (cleaned.isBlank()) {
             val emptyErr = IllegalStateException("Réponse vide du modèle.")
             throw AiServiceException(formatAiErrorMessage(emptyErr, languageCode), emptyErr)
@@ -838,11 +1214,31 @@ Règles essentielles :
         val lang = languageCode.trim().lowercase()
         val msgLower = t.message.orEmpty().lowercase()
 
+        if (t is GeminiRestException && (t.httpCode == 401 || t.httpCode == 403)) {
+            return when (lang) {
+                "en" -> "🔑 **Gemini API key rejected (HTTP ${t.httpCode})**\n\nVerify `BIBLIOBF_GEMINI_KEY` in the AI Studio Secrets panel (or `GEMINI_API_KEY` in GitHub Secrets) and rebuild the app."
+                "ar" -> "🔑 **مفتاح Gemini API غير صالح أو مرفوض (HTTP ${t.httpCode})**\n\nيرجى التحقق من BIBLIOBF_GEMINI_KEY أو GEMINI_API_KEY في لوحة الأسرار ثم إعادة بناء التطبيق."
+                else -> "🔑 **Clé API Gemini invalide ou refusée (HTTP ${t.httpCode})**\n\nVérifiez votre secret `BIBLIOBF_GEMINI_KEY` dans le panneau Secrets d'AI Studio (ou `GEMINI_API_KEY` dans GitHub Secrets) puis recompilez l'application."
+            }
+        }
+
         return when {
-            "app check" in msgLower || Regex("""\b403\b""").containsMatchIn(msgLower) -> when (lang) {
-                "en" -> "🔒 **App Check attestation failed (HTTP 403)**\n\nPlease verify Firebase App Check / backend configuration and try again."
-                "ar" -> "🔒 **فشل التحقق الأمني App Check (HTTP 403)**\n\nيرجى التحقق من إعدادات Firebase ثم المحاولة مجدداً."
-                else -> "🔒 **Attestation App Check refusée (HTTP 403)**\n\nImpossible de valider la requête auprès du service. Vérifiez la configuration Firebase et réessayez."
+            "app check" in msgLower || Regex("""\b403\b""").containsMatchIn(msgLower) -> {
+                val missingKeyHint = if (resolveConfiguredGeminiApiKey() == null) {
+                    when (lang) {
+                        "en" -> "\n\nTip: Set `BIBLIOBF_GEMINI_KEY` in Secrets so the assistant also works on cloned APKs and physical phones."
+                        else -> "\n\nConseil : configurez `BIBLIOBF_GEMINI_KEY` dans le panneau Secrets afin que l'assistant fonctionne aussi sur téléphone et APK cloné."
+                    }
+                } else ""
+                when (lang) {
+                    "en" -> "🔒 **App Check attestation failed (HTTP 403)**\n\nPlease verify Firebase App Check / backend configuration and try again.$missingKeyHint"
+                    "ar" -> "🔒 **فشل التحقق الأمني App Check (HTTP 403)**\n\nيرجى التحقق من إعدادات Firebase ثم المحاولة مجدداً."
+                    else -> "🔒 **Attestation App Check refusée (HTTP 403)**\n\nImpossible de valider la requête auprès du service. Vérifiez la configuration Firebase et réessayez.$missingKeyHint"
+                }
+            }
+            Regex("""\b401\b""").containsMatchIn(msgLower) -> when (lang) {
+                "en" -> "🔑 **Unauthorized API key (HTTP 401)**\n\nCheck `BIBLIOBF_GEMINI_KEY` / `GEMINI_API_KEY` in Secrets."
+                else -> "🔑 **Clé API non autorisée (HTTP 401)**\n\nVérifiez votre clé `BIBLIOBF_GEMINI_KEY` dans le panneau Secrets."
             }
             Regex("""\b400\b""").containsMatchIn(msgLower) || "invalid argument" in msgLower -> when (lang) {
                 "en" -> "⚠️ **Invalid request (HTTP 400)**\n\nPlease rephrase your question or resend a clearer image."
@@ -872,9 +1268,13 @@ Règles essentielles :
     }
 
     internal fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is GeminiRestException) {
+            if (e.httpCode in setOf(400, 401, 403, 404)) return false
+            if (e.httpCode in setOf(429, 503, 504)) return true
+        }
         return isTransientErrorDetails(
             isRequestTimeoutOrQuota = e is RequestTimeoutException || e is QuotaExceededException,
-            isServerException = e is ServerException,
+            isServerException = e is ServerException || e is GeminiRestException,
             message = e.message
         )
     }
@@ -899,13 +1299,70 @@ Règles essentielles :
     }
 
     private suspend fun runStructuredWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        inputContent: Content
+        promptText: String,
+        pageBitmaps: List<Bitmap>,
+        responseSchemaJson: JSONObject,
+        firebasePrimary: () -> GenerativeModel,
+        firebaseFallback: () -> GenerativeModel,
+        firebaseInputContent: Content
     ): String {
+        val directApiKey = resolveConfiguredGeminiApiKey()
+        if (directApiKey != null) {
+            suspend fun callRest(modelName: String, thinkingLevel: String, timeoutMs: Long, omitThinking: Boolean = false): String {
+                val payload = buildGeminiRestStructuredRequestJson(
+                    promptText = promptText,
+                    pageBitmaps = pageBitmaps,
+                    responseSchemaJson = responseSchemaJson,
+                    thinkingLevel = thinkingLevel,
+                    omitThinkingConfig = omitThinking
+                )
+                val out = StringBuilder()
+                streamGeminiRest(
+                    apiKey = directApiKey,
+                    modelName = modelName,
+                    requestJson = payload,
+                    timeoutMs = timeoutMs,
+                    onChunk = { delta -> out.append(delta) }
+                )
+                return out.toString()
+            }
+
+            try {
+                return callRest(PRIMARY_MODEL_NAME, "low", STRUCTURED_PRIMARY_TIMEOUT_MS)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w("AiEducationalTutor", "Direct REST primary structured timed out; falling back", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e) && !(e is GeminiRestException && e.httpCode == 404)) {
+                    throw AiServiceException(formatAiErrorMessage(e, "fr"), e)
+                }
+                Log.w("AiEducationalTutor", "Direct REST primary structured error; falling back", e)
+            }
+
+            return try {
+                callRest(FALLBACK_LITE_MODEL_NAME, "minimal", STRUCTURED_FALLBACK_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is GeminiRestException && e.httpCode == 404) {
+                    try {
+                        callRest(SAFETY_FLASH_MODEL_NAME, "minimal", STRUCTURED_FALLBACK_TIMEOUT_MS, omitThinking = true)
+                    } catch (inner: CancellationException) {
+                        throw inner
+                    } catch (inner: Exception) {
+                        throw AiServiceException(formatAiErrorMessage(inner, "fr"), inner)
+                    }
+                } else {
+                    throw AiServiceException(formatAiErrorMessage(e, "fr"), e)
+                }
+            }
+        }
+
         suspend fun streamFrom(model: GenerativeModel): String {
             val buffer = StringBuilder()
-            model.generateContentStream(inputContent).collect { chunk ->
+            model.generateContentStream(firebaseInputContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
@@ -915,7 +1372,7 @@ Règles essentielles :
         }
 
         try {
-            return withTimeout(STRUCTURED_PRIMARY_TIMEOUT_MS) { streamFrom(primary) }
+            return withTimeout(STRUCTURED_PRIMARY_TIMEOUT_MS) { streamFrom(firebasePrimary()) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w("AiEducationalTutor", "Primary structured model timed out after ${STRUCTURED_PRIMARY_TIMEOUT_MS}ms; falling back", e)
@@ -923,11 +1380,17 @@ Règles essentielles :
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) {
-                throw e
+                throw AiServiceException(formatAiErrorMessage(e, "fr"), e)
             }
             Log.w("AiEducationalTutor", "Primary structured model transient error; falling back", e)
         }
-        return withTimeout(STRUCTURED_FALLBACK_TIMEOUT_MS) { streamFrom(fallback) }
+        return try {
+            withTimeout(STRUCTURED_FALLBACK_TIMEOUT_MS) { streamFrom(firebaseFallback()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw AiServiceException(formatAiErrorMessage(e, "fr"), e)
+        }
     }
 
     /**
@@ -995,9 +1458,12 @@ Règles essentielles :
 
         try {
             val rawJson = runStructuredWithFallback(
-                getPrimaryQuizModel(context),
-                getFallbackQuizModel(context),
-                inputContent
+                promptText = promptText,
+                pageBitmaps = pageBitmaps,
+                responseSchemaJson = buildRestQuizSchemaJson(),
+                firebasePrimary = { getPrimaryQuizModel(context) },
+                firebaseFallback = { getFallbackQuizModel(context) },
+                firebaseInputContent = inputContent
             )
             if (rawJson.isBlank()) {
                 throw IllegalStateException("Aucune question reçue pour ce document. Réessayez.")
@@ -1105,9 +1571,12 @@ Règles essentielles :
 
         try {
             val rawJson = runStructuredWithFallback(
-                getPrimaryFlashcardsModel(context),
-                getFallbackFlashcardsModel(context),
-                inputContent
+                promptText = promptText,
+                pageBitmaps = pageBitmaps,
+                responseSchemaJson = buildRestFlashcardsSchemaJson(),
+                firebasePrimary = { getPrimaryFlashcardsModel(context) },
+                firebaseFallback = { getFallbackFlashcardsModel(context) },
+                firebaseInputContent = inputContent
             )
             if (rawJson.isBlank()) {
                 throw IllegalStateException("Aucune carte reçue pour ce document. Réessayez.")

@@ -132,12 +132,16 @@ fun NovelsScreen(
                         Text(
                             text = "Romans & Littérature",
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Lectures pour tous les goûts • Faso & Monde",
                             fontSize = 11.sp,
-                            color = TextSecondary
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -161,7 +165,7 @@ fun NovelsScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(paddingValues)
                 .testTag("screen_novels"),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             if (!isOnline && allNovels.isEmpty()) {
                 item {

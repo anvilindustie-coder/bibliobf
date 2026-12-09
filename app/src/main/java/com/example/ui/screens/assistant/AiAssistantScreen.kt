@@ -719,7 +719,7 @@ fun AiAssistantScreen(
                         modifier = Modifier.padding(vertical = 2.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -734,7 +734,9 @@ fun AiAssistantScreen(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isDark) Color.White else Color(0xFF0F172A),
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
@@ -742,7 +744,8 @@ fun AiAssistantScreen(
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Normal,
                                 color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -887,20 +890,23 @@ fun AiAssistantScreen(
                                                     },
                                                 contentScale = ContentScale.Crop
                                             )
-                                        } else if (selectedImageBitmap != null) {
-                                            Image(
-                                                bitmap = selectedImageBitmap!!.asImageBitmap(),
-                                                contentDescription = "Photo prise",
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .border(1.dp, Color(0xFF2563EB), RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        lightboxImageUri = null
-                                                        lightboxImageBase64 = selectedImageBase64
-                                                    },
-                                                contentScale = ContentScale.Crop
-                                            )
+                                        } else {
+                                            val bmp = selectedImageBitmap
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Photo prise",
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .border(1.dp, Color(0xFF2563EB), RoundedCornerShape(10.dp))
+                                                        .clickable {
+                                                            lightboxImageUri = null
+                                                            lightboxImageBase64 = selectedImageBase64
+                                                        },
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                            }
                                         }
                                         Surface(
                                             shape = CircleShape,
@@ -1259,7 +1265,8 @@ fun AiAssistantScreen(
                 }
 
                 if (isLoading) {
-                    if (!streamingResponse.isNullOrEmpty()) {
+                    val currentStream = streamingResponse
+                    if (!currentStream.isNullOrEmpty()) {
                         item(key = "streaming_current_bubble") {
                             val streamingExplicitImgReq = remember(messages) {
                                 AiEducationalTutor.isExplicitImageRequest(messages.lastOrNull { it.isUser }?.text.orEmpty())
@@ -1267,7 +1274,7 @@ fun AiAssistantScreen(
                             StructuredChatBubble(
                                 message = ChatMessage(
                                     id = "streaming_current_msg",
-                                    text = streamingResponse!! + " ▌",
+                                    text = "$currentStream ▌",
                                     isUser = false,
                                     isStreaming = true
                                 ),
@@ -2823,7 +2830,7 @@ private fun VerifiedWikimediaCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
-                .height(40.dp)
+                .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (isDark) Color(0x1838BDF8) else Color(0x120284C7)),
             contentAlignment = Alignment.Center

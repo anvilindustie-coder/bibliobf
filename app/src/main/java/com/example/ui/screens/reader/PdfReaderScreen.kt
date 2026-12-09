@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -370,6 +371,11 @@ fun PdfReaderScreen(
 
     // États de l'interface du lecteur (contrôles, zoom, navigation rapide)
     var showControls by remember { mutableStateOf(true) }
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    val topBarHeightDp = with(LocalDensity.current) {
+        if (topBarHeightPx > 0) topBarHeightPx.toDp() else 88.dp
+    }
+    val bottomNavBarPaddingDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var targetScale by remember { mutableFloatStateOf(1f) }
     val scale by animateFloatAsState(
         targetValue = targetScale,
@@ -681,8 +687,8 @@ fun PdfReaderScreen(
                             contentPadding = PaddingValues(
                                 start = 12.dp,
                                 end = 12.dp,
-                                top = 88.dp,
-                                bottom = 104.dp
+                                top = topBarHeightDp + 12.dp,
+                                bottom = 104.dp + bottomNavBarPaddingDp
                             ),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -857,8 +863,7 @@ fun PdfReaderScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xFF020617))
-                    .statusBarsPadding()
-                    .padding(top = 64.dp)
+                    .padding(top = topBarHeightDp)
             ) {
                 CorrectionContentViewer(correction = activeCorrection)
             }
@@ -876,7 +881,9 @@ fun PdfReaderScreen(
             Surface(
                 color = Color(0xEB0F172A),
                 shadowElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { topBarHeightPx = it.height }
             ) {
                 Row(
                     modifier = Modifier

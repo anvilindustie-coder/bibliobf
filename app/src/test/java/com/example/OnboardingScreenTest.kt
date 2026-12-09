@@ -100,6 +100,23 @@ class OnboardingScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "w840dp-h420dp")
+    fun onboardingWideShortLandscape_adaptsSlidesAndKeepsControlsVisible() {
+        composeRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                WelcomeScreen(onNavigateToAuth = {})
+            }
+        }
+
+        composeRule.onNodeWithTag("onboarding_skip_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_next_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Votre assistant pédagogique intelligent").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_back_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_next_button").assertIsDisplayed()
+    }
+
+    @Test
     fun onboardingSkipButton_redirectsDirectlyToSignUp() {
         var navigatedToAuth = false
         var signUpFlag = false

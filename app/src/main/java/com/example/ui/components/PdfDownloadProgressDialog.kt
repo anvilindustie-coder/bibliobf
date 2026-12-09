@@ -178,7 +178,7 @@ fun PdfDownloadProgressDialog(
                 // Cancel button
                 TextButton(
                     onClick = onCancel,
-                    modifier = Modifier.height(38.dp)
+                    modifier = Modifier.heightIn(min = 40.dp)
                 ) {
                     Text(
                         text = "Annuler",

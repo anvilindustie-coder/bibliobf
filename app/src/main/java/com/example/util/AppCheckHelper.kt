@@ -22,6 +22,7 @@ const val FIREBASE_FALLBACK_API_KEY = "AIzaSyBTnyQKtRbJJnHc5QxxddofIg7yHxhotHI"
 const val FIREBASE_FALLBACK_APP_ID = "1:121549759850:android:c34bb5ad67029957c17113"
 const val FIREBASE_FALLBACK_STORAGE_BUCKET = "biblio-bf-79bf5.firebasestorage.app"
 const val FIREBASE_FALLBACK_GCM_SENDER_ID = "121549759850"
+const val FIREBASE_FALLBACK_RECAPTCHA_SITE_KEY = "6LfvoCMuAAAAAK48suCmjlZvhrZG1N1uAzvj6fUQ"
 
 private val FIREBASE_INIT_LOCK = Any()
 
@@ -52,7 +53,8 @@ fun ensureFirebaseApp(context: Context): FirebaseApp? {
         try {
             fun readRes(name: String, fallback: String): String {
                 return try {
-                    val id = appCtx.resources.getIdentifier(name, "string", appCtx.packageName)
+                    val pkgId = appCtx.resources.getIdentifier(name, "string", appCtx.packageName)
+                    val id = if (pkgId != 0) pkgId else appCtx.resources.getIdentifier(name, "string", "com.example")
                     if (id != 0) appCtx.getString(id).trim().ifBlank { fallback } else fallback
                 } catch (_: Throwable) {
                     fallback
@@ -64,6 +66,7 @@ fun ensureFirebaseApp(context: Context): FirebaseApp? {
                 .setApplicationId(readRes("google_app_id", FIREBASE_FALLBACK_APP_ID))
                 .setStorageBucket(readRes("google_storage_bucket", FIREBASE_FALLBACK_STORAGE_BUCKET))
                 .setGcmSenderId(readRes("gcm_defaultSenderId", FIREBASE_FALLBACK_GCM_SENDER_ID))
+                .setRecaptchaSiteKey(readRes("recaptcha_site_key", FIREBASE_FALLBACK_RECAPTCHA_SITE_KEY))
                 .build()
             FirebaseApp.initializeApp(appCtx, opts)
         } catch (e: Throwable) {
@@ -80,17 +83,18 @@ fun ensureFirebaseApp(context: Context): FirebaseApp? {
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        ensureFirebaseApp(context) ?: return
+        val app = ensureFirebaseApp(context) ?: return
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
 
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
+                val persistenceKey = app.persistenceKey
                 val prefs = context.getSharedPreferences(
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE
                 )
+                // Synchronous commit required before DebugAppCheckProviderFactory reads it.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
@@ -104,17 +108,19 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
+            val optionSiteKey = app.options.recaptchaSiteKey?.trim().orEmpty()
             val directSiteKey = try {
                 context.getString(com.example.R.string.recaptcha_site_key).trim()
             } catch (_: Throwable) {
                 ""
             }
-            val siteKey = if (directSiteKey.isNotBlank()) {
+            val resSiteKey = if (directSiteKey.isNotBlank()) {
                 directSiteKey
             } else {
                 val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
                 if (resId != 0) context.getString(resId).trim() else ""
-            }.ifBlank { "6LfvoCMuAAAAAK48suCmjlZvhrZG1N1uAzvj6fUQ" }
+            }
+            val siteKey = optionSiteKey.ifBlank { resSiteKey }
 
             if (siteKey.isNotBlank()) {
                 try {

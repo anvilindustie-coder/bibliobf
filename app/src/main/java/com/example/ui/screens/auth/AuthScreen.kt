@@ -25,15 +25,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -46,6 +55,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +70,64 @@ import com.example.ui.theme.*
 import com.example.util.NetworkHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+@Composable
+private fun authFieldColors(isDark: Boolean): TextFieldColors {
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = SlateBluePrimary,
+        unfocusedBorderColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8),
+        focusedContainerColor = if (isDark) Color(0xFF0F172A) else Color(0xFFF0F9FF),
+        unfocusedContainerColor = if (isDark) Color(0xFF0F172A).copy(alpha = 0.72f) else Color(0xFFF8FAFC),
+        focusedLabelColor = SlateBluePrimary,
+        unfocusedLabelColor = if (isDark) DarkTextSecondary else LightTextSecondary,
+        focusedTextColor = if (isDark) DarkTextPrimary else LightTextPrimary,
+        unfocusedTextColor = if (isDark) DarkTextPrimary else LightTextPrimary,
+        focusedPlaceholderColor = if (isDark) DarkTextTertiary else LightTextTertiary,
+        unfocusedPlaceholderColor = if (isDark) DarkTextTertiary else LightTextTertiary
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.bringFieldIntoViewOnFocus(
+    extraBottomDp: Dp = 112.dp
+): Modifier = composed {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var fieldSize by remember { mutableStateOf(IntSize.Zero) }
+    var isFocused by remember { mutableStateOf(false) }
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+
+    suspend fun scrollFieldWithMargin() {
+        val extraPx = with(density) { extraBottomDp.toPx() }
+        val rect = Rect(
+            left = 0f,
+            top = 0f,
+            right = fieldSize.width.toFloat().coerceAtLeast(1f),
+            bottom = fieldSize.height.toFloat().coerceAtLeast(1f) + extraPx
+        )
+        bringIntoViewRequester.bringIntoView(rect)
+    }
+
+    LaunchedEffect(isFocused, imeBottomPx) {
+        if (isFocused) {
+            scrollFieldWithMargin()
+            delay(180)
+            scrollFieldWithMargin()
+        }
+    }
+
+    this
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .onSizeChanged { fieldSize = it }
+        .onFocusChanged { focusState ->
+            val becameFocused = focusState.isFocused && !isFocused
+            isFocused = focusState.isFocused
+            if (becameFocused) {
+                coroutineScope.launch { scrollFieldWithMargin() }
+            }
+        }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +175,11 @@ fun AuthScreen(
     val filteredSchools = remember(schoolName, city) {
         SchoolDirectory.searchSchools(schoolName, city)
     }
+    val scrollState = rememberScrollState()
+    val lastNameFocusRequester = remember { FocusRequester() }
+    val schoolFocusRequester = remember { FocusRequester() }
+    val passwordFocusRequester = remember { FocusRequester() }
+    val fieldColors = authFieldColors(isDark)
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -179,8 +253,8 @@ fun AuthScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                        .verticalScroll(scrollState)
+                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
 
@@ -389,16 +463,14 @@ fun AuthScreen(
                             imeAction = ImeAction.Next
                         ),
                         keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            onNext = { lastNameFocusRequester.requestFocus() }
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringFieldIntoViewOnFocus()
                             .testTag("input_auth_firstname"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SlateBluePrimary,
-                            focusedLabelColor = SlateBluePrimary
-                        )
+                        colors = fieldColors
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -418,22 +490,24 @@ fun AuthScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Characters,
-                            imeAction = ImeAction.Done
+                            imeAction = ImeAction.Next
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
+                            onNext = {
+                                if (isSignUp) {
+                                    schoolFocusRequester.requestFocus()
+                                } else {
+                                    passwordFocusRequester.requestFocus()
+                                }
                             }
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(lastNameFocusRequester)
+                            .bringFieldIntoViewOnFocus()
                             .testTag("input_auth_lastname"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SlateBluePrimary,
-                            focusedLabelColor = SlateBluePrimary
-                        )
+                        colors = fieldColors
                     )
 
                     // Inscription: Classe & Établissement
@@ -461,13 +535,10 @@ fun AuthScreen(
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .menuAnchor()
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                     .fillMaxWidth()
                                     .testTag("dropdown_auth_grade"),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = SlateBluePrimary,
-                                    focusedLabelColor = SlateBluePrimary
-                                )
+                                colors = fieldColors
                             )
 
                             ExposedDropdownMenu(
@@ -516,13 +587,10 @@ fun AuthScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,
                                         modifier = Modifier
-                                            .menuAnchor()
+                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                             .fillMaxWidth()
                                             .testTag("dropdown_auth_series"),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = SlateBluePrimary,
-                                            focusedLabelColor = SlateBluePrimary
-                                        )
+                                        colors = fieldColors
                                     )
 
                                     ExposedDropdownMenu(
@@ -568,13 +636,10 @@ fun AuthScreen(
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .menuAnchor()
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                     .fillMaxWidth()
                                     .testTag("dropdown_auth_city"),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = SlateBluePrimary,
-                                    focusedLabelColor = SlateBluePrimary
-                                )
+                                colors = fieldColors
                             )
 
                             ExposedDropdownMenu(
@@ -597,11 +662,8 @@ fun AuthScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Établissement
-                        ExposedDropdownMenuBox(
-                            expanded = isSchoolDropdownExpanded && filteredSchools.isNotEmpty(),
-                            onExpandedChange = { isSchoolDropdownExpanded = it }
-                        ) {
+                        // Établissement scolaire (suggestions intégrées sous la case pour garder le clavier et la saisie visibles)
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = schoolName,
                                 onValueChange = {
@@ -609,53 +671,94 @@ fun AuthScreen(
                                     errorMessage = null
                                     isSchoolDropdownExpanded = true
                                 },
-                                label = { Text("Établissement scolaire / Lycée *") },
-                                placeholder = { Text("Nom de l'établissement") },
+                                label = { Text("Établissement scolaire *") },
+                                placeholder = { Text("Ex : Nom de votre établissement") },
                                 leadingIcon = {
                                     Icon(Icons.Filled.Apartment, contentDescription = null, tint = SlateBluePrimary)
                                 },
                                 trailingIcon = {
-                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSchoolDropdownExpanded)
+                                    IconButton(
+                                        onClick = { isSchoolDropdownExpanded = !isSchoolDropdownExpanded }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSchoolDropdownExpanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown,
+                                            contentDescription = "Afficher les suggestions d'établissements"
+                                        )
+                                    }
                                 },
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Words,
-                                    imeAction = ImeAction.Done
+                                    imeAction = ImeAction.Next
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
+                                    onNext = {
                                         isSchoolDropdownExpanded = false
+                                        passwordFocusRequester.requestFocus()
                                     }
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true,
                                 modifier = Modifier
-                                    .menuAnchor()
                                     .fillMaxWidth()
+                                    .focusRequester(schoolFocusRequester)
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            isSchoolDropdownExpanded = true
+                                        } else {
+                                            isSchoolDropdownExpanded = false
+                                        }
+                                    }
+                                    .bringFieldIntoViewOnFocus(extraBottomDp = if (isSchoolDropdownExpanded) 190.dp else 112.dp)
                                     .testTag("input_auth_school"),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = SlateBluePrimary,
-                                    focusedLabelColor = SlateBluePrimary
-                                )
+                                colors = fieldColors
                             )
 
-                            ExposedDropdownMenu(
-                                expanded = isSchoolDropdownExpanded && filteredSchools.isNotEmpty(),
-                                onDismissRequest = { isSchoolDropdownExpanded = false }
-                            ) {
-                                filteredSchools.take(10).forEach { school ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(school, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                        },
-                                        onClick = {
-                                            schoolName = school
-                                            isSchoolDropdownExpanded = false
-                                            focusManager.clearFocus()
-                                            keyboardController?.hide()
+                            AnimatedVisibility(visible = isSchoolDropdownExpanded && filteredSchools.isNotEmpty()) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                                    border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.35f)),
+                                    shadowElevation = 2.dp
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        filteredSchools.take(5).forEachIndexed { idx, school ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        schoolName = school
+                                                        isSchoolDropdownExpanded = false
+                                                        passwordFocusRequester.requestFocus()
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Apartment,
+                                                    contentDescription = null,
+                                                    tint = SlateBluePrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = school,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (idx < filteredSchools.take(5).lastIndex) {
+                                                HorizontalDivider(
+                                                    color = if (isDark) DarkGlassBorder else LightGlassBorder
+                                                )
+                                            }
                                         }
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -698,11 +801,10 @@ fun AuthScreen(
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(passwordFocusRequester)
+                            .bringFieldIntoViewOnFocus(extraBottomDp = 128.dp)
                             .testTag("input_auth_password"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SlateBluePrimary,
-                            focusedLabelColor = SlateBluePrimary
-                        )
+                        colors = fieldColors
                     )
 
                     if (!isSignUp) {
@@ -1103,6 +1205,7 @@ private fun ForgotPasswordSecretDialog(
                         placeholder = { Text("Ex : Mohamed Sawadogo") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
+                        colors = authFieldColors(isDark),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("input_reset_fullname")
@@ -1141,6 +1244,7 @@ private fun ForgotPasswordSecretDialog(
                         label = { Text("Votre réponse secrète") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
+                        colors = authFieldColors(isDark),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("input_reset_secret_answer")
@@ -1165,6 +1269,7 @@ private fun ForgotPasswordSecretDialog(
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
+                        colors = authFieldColors(isDark),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("input_reset_new_password")
@@ -1180,6 +1285,7 @@ private fun ForgotPasswordSecretDialog(
                         singleLine = true,
                         visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
                         shape = RoundedCornerShape(12.dp),
+                        colors = authFieldColors(isDark),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("input_reset_confirm_password")

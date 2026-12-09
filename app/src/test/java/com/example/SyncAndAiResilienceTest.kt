@@ -8,6 +8,7 @@ import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.DocumentEntity
 import com.example.data.seed.DatabaseSeeder
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -205,6 +206,7 @@ class SyncAndAiResilienceTest {
         assertNotNull(app)
         assertTrue(com.google.firebase.FirebaseApp.getApps(context).isNotEmpty())
         assertEquals(app!!.name, com.google.firebase.FirebaseApp.getInstance().name)
+        assertFalse(app.options.recaptchaSiteKey.isNullOrBlank())
     }
 
     @Test
@@ -296,5 +298,270 @@ class SyncAndAiResilienceTest {
         )
         assertTrue(rejected.isBlank())
     }
+
+    @Test
+    fun geminiRest_resolveApiKeyRejectsPlaceholdersAndAcceptsRealKeys() {
+        assertNull(AiEducationalTutor.resolveConfiguredGeminiApiKey(""))
+        assertNull(AiEducationalTutor.resolveConfiguredGeminiApiKey("   "))
+        assertNull(AiEducationalTutor.resolveConfiguredGeminiApiKey("YOUR_GEMINI_API_KEY"))
+        assertNull(AiEducationalTutor.resolveConfiguredGeminiApiKey("GEMINI_API_KEY_DEFAULT_VALUE"))
+        assertNull(AiEducationalTutor.resolveConfiguredGeminiApiKey("REPLACE_WITH_KEY"))
+        assertEquals(
+            "AIzaSyDummyValidTestKey12345",
+            AiEducationalTutor.resolveConfiguredGeminiApiKey("  AIzaSyDummyValidTestKey12345  ")
+        )
+    }
+
+    @Test
+    fun geminiRest_ssePayloadParserSkipsThoughtsAndThrowsOnErrorObject() {
+        val sseJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {"text": "Internal reasoning step...", "thought": true},
+                      {"text": "Bonjour ! Voici la réponse."}
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals("Bonjour ! Voici la réponse.", AiEducationalTutor.parseGeminiSseDataPayload(sseJson))
+        assertEquals("", AiEducationalTutor.parseGeminiSseDataPayload("[DONE]"))
+
+        val errJson = """{"error":{"code":403,"message":"API key not valid."}}"""
+        try {
+            AiEducationalTutor.parseGeminiSseDataPayload(errJson)
+            fail("Expected GeminiRestException")
+        } catch (e: com.example.data.ai.GeminiRestException) {
+            assertEquals(403, e.httpCode)
+            assertTrue(e.message!!.contains("API key not valid"))
+        }
+    }
+
+    @Test
+    fun geminiRest_buildsValidRequestJsonAndFormatsKeyErrorsCleanly() = runBlocking {
+        val payload = aiTutor.buildGeminiRestChatRequestJson(
+            dynamicContextHeader = "[LANGUE OBLIGATOIRE: français]",
+            question = "Explique U = R * I",
+            chatHistory = emptyList(),
+            imageBase64 = "data:image/jpeg;base64,/9j/4AAQ",
+            imageMimeType = "image/jpeg",
+            thinkingLevel = "low"
+        )
+        val genCfg = payload.getJSONObject("generationConfig")
+        assertEquals("low", genCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        val parts = payload.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        assertEquals(2, parts.length())
+        assertEquals("/9j/4AAQ", parts.getJSONObject(1).getJSONObject("inlineData").getString("data"))
+
+        val rest403 = com.example.data.ai.GeminiRestException(403, "HTTP 403 API key invalid")
+        assertFalse(aiTutor.isTransientAiFailure(rest403))
+        val rest403Msg = aiTutor.formatAiErrorMessage(rest403, "fr")
+        assertTrue(rest403Msg.contains("GEMINI_API_KEY"))
+        assertFalse(rest403Msg.contains("App Check"))
+
+        val rest429 = com.example.data.ai.GeminiRestException(429, "HTTP 429 Resource exhausted")
+        assertTrue(aiTutor.isTransientAiFailure(rest429))
+    }
+
+    @Test
+    fun sanitizeFirestoreId_enforcesFirestoreRuleCharactersAndNonEmptyFallback() {
+        val ruleRegex = Regex("^[a-zA-Z0-9_.@-]+$")
+        val messyIds = listOf(
+            "user 123/abc?é&",
+            "../etc/passwd",
+            "élève@école bf!",
+            "   ",
+            "",
+            "a".repeat(250)
+        )
+        messyIds.forEach { raw ->
+            val sanitized = firebaseService.sanitizeFirestoreId(raw)
+            assertTrue("Expected non-blank sanitized ID for '$raw'", sanitized.isNotBlank())
+            assertTrue("Sanitized ID '$sanitized' exceeds maxLen", sanitized.length <= 160)
+            assertTrue(
+                "Sanitized ID '$sanitized' violates firestore.rules isValidId",
+                ruleRegex.matches(sanitized)
+            )
+        }
+        assertEquals("user.name_1@bf-edu", firebaseService.sanitizeFirestoreId("user.name_1@bf-edu"))
+    }
+
+    @Test
+    fun parseRestUserDocument_parsesDailyActivityIntegersAndDoubles() {
+        val uid = "test_user_daily_${System.currentTimeMillis()}"
+        val userJson = JSONObject(
+            """
+            {
+              "name": "projects/biblio-bf-79bf5/databases/db/documents/bibliobf_users/$uid",
+              "fields": {
+                "id": {"stringValue": "$uid"},
+                "email": {"stringValue": "eleve@bibliobf.bf"},
+                "fullName": {"stringValue": "Awa Ouédraogo"},
+                "gradeLevel": {"stringValue": "Tle D"},
+                "readingGoalPagesPerWeek": {"doubleValue": 45.0},
+                "dailyActivityMap": {
+                  "mapValue": {
+                    "fields": {
+                      "2026-12-08": {"integerValue": "25"},
+                      "2026-12-09": {"doubleValue": 42.0}
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        )
+
+        val parsed = firebaseService.parseRestUserDocument(userJson, restoreProgressToLocal = true)
+        assertNotNull(parsed)
+        assertEquals(uid, parsed!!.id)
+        assertEquals(45, parsed.readingGoalPagesPerWeek)
+
+        val dailyMap = com.example.util.UserStatsCloudPersistence.getDailyActivityMap(context, uid)
+        assertEquals(25, dailyMap["2026-12-08"])
+        assertEquals(42, dailyMap["2026-12-09"])
+    }
+
+    @Test
+    fun roomMigrations_upgradeV12SchemaToV16WithoutDataLoss() = runBlocking {
+        val dbName = "test_migration_v12_to_v16.db"
+        context.deleteDatabase(dbName)
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val rawDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            rawDb.execSQL("""
+                CREATE TABLE `users` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `email` TEXT NOT NULL,
+                    `fullName` TEXT NOT NULL,
+                    `password` TEXT NOT NULL,
+                    `gradeLevel` TEXT NOT NULL,
+                    `schoolName` TEXT NOT NULL,
+                    `city` TEXT NOT NULL,
+                    `seriesOrOption` TEXT NOT NULL,
+                    `preferredSubjects` TEXT NOT NULL,
+                    `profilePhotoUri` TEXT,
+                    `role` TEXT NOT NULL,
+                    `isVerified` INTEGER NOT NULL,
+                    `isProfileCompleted` INTEGER NOT NULL,
+                    `createdAt` INTEGER NOT NULL
+                )
+            """.trimIndent())
+            rawDb.execSQL("""
+                INSERT INTO `users` (`id`, `email`, `fullName`, `password`, `gradeLevel`, `schoolName`, `city`, `seriesOrOption`, `preferredSubjects`, `profilePhotoUri`, `role`, `isVerified`, `isProfileCompleted`, `createdAt`)
+                VALUES ('u_v12', 'u@bf.org', 'Issa Kaboré', '', '3e', 'Lycée Zinda', 'Ouagadougou', 'Général', '', NULL, 'USER', 1, 1, 1700000000000)
+            """.trimIndent())
+
+            rawDb.execSQL("""
+                CREATE TABLE `documents` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `title` TEXT NOT NULL,
+                    `description` TEXT NOT NULL,
+                    `subject` TEXT NOT NULL,
+                    `gradeLevel` TEXT NOT NULL,
+                    `docType` TEXT NOT NULL,
+                    `category` TEXT NOT NULL,
+                    `year` INTEGER NOT NULL,
+                    `sessionTour` TEXT NOT NULL,
+                    `authorName` TEXT NOT NULL,
+                    `authorId` TEXT NOT NULL,
+                    `downloadCount` INTEGER NOT NULL,
+                    `readCount` INTEGER NOT NULL,
+                    `rating` REAL NOT NULL,
+                    `pageCount` INTEGER NOT NULL,
+                    `durationOrCoeff` TEXT NOT NULL,
+                    `fileSizeFormatted` TEXT NOT NULL,
+                    `isVerifiedByAdmin` INTEGER NOT NULL,
+                    `isHidden` INTEGER NOT NULL,
+                    `publicationDateMillis` INTEGER NOT NULL,
+                    `contentKeywords` TEXT NOT NULL,
+                    `pdfSamplePagesJson` TEXT NOT NULL,
+                    `pdfUrl` TEXT,
+                    `imageUrisJson` TEXT
+                )
+            """.trimIndent())
+            rawDb.execSQL("CREATE INDEX `index_documents_gradeLevel` ON `documents` (`gradeLevel`)")
+            rawDb.execSQL("CREATE INDEX `index_documents_subject` ON `documents` (`subject`)")
+            rawDb.execSQL("CREATE INDEX `index_documents_docType` ON `documents` (`docType`)")
+            rawDb.execSQL("CREATE INDEX `index_documents_category` ON `documents` (`category`)")
+            rawDb.execSQL("""
+                INSERT INTO `documents` (`id`, `title`, `description`, `subject`, `gradeLevel`, `docType`, `category`, `year`, `sessionTour`, `authorName`, `authorId`, `downloadCount`, `readCount`, `rating`, `pageCount`, `durationOrCoeff`, `fileSizeFormatted`, `isVerifiedByAdmin`, `isHidden`, `publicationDateMillis`, `contentKeywords`, `pdfSamplePagesJson`, `pdfUrl`, `imageUrisJson`)
+                VALUES ('doc_v12', 'Annales Maths BEPC', 'Sujet officiel', 'Mathématiques', '3e', 'Sujet', 'BEPC', 2024, '1er Tour', 'Admin', 'admin_1', 12, 40, 4.5, 6, '2h', '1.2 Mo', 1, 0, 1700000000000, '', '[]', 'https://example.com/bepc.pdf', NULL)
+            """.trimIndent())
+
+            rawDb.execSQL("CREATE TABLE `reading_progress` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `docId` TEXT NOT NULL, `lastPageRead` INTEGER NOT NULL, `totalPages` INTEGER NOT NULL, `isCompleted` INTEGER NOT NULL, `lastReadTimestamp` INTEGER NOT NULL, `readingTimeSeconds` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE UNIQUE INDEX `index_reading_progress_userId_docId` ON `reading_progress` (`userId`, `docId`)")
+            rawDb.execSQL("CREATE TABLE `bookmarks` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `docId` TEXT NOT NULL, `pageNumber` INTEGER NOT NULL, `title` TEXT NOT NULL, `note` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE UNIQUE INDEX `index_bookmarks_userId_docId_pageNumber` ON `bookmarks` (`userId`, `docId`, `pageNumber`)")
+            rawDb.execSQL("CREATE TABLE `highlights` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `docId` TEXT NOT NULL, `pageNumber` INTEGER NOT NULL, `selectedText` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `note` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE TABLE `favorites` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `docId` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE UNIQUE INDEX `index_favorites_userId_docId` ON `favorites` (`userId`, `docId`)")
+            rawDb.execSQL("CREATE TABLE `downloads` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `docId` TEXT NOT NULL, `localFilePath` TEXT NOT NULL, `fileSizeFormatted` TEXT NOT NULL, `downloadedAt` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE UNIQUE INDEX `index_downloads_userId_docId` ON `downloads` (`userId`, `docId`)")
+            rawDb.execSQL("CREATE TABLE `reports` (`id` TEXT NOT NULL PRIMARY KEY, `docId` TEXT NOT NULL, `docTitle` TEXT NOT NULL, `reporterUserId` TEXT NOT NULL, `reporterUserName` TEXT NOT NULL, `publisherId` TEXT NOT NULL, `publisherName` TEXT NOT NULL, `reason` TEXT NOT NULL, `details` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `status` TEXT NOT NULL)")
+            rawDb.execSQL("CREATE TABLE `badges` (`id` TEXT NOT NULL PRIMARY KEY, `code` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `iconName` TEXT NOT NULL, `isUnlocked` INTEGER NOT NULL, `unlockedAt` INTEGER, `targetThreshold` INTEGER NOT NULL, `currentProgress` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE TABLE `notifications` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `title` TEXT NOT NULL, `message` TEXT NOT NULL, `type` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `isRead` INTEGER NOT NULL, `targetDocId` TEXT)")
+            rawDb.execSQL("CREATE TABLE `chat_sessions` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `title` TEXT NOT NULL, `previewText` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `messageCount` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE TABLE `chat_messages` (`id` TEXT NOT NULL PRIMARY KEY, `sessionId` TEXT NOT NULL, `userId` TEXT NOT NULL, `text` TEXT NOT NULL, `isUser` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL, `imageUri` TEXT, `imageBase64` TEXT)")
+            rawDb.execSQL("CREATE INDEX `index_chat_messages_sessionId` ON `chat_messages` (`sessionId`)")
+            rawDb.execSQL("CREATE INDEX `index_chat_messages_userId` ON `chat_messages` (`userId`)")
+            rawDb.execSQL("CREATE TABLE `user_settings` (`userId` TEXT NOT NULL PRIMARY KEY, `notificationsEnabled` INTEGER NOT NULL, `studyRemindersEnabled` INTEGER NOT NULL, `motivationEnabled` INTEGER NOT NULL, `recommendationsEnabled` INTEGER NOT NULL, `communityEnabled` INTEGER NOT NULL, `goalsEnabled` INTEGER NOT NULL, `importantEnabled` INTEGER NOT NULL, `frequencyMode` TEXT NOT NULL, `maxNotificationsPerDay` INTEGER NOT NULL, `minIntervalHours` INTEGER NOT NULL, `allowedDays` TEXT NOT NULL, `morningEnabled` INTEGER NOT NULL, `morningStart` TEXT NOT NULL, `morningEnd` TEXT NOT NULL, `afternoonEnabled` INTEGER NOT NULL, `afternoonStart` TEXT NOT NULL, `afternoonEnd` TEXT NOT NULL, `eveningEnabled` INTEGER NOT NULL, `eveningStart` TEXT NOT NULL, `eveningEnd` TEXT NOT NULL, `quietHoursEnabled` INTEGER NOT NULL, `quietStart` TEXT NOT NULL, `quietEnd` TEXT NOT NULL, `messageTone` TEXT NOT NULL, `textSize` TEXT NOT NULL, `language` TEXT NOT NULL, `highContrast` INTEGER NOT NULL, `reduceAnimations` INTEGER NOT NULL, `largeTouchTargets` INTEGER NOT NULL, `screenReaderSupport` INTEGER NOT NULL, `ttsVoiceSpeed` REAL NOT NULL, `themeMode` TEXT NOT NULL, `autoDownloadOffline` INTEGER NOT NULL, `wifiOnlyDownload` INTEGER NOT NULL, `dataSavingsMode` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE TABLE `sent_notification_logs` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `category` TEXT NOT NULL, `title` TEXT NOT NULL, `message` TEXT NOT NULL, `targetDocId` TEXT, `sentAt` INTEGER NOT NULL, `wasOpened` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE INDEX `index_sent_notification_logs_userId` ON `sent_notification_logs` (`userId`)")
+            rawDb.execSQL("CREATE INDEX `index_sent_notification_logs_sentAt` ON `sent_notification_logs` (`sentAt`)")
+            rawDb.execSQL("CREATE TABLE `document_ratings` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `docId` TEXT NOT NULL, `rating` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE UNIQUE INDEX `index_document_ratings_userId_docId` ON `document_ratings` (`userId`, `docId`)")
+            rawDb.execSQL("CREATE TABLE `subjects` (`id` TEXT NOT NULL PRIMARY KEY, `name` TEXT NOT NULL, `code` TEXT NOT NULL, `isTechnical` INTEGER NOT NULL, `targetGrades` TEXT NOT NULL, `iconName` TEXT NOT NULL, `colorHex` TEXT NOT NULL, `description` TEXT NOT NULL, `isDefault` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE UNIQUE INDEX `index_subjects_name` ON `subjects` (`name`)")
+            rawDb.execSQL("CREATE TABLE `document_requests` (`id` TEXT NOT NULL PRIMARY KEY, `queryTitle` TEXT NOT NULL, `studentId` TEXT NOT NULL, `studentName` TEXT NOT NULL, `studentGrade` TEXT NOT NULL, `requestedAt` INTEGER NOT NULL, `status` TEXT NOT NULL, `fulfilledDocId` TEXT, `fulfilledDocTitle` TEXT, `isNotified` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE INDEX `index_document_requests_requestedAt` ON `document_requests` (`requestedAt`)")
+            rawDb.execSQL("CREATE INDEX `index_document_requests_queryTitle` ON `document_requests` (`queryTitle`)")
+            rawDb.execSQL("CREATE TABLE `document_comments` (`id` TEXT NOT NULL PRIMARY KEY, `docId` TEXT NOT NULL, `userId` TEXT NOT NULL, `userName` TEXT NOT NULL, `userGrade` TEXT NOT NULL, `text` TEXT NOT NULL, `parentId` TEXT, `replyToUserName` TEXT, `createdAtMillis` INTEGER NOT NULL, `likesCount` INTEGER NOT NULL)")
+            rawDb.execSQL("CREATE INDEX `index_document_comments_docId` ON `document_comments` (`docId`)")
+            rawDb.execSQL("CREATE INDEX `index_document_comments_parentId` ON `document_comments` (`parentId`)")
+            rawDb.execSQL("CREATE INDEX `index_document_comments_createdAtMillis` ON `document_comments` (`createdAtMillis`)")
+            rawDb.version = 12
+        } finally {
+            rawDb.close()
+        }
+
+        val migratedDb = Room.databaseBuilder(context, BibliobfDatabase::class.java, dbName)
+            .addMigrations(
+                BibliobfDatabase.MIGRATION_6_7,
+                BibliobfDatabase.MIGRATION_7_8,
+                BibliobfDatabase.MIGRATION_8_9,
+                BibliobfDatabase.MIGRATION_9_10,
+                BibliobfDatabase.MIGRATION_10_11,
+                BibliobfDatabase.MIGRATION_11_12,
+                BibliobfDatabase.MIGRATION_12_13,
+                BibliobfDatabase.MIGRATION_13_14,
+                BibliobfDatabase.MIGRATION_14_15,
+                BibliobfDatabase.MIGRATION_15_16
+            )
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val preservedUser = migratedDb.userDao().getUserById("u_v12").first()
+            assertNotNull("Existing v12 user should survive migration to v16", preservedUser)
+            assertEquals("Issa Kaboré", preservedUser!!.fullName)
+            assertEquals(30, preservedUser.readingGoalPagesPerWeek)
+
+            val preservedDoc = migratedDb.documentDao().getDocumentByIdDirect("doc_v12")
+            assertNotNull("Existing v12 document should survive migration to v16", preservedDoc)
+            assertEquals("Annales Maths BEPC", preservedDoc!!.title)
+            assertNull(preservedDoc.correctionsJson)
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
 }
+
 

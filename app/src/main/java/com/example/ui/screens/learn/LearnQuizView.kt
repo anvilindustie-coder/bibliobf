@@ -188,7 +188,8 @@ fun LearnQuizView(
         activeQuizForPlay = null
     }
 
-    if (activeQuizForPlay != null && activeQuestions.isNotEmpty()) {
+    val currentActiveQuiz = activeQuizForPlay
+    if (currentActiveQuiz != null && activeQuestions.isNotEmpty()) {
         // Active Quiz Play Screen
         Column(
             modifier = Modifier
@@ -196,7 +197,7 @@ fun LearnQuizView(
                 .statusBarsPadding()
                 .background(bgColor)
                 .padding(horizontal = 16.dp)
-                .padding(top = 12.dp, bottom = 20.dp)
+                .padding(top = 12.dp, bottom = 16.dp)
         ) {
             // Top Bar
             Row(
@@ -221,7 +222,7 @@ fun LearnQuizView(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = activeQuizForPlay!!.title,
+                        text = currentActiveQuiz.title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             color = primaryTextColor
@@ -230,7 +231,7 @@ fun LearnQuizView(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${activeQuizForPlay!!.gradeLevel} • ${activeQuizForPlay!!.subject} • ${if (playMode == QuizPlayMode.EXAM) "Examen chrono" else "Entraînement"}",
+                        text = "${currentActiveQuiz.gradeLevel} • ${currentActiveQuiz.subject} • ${if (playMode == QuizPlayMode.EXAM) "Examen chrono" else "Entraînement"}",
                         style = MaterialTheme.typography.bodySmall.copy(color = secondaryTextColor),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -417,17 +418,23 @@ fun LearnQuizView(
                                     Button(
                                         onClick = {
                                             HapticHelper.performClick(context)
-                                            startQuizSession(activeQuizForPlay!!, activeQuestions, playMode)
+                                            startQuizSession(currentActiveQuiz, activeQuestions, playMode)
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Recommencer", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(
+                                            "Recommencer",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
 
                                     OutlinedButton(
@@ -438,9 +445,16 @@ fun LearnQuizView(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                     ) {
-                                        Text("Liste des quiz", color = primaryTextColor, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text(
+                                            "Liste des quiz",
+                                            color = primaryTextColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -779,9 +793,15 @@ fun LearnQuizView(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .heightIn(min = 48.dp)
                                 ) {
-                                    Text("Précédent", fontWeight = FontWeight.SemiBold, color = primaryTextColor)
+                                    Text(
+                                        "Précédent",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = primaryTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
 
                                 val isLast = currentQuestionIndex + 1 >= activeQuestions.size
@@ -800,13 +820,15 @@ fun LearnQuizView(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1.3f)
-                                        .height(48.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("btn_exam_next_or_finish")
                                 ) {
                                     Text(
                                         text = if (isLast) "Terminer l'examen" else "Suivant >",
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -825,12 +847,14 @@ fun LearnQuizView(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_next_question")
                             ) {
                                 Text(
                                     text = if (currentQuestionIndex + 1 < activeQuestions.size) "Question Suivante >" else "Voir mes Résultats",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = Color.White)
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = Color.White),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -924,7 +948,7 @@ fun LearnQuizView(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 90.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Banner

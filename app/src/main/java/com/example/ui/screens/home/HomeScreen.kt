@@ -354,6 +354,7 @@ fun HomeScreen(
                             .fillMaxSize()
                             .blur(contentBlurRadius)
                             .imePadding(),
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         floatingActionButton = {
                             ExtendedFloatingActionButton(
@@ -390,7 +391,7 @@ fun HomeScreen(
                                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 5.dp, pressedElevation = 8.dp),
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
-                                    .padding(bottom = 78.dp)
+                                    .padding(bottom = 4.dp)
                                     .testTag("fab_ai_assistant")
                             )
                         },
@@ -445,7 +446,7 @@ fun HomeScreen(
                                     .fillMaxSize()
                                     .statusBarsPadding()
                                     .testTag("screen_home"),
-                                contentPadding = PaddingValues(bottom = 168.dp)
+                                contentPadding = PaddingValues(bottom = 88.dp)
                             ) {
                             // -------------------------------------------------------------
                             // 1. TOP HEADER: BRANDING + CLASS BADGE + NOTIFICATIONS
@@ -1851,7 +1852,7 @@ private fun HeroCarouselSlide(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(115.dp)
+            .heightIn(min = 115.dp)
             .clip(RoundedCornerShape(18.dp))
             .border(
                 1.dp,
@@ -1862,12 +1863,18 @@ private fun HeroCarouselSlide(
         color = Color(0xFF0F172A),
         shadowElevation = 3.dp
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 115.dp)
+                .height(IntrinsicSize.Min)
+        ) {
             // Background Illustration Image with crossfade
             Crossfade(
                 targetState = imageRes,
                 animationSpec = tween(500),
-                label = "hero_bg_image"
+                label = "hero_bg_image",
+                modifier = Modifier.matchParentSize()
             ) { targetRes ->
                 Image(
                     painter = painterResource(id = targetRes),
@@ -1880,7 +1887,7 @@ private fun HeroCarouselSlide(
             // High-Contrast Refined Horizontal Gradient Scrim for crisp readability
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
@@ -1894,7 +1901,8 @@ private fun HeroCarouselSlide(
 
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically

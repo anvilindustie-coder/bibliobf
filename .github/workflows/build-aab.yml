@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "=============================================="
-          echo "        DIAGNOSTIC DES SECRETS SAM AI"
+          echo "        DIAGNOSTIC DES SECRETS BIBLIOBF"
           echo "=============================================="
           
           MISSING=0
@@ -50,12 +50,10 @@ jobs:
           check_secret "KEYSTORE_PASSWORD" "${KEYSTORE_PASSWORD:-}" "true"
           check_secret "KEY_ALIAS" "${KEY_ALIAS:-}" "true"
           check_secret "KEY_PASSWORD" "${KEY_PASSWORD:-}" "true"
-          check_secret "OPENAI_API_KEY" "${OPENAI_API_KEY:-}" "false"
+          check_secret "BIBLIOBF_GEMINI_KEY" "${BIBLIOBF_GEMINI_KEY:-}" "false"
           check_secret "GEMINI_API_KEY" "${GEMINI_API_KEY:-}" "false"
-          check_secret "YOUTUBE_API_KEY" "${YOUTUBE_API_KEY:-}" "false"
-          check_secret "RESEND_API_KEY" "${RESEND_API_KEY:-}" "false"
-          check_secret "GOOGLE_CLIENT_SECRET" "${GOOGLE_CLIENT_SECRET:-}" "false"
-          check_secret "HUGGINGFACE_API_KEY" "${HUGGINGFACE_API_KEY:-}" "false"
+          check_secret "GITHUB_UPLOAD_RELAY_URL" "${GITHUB_UPLOAD_RELAY_URL:-}" "false"
+          check_secret "GOOGLE_SERVICES_JSON" "${GOOGLE_SERVICES_JSON:-}" "false"
 
           if [ "$MISSING" -ne 0 ]; then
             echo "Erreur: Des secrets obligatoires sont manquants dans GitHub Secrets."
@@ -66,12 +64,10 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          BIBLIOBF_GEMINI_KEY: ${{ secrets.BIBLIOBF_GEMINI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
+          GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
 
       - name: Verifier le fichier Release Key
         run: |
@@ -126,6 +122,25 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
 
+      - name: Preparer .env pour Secrets Gradle Plugin
+        run: |
+          set -euo pipefail
+          {
+            if [ -n "${BIBLIOBF_GEMINI_KEY:-}" ]; then
+              printf 'BIBLIOBF_GEMINI_KEY=%s\n' "$BIBLIOBF_GEMINI_KEY"
+            fi
+            if [ -n "${GEMINI_API_KEY:-}" ]; then
+              printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY"
+            fi
+            RELAY_URL="${GITHUB_UPLOAD_RELAY_URL:-https://bibliobf-upload.anvilindustie.workers.dev}"
+            printf 'GITHUB_UPLOAD_RELAY_URL=%s\n' "$RELAY_URL"
+          } > .env
+          echo "[OK] .env prepare pour le build release."
+        env:
+          BIBLIOBF_GEMINI_KEY: ${{ secrets.BIBLIOBF_GEMINI_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
+
       - name: Générer l'AAB et l'APK signés
         run: |
           gradle bundleRelease --no-daemon --no-parallel -Pkotlin.compiler.execution.strategy=daemon -Dkotlin.compiler.execution.strategy=daemon
@@ -135,8 +150,9 @@ jobs:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BIBLIOBF_GEMINI_KEY: ${{ secrets.BIBLIOBF_GEMINI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
 
       - name: Publier l'AAB et l'APK
         uses: actions/upload-artifact@v6

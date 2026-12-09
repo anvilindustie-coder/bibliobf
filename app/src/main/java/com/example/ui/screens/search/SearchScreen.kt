@@ -232,6 +232,7 @@ fun SearchScreen(
     LiquidGlassBackground {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = Color.Transparent,
             topBar = {
                 Row(
@@ -242,11 +243,16 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(
                             onClick = onNavigateBack,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
                                 .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
@@ -260,20 +266,22 @@ fun SearchScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
 
                         Text(
                             text = "Recherche & Filtres",
                             fontWeight = FontWeight.Black,
                             fontSize = 18.sp,
-                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
 
                     IconButton(
                         onClick = { showFilterSheet = true },
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(ElectricBluePrimary.copy(alpha = 0.15f))
                             .border(1.dp, ElectricBlueGlow.copy(alpha = 0.4f), CircleShape)
@@ -294,7 +302,7 @@ fun SearchScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
                     .testTag("screen_search"),
-                contentPadding = PaddingValues(bottom = 90.dp)
+                contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 // -------------------------------------------------------------
                 // SEARCH INPUT BAR (COMPACT & SLEEK)
@@ -304,7 +312,7 @@ fun SearchScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .height(40.dp),
+                            .heightIn(min = 44.dp),
                         shape = RoundedCornerShape(12.dp),
                         color = if (isDark) Color(0x551E293B) else Color(0xEEFFFFFF),
                         border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
@@ -1102,7 +1110,7 @@ fun SearchScreen(
                     onClick = { showFilterSheet = false },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -1133,12 +1141,18 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
                         Text(
                             text = "Mes demandes de documents",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Suis l'ajout des cours et sujets que tu as demandés",

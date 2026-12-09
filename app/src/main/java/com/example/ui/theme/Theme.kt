@@ -34,8 +34,8 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = DarkTextPrimary,
     surfaceVariant = DarkGlassSurface,
     onSurfaceVariant = DarkTextSecondary,
-    outline = DarkGlassBorder,
-    outlineVariant = Color(0x4038BDF8)
+    outline = Color(0xFF64748B),
+    outlineVariant = DarkGlassBorder
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -57,8 +57,8 @@ private val LightColorScheme = lightColorScheme(
     onSurface = LightTextPrimary,
     surfaceVariant = Color(0xFFF1F5F9),
     onSurfaceVariant = LightTextSecondary,
-    outline = LightGlassBorder,
-    outlineVariant = Color(0xFFBAE6FD)
+    outline = Color(0xFF94A3B8),
+    outlineVariant = LightGlassBorder
 )
 
 private val HighContrastDarkColorScheme = darkColorScheme(

@@ -32,6 +32,37 @@ object PdfStorageManager {
         return docId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "unknown_doc" }
     }
 
+    fun readUriBytesBounded(
+        context: Context,
+        uri: Uri,
+        maxBytes: Int = 35 * 1024 * 1024
+    ): Result<ByteArray> {
+        return try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: return Result.failure(IllegalStateException("Fichier inaccessible."))
+            stream.use { input ->
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    total += read
+                    if (total > maxBytes) {
+                        val maxMb = (maxBytes / (1024 * 1024)).coerceAtLeast(1)
+                        return Result.failure(IllegalArgumentException("Ce fichier dépasse la limite autorisée ($maxMb Mo)."))
+                    }
+                    out.write(buffer, 0, read)
+                }
+                Result.success(out.toByteArray())
+            }
+        } catch (_: OutOfMemoryError) {
+            Result.failure(IllegalStateException("Mémoire insuffisante pour charger ce fichier volumineux."))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun getLocalFile(context: Context, docId: String): File? {
         val cleanDocId = sanitizeDocId(docId)
         val rawId = cleanDocId.removePrefix("doc_")

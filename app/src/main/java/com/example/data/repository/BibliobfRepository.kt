@@ -250,9 +250,15 @@ class BibliobfRepository(
     suspend fun calculateDownloadedDocsSizeBytes(context: Context): Long = withContext(Dispatchers.IO) {
         var totalSize = 0L
         try {
-            val pdfsDir = File(context.filesDir, "downloaded_pdfs")
-            if (pdfsDir.exists()) {
-                totalSize += getFolderSize(pdfsDir)
+            val dirs = listOf(
+                File(context.filesDir, "downloads"),
+                File(context.filesDir, "pdfs"),
+                File(context.filesDir, "downloaded_pdfs")
+            )
+            for (dir in dirs) {
+                if (dir.exists()) {
+                    totalSize += getFolderSize(dir)
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Erreur calcul taille documents : ${e.message}")
@@ -345,14 +351,18 @@ class BibliobfRepository(
     fun getDocumentsByAuthorOrName(authorId: String, authorName: String): Flow<List<DocumentEntity>> = 
         documentDao.getDocumentsByAuthorOrName(authorId, authorName)
 
+    private val sessionHydratedDocIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     suspend fun ensureDocumentHydrated(docId: String): DocumentEntity? = withContext(Dispatchers.IO) {
         val local = documentDao.getDocumentByIdDirect(docId)
         val hasContentOrImages = local != null && (
-            local.pdfSamplePagesJson.isNotBlank() || !local.imageUrisJson.isNullOrBlank()
+            local.pdfSamplePagesJson.isNotBlank() ||
+                (!local.imageUrisJson.isNullOrBlank() && sessionHydratedDocIds.contains(docId))
             )
         val hasCoverOrNoPdf = local != null && (!local.coverUrl.isNullOrBlank() || local.pdfUrl.isNullOrBlank())
         if (hasContentOrImages && hasCoverOrNoPdf) return@withContext local
         val remote = resolvedFirebaseService?.fetchDocumentByIdFromFirestore(docId) ?: return@withContext local
+        sessionHydratedDocIds.add(docId)
         val localDownloadsCount = interactionDao.getDownloadsCountForDocDirect(remote.id)
         val localRatingAvg = interactionDao.getAverageRating(remote.id)
         val finalDownloadCount = maxOf(remote.downloadCount, local?.downloadCount ?: 0, localDownloadsCount)
@@ -408,27 +418,33 @@ class BibliobfRepository(
                 var hiddenIds: List<String> = emptyList()
                 var usedDelta = false
                 var fetchSucceeded = false
+                var isCompleteSnapshot = false
 
-                if (!needsFullSync && resolvedFirebaseService != null) {
-                    val delta = resolvedFirebaseService!!.fetchCloudDocumentsDelta(lastDocUpdatedAt)
+                val fbService = resolvedFirebaseService
+                if (!needsFullSync && fbService != null) {
+                    val delta = fbService.fetchCloudDocumentsDelta(lastDocUpdatedAt)
                     if (delta.succeeded) {
                         usedDelta = true
                         fetchSucceeded = true
+                        isCompleteSnapshot = delta.isCompleteSnapshot
                         fireDocs = delta.activeDocs
                         hiddenIds = delta.hiddenDocIds
-                        if (delta.maxUpdatedAt > lastDocUpdatedAt) {
+                        if (delta.isCompleteSnapshot && delta.maxUpdatedAt > lastDocUpdatedAt) {
                             syncPrefs?.edit()?.putLong(KEY_LAST_DOC_UPDATED_AT, delta.maxUpdatedAt)?.apply()
+                        } else if (!delta.isCompleteSnapshot) {
+                            syncPrefs?.edit()?.putLong(KEY_LAST_FULL_RECONCILE_AT, 0L)?.apply()
                         }
                     }
                 }
 
-                if (!usedDelta && resolvedFirebaseService != null) {
-                    val full = resolvedFirebaseService!!.fetchCloudDocumentsWithMeta()
+                if (!usedDelta && fbService != null) {
+                    val full = fbService.fetchCloudDocumentsWithMeta()
                     if (full.succeeded) {
                         fetchSucceeded = true
+                        isCompleteSnapshot = full.isCompleteSnapshot
                         fireDocs = full.activeDocs
                         hiddenIds = full.hiddenDocIds
-                        if (full.activeDocs.isNotEmpty() || full.maxUpdatedAt > 0L) {
+                        if (full.isCompleteSnapshot && (full.activeDocs.isNotEmpty() || full.maxUpdatedAt > 0L)) {
                             val maxTs = maxOf(full.maxUpdatedAt, System.currentTimeMillis())
                             syncPrefs?.edit()
                                 ?.putLong(KEY_LAST_DOC_UPDATED_AT, maxTs)
@@ -459,7 +475,7 @@ class BibliobfRepository(
                     val downloads = interactionDao.getAllDownloadsDirect()
                     val downloadedIds = downloads.mapTo(HashSet()) { it.docId }
 
-                    if (!usedDelta && cloudDocs.size >= 50) {
+                    if (!usedDelta && isCompleteSnapshot && cloudDocs.size >= 50) {
                         val cloudIds = cloudDocs.mapTo(HashSet()) { it.id }
                         for (localId in localDocIds) {
                             if (localId !in cloudIds && localId !in downloadedIds) {
@@ -926,7 +942,7 @@ class BibliobfRepository(
                 try {
                     val updated = documentDao.getDocumentByIdDirect(doc.id)
                     if (updated != null) {
-                        resolvedFirebaseService?.syncDocumentToFirestore(updated)
+                        resolvedFirebaseService?.syncDocumentDownloadCount(updated)
                     }
                 } catch (_: Exception) {}
                 Result.success(Unit)
@@ -1315,11 +1331,11 @@ class BibliobfRepository(
 
         documentDao.updateRating(docId, newDocRating)
 
-        // Sync en arrière-plan avec Firestore si disponible
+        // Sync en arrière-plan avec Firestore si disponible (patch partiel sécurisé)
         try {
             val updatedDoc = documentDao.getDocumentByIdDirect(docId)
             if (updatedDoc != null) {
-                resolvedFirebaseService?.syncDocumentToFirestore(updatedDoc)
+                resolvedFirebaseService?.syncDocumentRating(updatedDoc)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Sync note cloud ignorée: ${e.message}")
@@ -2221,7 +2237,9 @@ class BibliobfRepository(
                 "ALL" -> true
                 "GRADE" -> {
                     val currentUser = if (currentSenderId != null) userDao.getUserDirect(currentSenderId) else null
-                    !targetGrade.isNullOrBlank() && currentUser?.gradeLevel.equals(targetGrade, ignoreCase = true)
+                    targetGrade.isNullOrBlank() ||
+                        targetGrade.equals("Tous", ignoreCase = true) ||
+                        currentUser?.gradeLevel.equals(targetGrade, ignoreCase = true)
                 }
                 "USER" -> {
                     !targetUserId.isNullOrBlank() && currentSenderId == targetUserId
@@ -2274,7 +2292,9 @@ class BibliobfRepository(
 
                 if (notifId.isNotBlank()) {
                     val targetUserId = userId ?: "device_guest"
-                    val existing = notificationDao.getNotificationById(targetUserId, notifId)
+                    val scopedRowId = "${targetUserId}_$notifId"
+                    val existing = notificationDao.getNotificationById(targetUserId, scopedRowId)
+                        ?: notificationDao.getNotificationById(targetUserId, notifId)
                     if (existing == null) {
                         val title = item.optString("title", "Nouvelle notification")
                         val message = item.optString("message", "")
@@ -2284,7 +2304,7 @@ class BibliobfRepository(
 
                         val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(context, createdAt)
                         val entity = NotificationEntity(
-                            id = notifId,
+                            id = scopedRowId,
                             userId = targetUserId,
                             title = title,
                             message = message,
@@ -2442,11 +2462,7 @@ class BibliobfRepository(
                 val fileBytes = if (item.fileBytes.isNotEmpty()) {
                     item.fileBytes
                 } else if (item.sourceUri != null) {
-                    try {
-                        context.contentResolver.openInputStream(item.sourceUri)?.use { it.readBytes() } ?: ByteArray(0)
-                    } catch (e: Throwable) {
-                        ByteArray(0)
-                    }
+                    PdfStorageManager.readUriBytesBounded(context, item.sourceUri).getOrElse { ByteArray(0) }
                 } else {
                     ByteArray(0)
                 }
@@ -2550,11 +2566,7 @@ class BibliobfRepository(
                 val fileBytes = if (item.fileBytes.isNotEmpty()) {
                     item.fileBytes
                 } else if (item.sourceUri != null) {
-                    try {
-                        context.contentResolver.openInputStream(item.sourceUri)?.use { it.readBytes() } ?: ByteArray(0)
-                    } catch (e: Throwable) {
-                        ByteArray(0)
-                    }
+                    PdfStorageManager.readUriBytesBounded(context, item.sourceUri).getOrElse { ByteArray(0) }
                 } else {
                     ByteArray(0)
                 }

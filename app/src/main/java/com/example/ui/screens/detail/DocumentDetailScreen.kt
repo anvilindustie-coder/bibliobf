@@ -219,7 +219,7 @@ fun DocumentDetailScreen(
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
+        modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -228,7 +228,8 @@ fun DocumentDetailScreen(
                         text = document?.title ?: "Détail du document",
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -395,7 +396,7 @@ fun DocumentDetailScreen(
                         enabled = !isOpeningOrDownloading,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .heightIn(min = 52.dp)
                             .shadow(4.dp, RoundedCornerShape(14.dp))
                             .testTag("btn_read_pdf"),
                         colors = ButtonDefaults.buttonColors(
@@ -1353,7 +1354,7 @@ private fun DocumentCommentsSection(
     isDark: Boolean
 ) {
     val rootComments = remember(comments) { comments.filter { it.parentId.isNullOrBlank() } }
-    val repliesByParent = remember(comments) { comments.filter { !it.parentId.isNullOrBlank() }.groupBy { it.parentId!! } }
+    val repliesByParent = remember(comments) { comments.filter { !it.parentId.isNullOrBlank() }.groupBy { it.parentId.orEmpty() } }
 
     Card(
         modifier = Modifier
