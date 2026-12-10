@@ -2317,68 +2317,211 @@ fun AdminDashboardScreen(
                                             .joinToString("\n")
                                     )
                                 }
+                                var hasEditedKeys by remember { mutableStateOf(false) }
                                 var githubJsonUrlText by remember {
                                     mutableStateOf(
                                         com.example.data.ai.RemoteApiKeyManager
                                             .getCustomGithubConfigUrl(context)
                                     )
                                 }
+                                var showAdvancedUrl by remember { mutableStateOf(false) }
                                 var isSavingAiKeys by remember { mutableStateOf(false) }
+                                var keyHealthList by remember {
+                                    mutableStateOf(
+                                        com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                    )
+                                }
+
+                                LaunchedEffect(Unit) {
+                                    val refreshed = com.example.data.ai.RemoteApiKeyManager.forceRefreshNow(context)
+                                    if (!hasEditedKeys && refreshed.isNotEmpty()) {
+                                        remoteKeysText = refreshed.joinToString("\n")
+                                    }
+                                    val latestUrl = com.example.data.ai.RemoteApiKeyManager.getCustomGithubConfigUrl(context)
+                                    if (latestUrl.isNotBlank()) {
+                                        githubJsonUrlText = latestUrl
+                                    }
+                                    keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                }
 
                                 LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                                     Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Filled.VpnKey,
-                                                contentDescription = null,
-                                                tint = ElectricBlueGlow,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Column {
-                                                Text(
-                                                    text = "Clés API IA (Rotation GitHub / Cloud)",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.VpnKey,
+                                                    contentDescription = null,
+                                                    tint = ElectricBlueGlow,
+                                                    modifier = Modifier.size(22.dp)
                                                 )
-                                                Text(
-                                                    text = "Changez vos clés (AIza... ou AQ....) ou l'URL api-keys.json sans jamais mettre à jour l'APK. Cache instantané, zéro ralentissement.",
-                                                    fontSize = 11.sp,
-                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column {
+                                                    Text(
+                                                        text = "Clés API IA (Bascule auto multi-clés)",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                    )
+                                                    Text(
+                                                        text = "Mettez plusieurs clés (AIza... ou AQ....) : si une clé atteint son quota ou échoue, l'app bascule instantanément sans mise à jour APK.",
+                                                        fontSize = 11.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    )
+                                                }
+                                            }
+                                            if (keyHealthList.isNotEmpty()) {
+                                                val activeCount = keyHealthList.count {
+                                                    it.status == com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (activeCount > 0) Color(0xFF10B981).copy(alpha = 0.16f) else Color(0xFFEF4444).copy(alpha = 0.16f)
+                                                ) {
+                                                    Text(
+                                                        text = "$activeCount/${keyHealthList.size} OK",
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (activeCount > 0) Color(0xFF10B981) else Color(0xFFEF4444),
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (keyHealthList.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                keyHealthList.forEachIndexed { idx, info ->
+                                                    val (badgeLabel, badgeColor) = when (info.status) {
+                                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE ->
+                                                            "Active" to Color(0xFF10B981)
+                                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429 ->
+                                                            "Pause quota (429)" to Color(0xFFF59E0B)
+                                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED ->
+                                                            "Refusée (403)" to Color(0xFFEF4444)
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
+                                                        border = BorderStroke(0.6.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "${idx + 1}. ${info.maskedPreview} • ${info.providerLabel}",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Text(
+                                                                text = badgeLabel,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = badgeColor
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
                                         Spacer(modifier = Modifier.height(12.dp))
 
                                         OutlinedTextField(
-                                            value = githubJsonUrlText,
-                                            onValueChange = { githubJsonUrlText = it },
-                                            label = { Text("URL GitHub raw / Worker (api-keys.json)") },
-                                            placeholder = { Text("https://raw.githubusercontent.com/.../api-keys.json") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            value = remoteKeysText,
+                                            onValueChange = {
+                                                remoteKeysText = it
+                                                hasEditedKeys = true
+                                            },
+                                            label = { Text("Clés API (1 par ligne ou séparées par virgule)") },
+                                            placeholder = { Text("AIza...\nAQ....") },
+                                            minLines = 3,
+                                            maxLines = 6,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_ai_keys_input"),
                                             shape = RoundedCornerShape(10.dp)
                                         )
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            TextButton(
+                                                onClick = { showAdvancedUrl = !showAdvancedUrl },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (showAdvancedUrl) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (showAdvancedUrl) "Masquer URL JSON externe" else "Optionnel : URL JSON privée",
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                            if (keyHealthList.any { it.status != com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE }) {
+                                                TextButton(
+                                                    onClick = {
+                                                        com.example.data.ai.RemoteApiKeyManager.clearSessionHealth()
+                                                        keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar("Toutes les clés ont été réactivées pour test.")
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("admin_reset_key_health_button"),
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Réactiver toutes", fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+
+                                        AnimatedVisibility(visible = showAdvancedUrl) {
+                                            Column {
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                OutlinedTextField(
+                                                    value = githubJsonUrlText,
+                                                    onValueChange = { githubJsonUrlText = it },
+                                                    label = { Text("URL JSON distante privée (optionnelle)") },
+                                                    placeholder = { Text("https://.../api-keys.json") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                Text(
+                                                    text = "Laissez vide ou laissez l'URL par défaut si vous gérez vos clés uniquement ici (recommandé pour un dépôt GitHub public).",
+                                                    fontSize = 10.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                    modifier = Modifier.padding(top = 4.dp)
+                                                )
+                                            }
+                                        }
 
                                         Spacer(modifier = Modifier.height(10.dp))
 
-                                        OutlinedTextField(
-                                            value = remoteKeysText,
-                                            onValueChange = { remoteKeysText = it },
-                                            label = { Text("Clés API de secours (1 par ligne ou séparées par virgule)") },
-                                            placeholder = { Text("AIza...\nAQ....") },
-                                            minLines = 2,
-                                            maxLines = 4,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-
-                                        Spacer(modifier = Modifier.height(12.dp))
-
                                         LiquidGlassButton(
-                                            text = if (isSavingAiKeys) "Synchronisation..." else "Mettre à jour les clés IA",
+                                            text = if (isSavingAiKeys) "Synchronisation..." else "Publier les clés IA dans le Cloud",
                                             icon = if (isSavingAiKeys) null else Icons.Filled.CloudUpload,
                                             isLoading = isSavingAiKeys,
                                             onClick = {
@@ -2392,10 +2535,13 @@ fun AdminDashboardScreen(
                                                     isSavingAiKeys = false
                                                     res.fold(
                                                         onSuccess = { count ->
+                                                            hasEditedKeys = false
                                                             remoteKeysText = com.example.data.ai.RemoteApiKeyManager
                                                                 .getOrderedCandidateKeys(context)
                                                                 .joinToString("\n")
-                                                            snackbarHostState.showSnackbar("Config IA enregistrée ($count clé(s) active(s) immédiatement) !")
+                                                            keyHealthList = com.example.data.ai.RemoteApiKeyManager
+                                                                .getKeyHealthStatus(context)
+                                                            snackbarHostState.showSnackbar("Pool IA publié ($count clé(s) active(s) sur tous les appareils) !")
                                                         },
                                                         onFailure = { err ->
                                                             snackbarHostState.showSnackbar(err.message ?: "Erreur d'enregistrement des clés IA.")
@@ -2403,7 +2549,9 @@ fun AdminDashboardScreen(
                                                     )
                                                 }
                                             },
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_save_ai_keys_button")
                                         )
                                     }
                                 }

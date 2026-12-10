@@ -673,11 +673,28 @@ class SyncAndAiResilienceTest {
                 429,
                 nowMillis = 1_000_000L
             )
+            val healthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(
+                context,
+                nowMillis = 1_010_000L
+            )
+            val key1Status = healthList.first { it.rawKey == "AIzaSyKeyOne0000000000000000000001" }
+            val key2Status = healthList.first { it.rawKey == "AQ.Ab8RN6KeyTwo000000000000000000002" }
+            assertEquals("Gemini AI", key1Status.providerLabel)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED, key1Status.status)
+            assertEquals("Vertex Express", key2Status.providerLabel)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429, key2Status.status)
+
             val afterCooldownExpiry = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(
                 context,
                 nowMillis = 1_120_000L
             )
             assertTrue(afterCooldownExpiry.contains("AQ.Ab8RN6KeyTwo000000000000000000002"))
+
+            // Key-level HTTP 400 (API_KEY_INVALID / quota / billing) must trigger failover, whereas normal prompt 400 does not
+            assertTrue(AiEducationalTutor.isKeyLevelHttpFailure(400, "API key not valid. Please pass a valid API key."))
+            assertTrue(AiEducationalTutor.isKeyLevelHttpFailure(400, "Billing account not configured"))
+            assertTrue(AiEducationalTutor.isKeyLevelHttpFailure(429, "Quota exceeded"))
+            assertFalse(AiEducationalTutor.isKeyLevelHttpFailure(400, "Invalid image encoding"))
         } finally {
             com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
         }

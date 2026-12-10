@@ -450,6 +450,20 @@ Règles essentielles :
             }
         }
 
+        internal fun isKeyLevelHttpFailure(httpCode: Int, message: String?): Boolean {
+            if (httpCode in setOf(401, 403, 429)) return true
+            if (httpCode == 400) {
+                val lower = message.orEmpty().lowercase()
+                return "api key" in lower ||
+                    "api_key" in lower ||
+                    "quota" in lower ||
+                    "billing" in lower ||
+                    "permission" in lower ||
+                    "location is not supported" in lower
+            }
+            return false
+        }
+
         internal fun resolveConfiguredGeminiApiKey(rawKey: String = BuildConfig.GEMINI_API_KEY): String? {
             return RemoteApiKeyManager.splitAndFilterKeys(rawKey).firstOrNull()
         }
@@ -1042,8 +1056,9 @@ Règles essentielles :
                                         omitThinking = true
                                         continue
                                     }
-                                    e.httpCode in setOf(401, 403, 429) -> {
-                                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, e.httpCode)
+                                    isKeyLevelHttpFailure(e.httpCode, e.message) -> {
+                                        val codeToRecord = if (e.httpCode == 429) 429 else 403
+                                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, codeToRecord)
                                         shouldSwitchKey = true
                                     }
                                     e.httpCode == 404 || isTransientAiFailure(e) -> {
@@ -1422,8 +1437,9 @@ Règles essentielles :
                                         omitThinking = true
                                         continue
                                     }
-                                    e.httpCode in setOf(401, 403, 429) -> {
-                                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, e.httpCode)
+                                    isKeyLevelHttpFailure(e.httpCode, e.message) -> {
+                                        val codeToRecord = if (e.httpCode == 429) 429 else 403
+                                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, codeToRecord)
                                         shouldSwitchKey = true
                                     }
                                     e.httpCode == 404 || isTransientAiFailure(e) -> {

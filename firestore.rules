@@ -135,7 +135,7 @@ service cloud.firestore {
     }
 
     function isValidAiConfigMeta(data) {
-      return (!data.keys().hasAny(['apiKeys']) || data.apiKeys is list) &&
+      return (!data.keys().hasAny(['apiKeys']) || (data.apiKeys is list && data.apiKeys.size() <= 20)) &&
              isOptionalString(data, 'remoteConfigUrl', 500) &&
              isOptionalInt(data, 'updatedAt', 0);
     }

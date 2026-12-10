@@ -66,6 +66,19 @@ object RemoteApiKeyManager {
     private val rejectedSessionKeys = ConcurrentHashMap.newKeySet<String>()
     private val rateLimitedUntilMs = ConcurrentHashMap<String, Long>()
 
+    data class KeyHealthInfo(
+        val rawKey: String,
+        val maskedPreview: String,
+        val providerLabel: String,
+        val status: KeyStatus
+    )
+
+    enum class KeyStatus {
+        ACTIVE,
+        COOLDOWN_429,
+        REJECTED
+    }
+
     private val fastHttpClient: OkHttpClient by lazy {
         NetworkHelper.vpnResilientHttp11Client.newBuilder()
             .connectTimeout(NETWORK_TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -280,6 +293,40 @@ object RemoteApiKeyManager {
         return healthy + coolingDown
     }
 
+    fun getKeyHealthStatus(
+        context: Context?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<KeyHealthInfo> {
+        val remoteKeys = readCachedRemoteKeys(context)
+        val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY)
+        val allKeys = (remoteKeys + buildKeys).distinct()
+
+        return allKeys.map { key ->
+            val masked = if (key.length > 12) {
+                "${key.take(6)}...${key.takeLast(4)}"
+            } else {
+                "***${key.takeLast(4)}"
+            }
+            val provider = if (key.startsWith("AQ.")) "Vertex Express" else "Gemini AI"
+            val status = when {
+                rejectedSessionKeys.contains(key) -> KeyStatus.REJECTED
+                (rateLimitedUntilMs[key] ?: 0L) > nowMillis -> KeyStatus.COOLDOWN_429
+                else -> KeyStatus.ACTIVE
+            }
+            KeyHealthInfo(
+                rawKey = key,
+                maskedPreview = masked,
+                providerLabel = provider,
+                status = status
+            )
+        }
+    }
+
+    fun clearSessionHealth() {
+        rejectedSessionKeys.clear()
+        rateLimitedUntilMs.clear()
+    }
+
     fun markKeyFailed(
         context: Context?,
         apiKey: String,
@@ -361,6 +408,7 @@ object RemoteApiKeyManager {
             val previousKeys = readCachedRemoteKeys(context)
             val collected = LinkedHashSet<String>()
             var discoveredConfigUrl: String? = null
+            var receivedAuthoritativeResponse = false
 
             // 1) Fetch from configured GitHub raw / relay URL
             val candidateUrls = LinkedHashSet<String>()
@@ -387,6 +435,7 @@ object RemoteApiKeyManager {
             // 2) Fetch from Firestore `bibliobf_meta/ai_config` via lightweight REST (immune to gRPC hangs)
             val firestoreCfg = fetchFromFirestoreRest(context)
             if (firestoreCfg != null) {
+                receivedAuthoritativeResponse = true
                 if (firestoreCfg.keys.isNotEmpty()) {
                     collected.addAll(firestoreCfg.keys)
                 }
@@ -406,12 +455,12 @@ object RemoteApiKeyManager {
             val editor = prefs.edit().putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
 
             val mergedList = collected.toList()
-            if (mergedList.isNotEmpty()) {
+            if (mergedList.isNotEmpty() || receivedAuthoritativeResponse) {
                 val jsonArr = JSONArray().apply { mergedList.forEach { put(it) } }.toString()
                 editor.putString(KEY_CACHED_REMOTE_KEYS, jsonArr)
                 memoryRemoteKeys = mergedList
 
-                // Any newly introduced key shouldn't remain blocked if list rotated on GitHub
+                // Any newly introduced key shouldn't remain blocked if list rotated remotely
                 val newlyAdded = mergedList.filter { it !in previousKeys }
                 newlyAdded.forEach { newKey ->
                     rejectedSessionKeys.remove(newKey)
@@ -498,15 +547,10 @@ object RemoteApiKeyManager {
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val editor = prefs.edit()
-        if (cleanKeys.isNotEmpty()) {
-            val arrJson = JSONArray().apply { cleanKeys.forEach { put(it) } }.toString()
-            editor.putString(KEY_CACHED_REMOTE_KEYS, arrJson)
-            memoryRemoteKeys = cleanKeys
-            cleanKeys.forEach {
-                rejectedSessionKeys.remove(it)
-                rateLimitedUntilMs.remove(it)
-            }
-        }
+        val arrJson = JSONArray().apply { cleanKeys.forEach { put(it) } }.toString()
+        editor.putString(KEY_CACHED_REMOTE_KEYS, arrJson)
+        memoryRemoteKeys = cleanKeys
+        clearSessionHealth()
         editor.putString(KEY_CUSTOM_GITHUB_URL, cleanUrl)
         memoryCustomUrl = cleanUrl.ifBlank { BuildConfig.GITHUB_API_CONFIG_URL.trim() }
         editor.putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
