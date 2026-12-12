@@ -756,6 +756,14 @@ class BibliobfRepository(
             )
         }
 
+        val activeUserCity = runCatching { userDao.getUserById(userId).firstOrNull()?.city }.getOrNull()
+        com.example.util.AppAnalyticsManager.recordDocumentConsultation(
+            context = context,
+            userId = userId,
+            city = activeUserCity,
+            docId = docId
+        )
+
         recordDailyStudyActivity(
             userId = userId,
             addedSeconds = durationSeconds.coerceAtLeast(1),

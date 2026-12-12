@@ -38,6 +38,7 @@ sealed interface HomeUiState {
         val activeReadingProgress: ReadingProgressEntity?,
         val activeDocument: DocumentEntity?,
         val isSyncing: Boolean,
+        val isDocumentsLoading: Boolean = false,
         val syncError: String?,
         val totalAvailableDocsCount: Int = 0
     ) : HomeUiState
@@ -65,19 +66,64 @@ class HomeViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+    private val _hasCompletedInitialSync = MutableStateFlow(false)
     private val _refreshSeed = MutableStateFlow(System.currentTimeMillis())
 
+    init {
+        viewModelScope.launch {
+            if (NetworkHelper.isOnline(context)) {
+                _isSyncing.value = true
+                try {
+                    repository.syncFromCloud(force = false)
+                } catch (_: Throwable) {
+                } finally {
+                    _isSyncing.value = false
+                    _hasCompletedInitialSync.value = true
+                }
+            } else {
+                _hasCompletedInitialSync.value = true
+            }
+        }
+    }
+
     private val isOnlineFlow: Flow<Boolean> = NetworkHelper.observeNetwork(context)
-    private val onlineWithSeedFlow = combine(isOnlineFlow, _refreshSeed) { isOnline, seed -> isOnline to seed }
+    private val syncAndSeedFlow = combine(
+        isOnlineFlow,
+        _refreshSeed,
+        _isSyncing,
+        _isRefreshing,
+        _hasCompletedInitialSync,
+        repository.networkErrorState
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val isOnline = values[0] as Boolean
+        val seed = values[1] as Long
+        val syncing = values[2] as Boolean
+        val refreshing = values[3] as Boolean
+        val initialDone = values[4] as Boolean
+        val err = values[5] as String?
+        SyncMeta(isOnline, seed, syncing, refreshing, initialDone, err)
+    }
+
+    private data class SyncMeta(
+        val isOnline: Boolean,
+        val refreshSeed: Long,
+        val isSyncing: Boolean,
+        val isRefreshing: Boolean,
+        val hasCompletedInitialSync: Boolean,
+        val networkError: String?
+    )
 
     // Combine de manière réactive toutes les données locales Room et l'état réseau (entièrement sur Dispatchers.Default)
     val uiState: StateFlow<HomeUiState> = combine(
         authRepository.getCurrentUserFlow().catch { emit(null) },
         repository.getAllVisibleDocuments().catch { emit(emptyList<DocumentEntity>()) },
         repository.getAllDownloads().catch { emit(emptyList<DownloadEntity>()) },
-        onlineWithSeedFlow,
-        repository.networkErrorState
-    ) { user: UserEntity?, rawDocs: List<DocumentEntity>, downloads: List<DownloadEntity>, (isOnline, refreshSeed), networkError: String? ->
+        syncAndSeedFlow
+    ) { user: UserEntity?, rawDocs: List<DocumentEntity>, downloads: List<DownloadEntity>, syncMeta: SyncMeta ->
+        val isOnline = syncMeta.isOnline
+        val refreshSeed = syncMeta.refreshSeed
+        val networkError = syncMeta.networkError
         val allDocs = rawDocs.filter { doc ->
             !BibliobfRepository.isTestOrJunkDocument(doc.title, doc.description, doc.contentKeywords)
         }
@@ -200,6 +246,7 @@ class HomeViewModel(
                 activeReadingProgress = null,
                 activeDocument = null,
                 isSyncing = false,
+                isDocumentsLoading = false,
                 syncError = null,
                 totalAvailableDocsCount = downloadedDocsList.size
             )
@@ -417,7 +464,8 @@ class HomeViewModel(
                 unreadNotifsCount = 0,
                 activeReadingProgress = null,
                 activeDocument = null,
-                isSyncing = _isSyncing.value,
+                isSyncing = syncMeta.isSyncing || syncMeta.isRefreshing,
+                isDocumentsLoading = allCatalogDocs.isEmpty() && (syncMeta.isSyncing || syncMeta.isRefreshing || !syncMeta.hasCompletedInitialSync),
                 syncError = networkError,
                 totalAvailableDocsCount = allCatalogDocs.size
             )
@@ -441,6 +489,7 @@ class HomeViewModel(
                     repository.syncFromCloud(force = true)
                 }
             } finally {
+                _hasCompletedInitialSync.value = true
                 kotlinx.coroutines.delay(450)
                 _isRefreshing.value = false
             }
@@ -454,8 +503,11 @@ class HomeViewModel(
                 try {
                     repository.syncFromCloud(force = force)
                 } finally {
+                    _hasCompletedInitialSync.value = true
                     _isSyncing.value = false
                 }
+            } else {
+                _hasCompletedInitialSync.value = true
             }
         }
     }

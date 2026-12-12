@@ -2895,10 +2895,11 @@ private fun AiDocumentThumbnailView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
-    var currentBitmap by remember(document.id) { mutableStateOf(memoryBitmap) }
-    var thumbFile by remember(document.id) {
-        mutableStateOf(PdfThumbnailHelper.getLocalCoverFile(context, document.id))
+    var currentBitmap by remember(document.id) {
+        mutableStateOf(PdfThumbnailHelper.getFromMemory(document.id))
+    }
+    val initialLocalThumb = remember(document.id) {
+        PdfThumbnailHelper.getLocalCoverFile(context, document.id)
     }
 
     val firstScannedImage = remember(document.id, document.imageUrisJson) {
@@ -2913,17 +2914,32 @@ private fun AiDocumentThumbnailView(
         } else null
     }
 
-    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl) {
-        val exists = thumbFile?.exists() == true
-        if (currentBitmap == null && !exists) {
+    val directCoilUrl = remember(document.id, document.coverUrl, firstScannedImage) {
+        val candidate = document.coverUrl?.trim().takeIf { !it.isNullOrBlank() } ?: firstScannedImage?.trim()
+        candidate?.takeIf {
+            it.startsWith("http://", ignoreCase = true) ||
+                it.startsWith("https://", ignoreCase = true) ||
+                (it.startsWith("/") && File(it).exists())
+        }
+    }
+    var isResolvingLocal by remember(document.id) {
+        mutableStateOf(currentBitmap == null && initialLocalThumb == null && directCoilUrl == null)
+    }
+    var coilFailed by remember(document.id, directCoilUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl, document.imageUrisJson) {
+        if (currentBitmap != null) return@LaunchedEffect
+        if (initialLocalThumb != null || directCoilUrl == null) {
+            val bmp = withContext(Dispatchers.IO) {
+                PdfThumbnailHelper.loadCoverBitmapOrCreate(context, document)
+            }
+            if (bmp != null) {
+                currentBitmap = bmp
+            }
+            isResolvingLocal = false
+        } else {
             withContext(Dispatchers.IO) {
-                val generated = PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
-                if (generated != null && generated.exists()) {
-                    withContext(Dispatchers.Main) {
-                        thumbFile = generated
-                        PdfThumbnailHelper.getFromMemory(document.id)?.let { currentBitmap = it }
-                    }
-                }
+                PdfThumbnailHelper.ensureCoverDownloadedAndSaved(context, document)
             }
         }
     }
@@ -2941,19 +2957,8 @@ private fun AiDocumentThumbnailView(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val activeFile = thumbFile
         val activeBmp = currentBitmap
-        val remoteOrScanCover = document.coverUrl?.takeIf { it.isNotBlank() } ?: firstScannedImage
-
         when {
-            activeFile != null && activeFile.exists() && activeFile.length() > 50 -> {
-                AsyncImage(
-                    model = activeFile,
-                    contentDescription = "Miniature de ${document.title}",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
             activeBmp != null -> {
                 Image(
                     bitmap = activeBmp.asImageBitmap(),
@@ -2962,25 +2967,28 @@ private fun AiDocumentThumbnailView(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            !remoteOrScanCover.isNullOrBlank() -> {
-                var resolvedCoverFile by remember(remoteOrScanCover) {
-                    mutableStateOf(
-                        if (!remoteOrScanCover.startsWith("http", ignoreCase = true) && File(remoteOrScanCover).exists()) {
-                            File(remoteOrScanCover)
-                        } else null
-                    )
+            directCoilUrl != null && !coilFailed -> {
+                val request = remember(document.id, directCoilUrl) {
+                    coil.request.ImageRequest.Builder(context)
+                        .data(directCoilUrl)
+                        .memoryCacheKey("cover_${document.id.trim()}")
+                        .diskCacheKey("cover_${document.id.trim()}")
+                        .crossfade(160)
+                        .build()
                 }
-                LaunchedEffect(remoteOrScanCover) {
-                    if (resolvedCoverFile == null && (remoteOrScanCover.startsWith("firestore://", ignoreCase = true) || remoteOrScanCover.startsWith("data:image", ignoreCase = true))) {
-                        resolvedCoverFile = PdfThumbnailHelper.resolveRemoteMediaToFile(context, remoteOrScanCover)
-                    }
-                }
-                val modelData: Any = resolvedCoverFile ?: remoteOrScanCover
                 AsyncImage(
-                    model = modelData,
+                    model = request,
                     contentDescription = "Miniature de ${document.title}",
                     contentScale = ContentScale.Crop,
+                    onError = { coilFailed = true },
                     modifier = Modifier.fillMaxSize()
+                )
+            }
+            isResolvingLocal -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(com.example.ui.components.rememberShimmerBrush(isDark))
                 )
             }
             else -> {

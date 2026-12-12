@@ -341,18 +341,42 @@ fun DocumentCard(
 ) {
     val isDark = ThemeState.isDarkMode
     val context = LocalContext.current
-    val localThumbFile = remember(document.id) {
-        com.example.util.PdfThumbnailHelper.getLocalCoverFile(context, document.id)
+
+    var currentBitmap by remember(document.id) {
+        mutableStateOf<Bitmap?>(PdfThumbnailHelper.getFromMemory(document.id))
     }
-    var resolvedCoverFile by remember(document.id, document.coverUrl) {
-        mutableStateOf<File?>(localThumbFile)
+    val initialLocalThumb = remember(document.id) {
+        PdfThumbnailHelper.getLocalCoverFile(context, document.id)
     }
-    LaunchedEffect(document.id, document.coverUrl) {
-        if (resolvedCoverFile == null) {
-            resolvedCoverFile = com.example.util.PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
+    val directCoilCoverUrl = remember(document.id, document.coverUrl) {
+        val raw = document.coverUrl?.trim().orEmpty()
+        raw.takeIf {
+            it.startsWith("http://", ignoreCase = true) ||
+                it.startsWith("https://", ignoreCase = true) ||
+                (it.startsWith("/") && File(it).exists())
         }
     }
-    val imageSource = resolvedCoverFile ?: document.coverUrl?.takeIf { it.isNotBlank() }
+    var isResolvingLocal by remember(document.id) {
+        mutableStateOf(currentBitmap == null && initialLocalThumb == null && directCoilCoverUrl == null)
+    }
+    var coverLoadFailed by remember(document.id, directCoilCoverUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl, document.imageUrisJson) {
+        if (currentBitmap != null) return@LaunchedEffect
+        if (initialLocalThumb != null || directCoilCoverUrl == null) {
+            val bmp = withContext(Dispatchers.IO) {
+                PdfThumbnailHelper.loadCoverBitmapOrCreate(context, document)
+            }
+            if (bmp != null) {
+                currentBitmap = bmp
+            }
+            isResolvingLocal = false
+        } else {
+            withContext(Dispatchers.IO) {
+                PdfThumbnailHelper.ensureCoverDownloadedAndSaved(context, document)
+            }
+        }
+    }
 
     LiquidGlassCard(
         modifier = modifier
@@ -365,7 +389,6 @@ fun DocumentCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            var coverLoadFailed by remember(document.id, imageSource) { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .size(54.dp, 70.dp)
@@ -378,31 +401,58 @@ fun DocumentCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (imageSource != null && !coverLoadFailed) {
-                    AsyncImage(
-                        model = imageSource,
-                        contentDescription = "Aperçu ${document.title}",
-                        contentScale = ContentScale.Crop,
-                        onError = { coverLoadFailed = true },
-                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
-                    )
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = "PDF",
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color(0xFFDC2626)
+                val activeBmp = currentBitmap
+                when {
+                    activeBmp != null -> {
+                        Image(
+                            bitmap = activeBmp.asImageBitmap(),
+                            contentDescription = "Aperçu ${document.title}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
                         )
-                        Icon(
-                            imageVector = Icons.Filled.PictureAsPdf,
-                            contentDescription = null,
-                            tint = Color(0xFFDC2626),
-                            modifier = Modifier.size(16.dp)
+                    }
+                    directCoilCoverUrl != null && !coverLoadFailed -> {
+                        val request = remember(document.id, directCoilCoverUrl) {
+                            coil.request.ImageRequest.Builder(context)
+                                .data(directCoilCoverUrl)
+                                .memoryCacheKey("cover_${document.id.trim()}")
+                                .diskCacheKey("cover_${document.id.trim()}")
+                                .crossfade(160)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = "Aperçu ${document.title}",
+                            contentScale = ContentScale.Crop,
+                            onError = { coverLoadFailed = true },
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
                         )
+                    }
+                    isResolvingLocal -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(rememberShimmerBrush(isDark))
+                        )
+                    }
+                    else -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "PDF",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color(0xFFDC2626)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.PictureAsPdf,
+                                contentDescription = null,
+                                tint = Color(0xFFDC2626),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }

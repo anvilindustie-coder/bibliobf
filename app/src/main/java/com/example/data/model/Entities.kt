@@ -25,12 +25,7 @@ data class UserEntity(
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val firstName: String
-        get() {
-            val trimmed = fullName.trim()
-            if (trimmed.isEmpty()) return "Élève"
-            val firstWord = trimmed.split(Regex("\\s+")).firstOrNull() ?: "Élève"
-            return firstWord.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        }
+        get() = com.example.util.BurkinabeNameParser.extractFirstName(fullName)
 }
 
 @Entity(

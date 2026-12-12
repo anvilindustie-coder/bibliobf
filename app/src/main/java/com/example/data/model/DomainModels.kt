@@ -154,10 +154,9 @@ object EducationTaxonomy {
     val GRADE_LEVELS = listOf(
         "6e", "5e", "4e", "3e",
         "2nde A", "2nde C", "2nde Technique", "2nde AB3",
-        "1ère A", "1ère D", "1ère C", "1ère F1", "1ère F2", "1ère F3", "1ère F4", "1ère G1", "1ère G2", "1ère Technique",
-        "Terminale A", "Terminale D", "Terminale C", "Terminale F1", "Terminale F2", "Terminale F3", "Terminale F4", "Terminale G1", "Terminale G2", "Terminale Technique",
-        "BAC Général",
-        "BEP 1", "BEP 2", "BEP 3",
+        "1ère A", "1ère C", "1ère D", "1ère F1", "1ère F2", "1ère F3", "1ère F4", "1ère G1", "1ère G2",
+        "Terminale A", "Terminale C", "Terminale D", "Terminale F1", "Terminale F2", "Terminale F3", "Terminale F4", "Terminale G1", "Terminale G2",
+        "BEP 1", "BEP 2",
         "CAP 1", "CAP 2", "CAP 3",
         "Bac Pro 1", "Bac Pro 2",
         "BTS 1", "BTS 2", "Licence"

@@ -28,8 +28,72 @@ object PdfThumbnailHelper {
     private const val TAG = "PdfThumbnailHelper"
     private const val THUMB_WIDTH = 400
 
-    // Cache mémoire pour affichage instantané sans relecture disque
-    private val memoryCache = LruCache<String, Bitmap>(30)
+    // Cache mémoire pour affichage instantané sans relecture disque ni flash Coil
+    private val memoryCache = LruCache<String, Bitmap>(48)
+    private val failedCoverTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val FAILED_COVER_RETRY_MS = 5L * 60L * 1000L
+
+    private fun writeBytesAtomically(targetFile: File, bytes: ByteArray): Boolean {
+        return try {
+            val parent = targetFile.parentFile
+            if (parent != null && !parent.exists()) parent.mkdirs()
+            val tempFile = File(parent, "${targetFile.name}.${System.nanoTime()}.tmp")
+            FileOutputStream(tempFile).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            if (targetFile.exists()) targetFile.delete()
+            val renamed = tempFile.renameTo(targetFile)
+            if (!renamed) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            targetFile.exists() && targetFile.length() > 50
+        } catch (e: Throwable) {
+            Log.w(TAG, "writeBytesAtomically error: ${e.message}")
+            false
+        }
+    }
+
+    private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
+        if (bytes.size <= 50) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > THUMB_WIDTH * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun decodeBoundedBitmap(file: File): Bitmap? {
+        if (!file.exists() || !file.isFile || file.length() <= 50) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > THUMB_WIDTH * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private fun isValidImageBytes(bytes: ByteArray?): Boolean {
         if (bytes == null || bytes.size <= 50) return false
@@ -51,6 +115,7 @@ object PdfThumbnailHelper {
             val rawId = cleanId.removePrefix("doc_")
             memoryCache.remove(cleanId)
             memoryCache.remove(rawId)
+            failedCoverTimestamps.remove(cleanId)
             val candidates = listOf(
                 File(File(context.filesDir, "covers"), "cover_${cleanId}.webp"),
                 File(File(context.filesDir, "covers"), "cover_${rawId}.webp"),
@@ -114,27 +179,18 @@ object PdfThumbnailHelper {
             if (!cacheDir.exists()) cacheDir.mkdirs()
             val cacheFile = File(cacheDir, "thumb_${cleanId}.webp")
 
-            FileOutputStream(permanentFile).use { out ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
-                } else {
-                    @Suppress("DEPRECATION")
-                    bitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
-                }
-                out.flush()
+            val out = ByteArrayOutputStream()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
+            } else {
+                @Suppress("DEPRECATION")
+                bitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
             }
+            val bytes = out.toByteArray()
+            if (bytes.size <= 50) return null
 
-            try {
-                FileOutputStream(cacheFile).use { out ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        bitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
-                    }
-                    out.flush()
-                }
-            } catch (_: Exception) {}
+            writeBytesAtomically(permanentFile, bytes)
+            runCatching { writeBytesAtomically(cacheFile, bytes) }
 
             if (permanentFile.exists() && permanentFile.length() > 50) permanentFile else null
         } catch (e: Exception) {
@@ -153,6 +209,32 @@ object PdfThumbnailHelper {
     }
 
     /**
+     * Charge le Bitmap directement depuis le cache mémoire / disque ou le résout sans scintillement.
+     */
+    suspend fun loadCoverBitmapOrCreate(context: Context, doc: DocumentEntity): Bitmap? = withContext(Dispatchers.IO) {
+        val cleanId = doc.id.trim()
+        getFromMemory(cleanId)?.let { return@withContext it }
+
+        val localFile = getLocalCoverFile(context, cleanId)
+        if (localFile != null) {
+            decodeBoundedBitmap(localFile)?.let { bmp ->
+                putInMemory(cleanId, bmp)
+                return@withContext bmp
+            }
+        }
+
+        val resolved = ensureCoverDownloadedAndSaved(context, doc)
+        getFromMemory(cleanId)?.let { return@withContext it }
+        if (resolved != null && resolved.exists()) {
+            decodeBoundedBitmap(resolved)?.let { bmp ->
+                putInMemory(cleanId, bmp)
+                return@withContext bmp
+            }
+        }
+        null
+    }
+
+    /**
      * Télécharge la couverture distante ou l'extrait du PDF local pour garantir sa présence hors-ligne.
      */
     suspend fun ensureCoverDownloadedAndSaved(context: Context, doc: DocumentEntity): File? = withContext(Dispatchers.IO) {
@@ -161,19 +243,30 @@ object PdfThumbnailHelper {
         // 1. Déjà existant localement ?
         val existing = getLocalCoverFile(context, docId)
         if (existing != null && existing.exists() && existing.length() > 50) {
+            if (getFromMemory(docId) == null) {
+                decodeBoundedBitmap(existing)?.let { putInMemory(docId, it) }
+            }
             return@withContext existing
         }
 
+        val lastFailAt = failedCoverTimestamps[docId] ?: 0L
+        if (lastFailAt > 0L && (System.currentTimeMillis() - lastFailAt) < FAILED_COVER_RETRY_MS) {
+            return@withContext null
+        }
+
         if (!activeGenerations.add(docId)) {
-            // Déjà en cours de traitement par une autre coroutine
             return@withContext existing ?: getLocalCoverFile(context, docId)
         }
 
         try {
             return@withContext renderSemaphore.withPermit {
-                // Re-check after acquiring permit
                 getLocalCoverFile(context, docId)?.let { cached ->
-                    if (cached.exists() && cached.length() > 50) return@withPermit cached
+                    if (cached.exists() && cached.length() > 50) {
+                        if (getFromMemory(docId) == null) {
+                            decodeBoundedBitmap(cached)?.let { putInMemory(docId, it) }
+                        }
+                        return@withPermit cached
+                    }
                 }
 
                 // 2. Si URL/chemin de couverture disponible
@@ -184,11 +277,10 @@ object PdfThumbnailHelper {
                             val b64 = coverUrl.substringAfter("base64,")
                             val bytes = Base64.decode(b64, Base64.DEFAULT)
                             if (isValidImageBytes(bytes)) {
-                                val permanentDir = File(context.filesDir, "covers")
-                                if (!permanentDir.exists()) permanentDir.mkdirs()
-                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
-                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
-                                if (permanentFile.exists() && permanentFile.length() > 50) {
+                                decodeBoundedBitmap(bytes)?.let { putInMemory(docId, it) }
+                                val permanentFile = File(File(context.filesDir, "covers"), "cover_${docId}.webp")
+                                if (writeBytesAtomically(permanentFile, bytes)) {
+                                    failedCoverTimestamps.remove(docId)
                                     return@withPermit permanentFile
                                 }
                             }
@@ -199,11 +291,10 @@ object PdfThumbnailHelper {
                         try {
                             val bytes = FirebaseService(context).downloadStorageBytes(coverUrl)
                             if (isValidImageBytes(bytes) && bytes != null) {
-                                val permanentDir = File(context.filesDir, "covers")
-                                if (!permanentDir.exists()) permanentDir.mkdirs()
-                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
-                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
-                                if (permanentFile.exists() && permanentFile.length() > 50) {
+                                decodeBoundedBitmap(bytes)?.let { putInMemory(docId, it) }
+                                val permanentFile = File(File(context.filesDir, "covers"), "cover_${docId}.webp")
+                                if (writeBytesAtomically(permanentFile, bytes)) {
+                                    failedCoverTimestamps.remove(docId)
                                     return@withPermit permanentFile
                                 }
                             }
@@ -213,6 +304,8 @@ object PdfThumbnailHelper {
                     } else if (!coverUrl.startsWith("http", ignoreCase = true)) {
                         val localCover = File(coverUrl)
                         if (localCover.exists() && localCover.length() > 50) {
+                            decodeBoundedBitmap(localCover)?.let { putInMemory(docId, it) }
+                            failedCoverTimestamps.remove(docId)
                             return@withPermit localCover
                         }
                     } else {
@@ -223,11 +316,10 @@ object PdfThumbnailHelper {
                                 maxBytes = MAX_COVER_IMAGE_BYTES
                             )
                             if (isValidImageBytes(bytes) && bytes != null) {
-                                val permanentDir = File(context.filesDir, "covers")
-                                if (!permanentDir.exists()) permanentDir.mkdirs()
-                                val permanentFile = File(permanentDir, "cover_${docId}.webp")
-                                FileOutputStream(permanentFile).use { it.write(bytes); it.flush() }
-                                if (permanentFile.exists() && permanentFile.length() > 50) {
+                                decodeBoundedBitmap(bytes)?.let { putInMemory(docId, it) }
+                                val permanentFile = File(File(context.filesDir, "covers"), "cover_${docId}.webp")
+                                if (writeBytesAtomically(permanentFile, bytes)) {
+                                    failedCoverTimestamps.remove(docId)
                                     return@withPermit permanentFile
                                 }
                             } else if (deadCoverReported.add(docId)) {
@@ -259,14 +351,17 @@ object PdfThumbnailHelper {
                     }
                 }
 
-                // 3. Extraction légère uniquement depuis le fichier PDF déjà présent sur l'appareil (jamais de téléchargement PDF complet en navigation)
+                // 3. Extraction légère uniquement depuis le fichier PDF déjà présent sur l'appareil
                 val localPdf = PdfStorageManager.getLocalFile(context, docId)
                 if (localPdf != null && localPdf.exists() && localPdf.isFile && localPdf.length() > 100) {
                     val generatedFile = saveThumbnailFromPdfFile(context, docId, localPdf)
-                    if (generatedFile != null && generatedFile.exists()) return@withPermit generatedFile
+                    if (generatedFile != null && generatedFile.exists()) {
+                        failedCoverTimestamps.remove(docId)
+                        return@withPermit generatedFile
+                    }
                 }
 
-                // 5. Fallback pour les documents scannés : utiliser la 1ère image de imageUrisJson
+                // 4. Fallback pour les documents scannés : utiliser la 1ère image de imageUrisJson
                 val rawScanJson = doc.imageUrisJson?.trim().orEmpty()
                 if (rawScanJson.startsWith("[")) {
                     val firstScanRef = try {
@@ -280,19 +375,27 @@ object PdfThumbnailHelper {
                     if (!firstScanRef.isNullOrBlank()) {
                         val mediaFile = resolveRemoteMediaToFile(context, firstScanRef)
                         if (mediaFile != null && mediaFile.exists()) {
-                            val bmp = BitmapFactory.decodeFile(mediaFile.absolutePath)
+                            val bmp = decodeBoundedBitmap(mediaFile)
                             if (bmp != null) {
                                 val saved = saveBitmapToLocalCovers(context, docId, bmp)
-                                if (saved != null && saved.exists()) return@withPermit saved
+                                if (saved != null && saved.exists()) {
+                                    failedCoverTimestamps.remove(docId)
+                                    return@withPermit saved
+                                }
                             }
                         }
                     }
                 }
 
-                getLocalCoverFile(context, docId)
+                val finalExisting = getLocalCoverFile(context, docId)
+                if (finalExisting == null) {
+                    failedCoverTimestamps[docId] = System.currentTimeMillis()
+                }
+                finalExisting
             }
         } catch (e: Throwable) {
             Log.w(TAG, "ensureCoverDownloadedAndSaved safe error: ${e.message}")
+            failedCoverTimestamps[docId] = System.currentTimeMillis()
             return@withContext getLocalCoverFile(context, docId)
         } finally {
             activeGenerations.remove(docId)

@@ -62,6 +62,7 @@ import com.example.ui.components.FulfilledDocumentDialog
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.RewardPopupType
 import com.example.ui.components.SecretQuestionSetupDialog
+import com.example.ui.components.SkeletonBookCoverCard
 import com.example.ui.components.SkeletonHomeScreen
 import com.example.ui.components.WelcomeBackDialog
 import com.example.ui.screens.notifications.NotificationsTrayModal
@@ -1327,6 +1328,25 @@ fun HomeScreen(
                                         }
                                     }
                                 }
+                            } else if (state.isDocumentsLoading || (state.isOnline && state.totalAvailableDocsCount == 0)) {
+                                // Squelette partiel uniquement sur la grille des documents (le haut reste affiché)
+                                items(3, key = { idx -> "home_doc_skeleton_row_$idx" }) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        SkeletonBookCoverCard(
+                                            isDark = isDark,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        SkeletonBookCoverCard(
+                                            isDark = isDark,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             } else {
                                 item(key = "home_empty_tab_card") {
                                     Surface(
@@ -1343,48 +1363,27 @@ fun HomeScreen(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 18.dp, vertical = 20.dp),
+                                                .padding(horizontal = 18.dp, vertical = 18.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Filled.AutoStories,
+                                                imageVector = if (state.isOnline) Icons.Filled.AutoStories else Icons.Filled.CloudOff,
                                                 contentDescription = null,
                                                 tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                modifier = Modifier.size(30.dp)
+                                                modifier = Modifier.size(28.dp)
                                             )
                                             Spacer(modifier = Modifier.height(8.dp))
                                             Text(
-                                                text = "Aucun document affiché ici pour l'instant",
+                                                text = if (state.isOnline) {
+                                                    "Aucun document dans cette catégorie"
+                                                } else {
+                                                    "Aucun document enregistré hors-ligne"
+                                                },
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isDark) DarkTextPrimary else LightTextPrimary,
                                                 textAlign = TextAlign.Center
                                             )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = "Actualise le catalogue pour charger les ressources disponibles.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Spacer(modifier = Modifier.height(12.dp))
-                                            OutlinedButton(
-                                                onClick = { viewModel.refreshHomeContent() },
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Refresh,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Actualiser",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp
-                                                )
-                                            }
                                         }
                                     }
                                 }

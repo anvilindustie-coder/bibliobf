@@ -1,35 +1,34 @@
 package com.example.ui.screens.auth
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -37,7 +36,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -61,11 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.model.EducationTaxonomy
-import com.example.data.model.SchoolDirectory
 import com.example.data.model.UserEntity
 import com.example.data.repository.AuthRepository
-import com.example.data.repository.UserAlreadyExistsException
 import com.example.ui.theme.*
 import com.example.util.NetworkHelper
 import kotlinx.coroutines.delay
@@ -145,976 +140,615 @@ fun AuthScreen(
         .collectAsStateWithLifecycle(initialValue = NetworkHelper.isOnline(context))
 
     var isSignUp by remember { mutableStateOf(initialIsSignUp) }
-    var firstName by remember { mutableStateOf("") }
-    var lastName by remember { mutableStateOf("") }
-    var gradeLevel by remember { mutableStateOf("") }
-    var seriesOrOption by remember { mutableStateOf("") }
-    var city by remember { mutableStateOf("") }
-    var schoolName by remember { mutableStateOf("") }
+    var loginName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var isGradeDropdownExpanded by remember { mutableStateOf(false) }
-    var isSeriesDropdownExpanded by remember { mutableStateOf(false) }
-    var isCityDropdownExpanded by remember { mutableStateOf(false) }
-    var isSchoolDropdownExpanded by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var loadingStatusText by remember { mutableStateOf("") }
     val isDark = ThemeState.isDarkMode
+
     val formBlurRadius by animateDpAsState(
         targetValue = if (isLoading) 10.dp else 0.dp,
         animationSpec = tween(250),
         label = "auth_form_blur"
     )
-
-    val gradeLevels = EducationTaxonomy.GRADE_LEVELS
-    val cities = SchoolDirectory.CITIES
-
-    val filteredSchools = remember(schoolName, city) {
-        SchoolDirectory.searchSchools(schoolName, city)
-    }
     val scrollState = rememberScrollState()
-    val lastNameFocusRequester = remember { FocusRequester() }
-    val schoolFocusRequester = remember { FocusRequester() }
     val passwordFocusRequester = remember { FocusRequester() }
     val fieldColors = authFieldColors(isDark)
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    focusManager.clearFocus()
-                    keyboardController?.hide()
+    AnimatedContent(
+        targetState = isSignUp,
+        transitionSpec = {
+            fadeIn(tween(260)) togetherWith fadeOut(tween(200))
+        },
+        label = "auth_mode_transition"
+    ) { signUpMode ->
+        if (signUpMode) {
+            SignUpWizard(
+                authRepository = authRepository,
+                isDark = isDark,
+                isOnline = isOnline,
+                onSwitchToLogin = { prefillName, msg ->
+                    if (prefillName.isNotBlank()) loginName = prefillName
+                    password = ""
+                    infoMessage = msg
+                    errorMessage = null
+                    isSignUp = false
                 },
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 520.dp)
-                    .blur(formBlurRadius)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .testTag("screen_auth"),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Header Bar (pinned cleanly below status bar so scroll/IME never clips it)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .testTag("btn_auth_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Retour",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = SlateBluePrimary.copy(alpha = 0.1f),
-                        border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.25f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Burkina Faso",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SlateBluePrimary,
-                                maxLines = 1
-                            )
-                        }
-                    }
+                onNavigateBack = onNavigateBack,
+                onCompleted = { user ->
+                    onAuthSuccess(true, user.role == "ADMIN")
                 }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(scrollState)
-                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-
-            // Clean Brand Header
+            )
+        } else {
             Surface(
-                modifier = Modifier.size(64.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
-                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
-                shadowElevation = 4.dp
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.icone_biblio_bf),
-                        contentDescription = "Logo BiblioBF",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = if (isSignUp) "Créer un compte scolaire" else "Connexion à BiblioBF",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-
-            Text(
-                text = if (isSignUp)
-                    "Accédez aux cours, annales d'examens nationaux et résumés conformes aux programmes"
-                else
-                    "Entrez vos identifiants pour retrouver vos cours et vos lectures",
-                fontSize = 12.5.sp,
-                color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                lineHeight = 17.sp
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Switcher Tabs
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
-                border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x15007AFF))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                isSignUp = false
-                                errorMessage = null
-                                infoMessage = null
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (!isSignUp) SlateBluePrimary else Color.Transparent
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
                         ) {
-                            Text(
-                                text = "Se connecter",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (!isSignUp) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary)
-                            )
-                        }
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                isSignUp = true
-                                errorMessage = null
-                                infoMessage = null
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSignUp) SlateBluePrimary else Color.Transparent
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "S'inscrire",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (isSignUp) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Internet Connectivity Status Banner
-            if (!isOnline) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 14.dp)
-                        .testTag("banner_auth_offline"),
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFFEF4444).copy(alpha = 0.12f),
-                    border = BorderStroke(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.45f))
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        },
+                    contentAlignment = Alignment.TopCenter
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 520.dp)
+                            .blur(formBlurRadius)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .testTag("screen_auth"),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(
+                        // Header Bar
+                        Row(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEF4444).copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.WifiOff,
-                                contentDescription = "Aucune connexion Internet",
-                                tint = Color(0xFFEF4444),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Hors-ligne ou signal très faible",
-                                color = Color(0xFFEF4444),
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (isSignUp)
-                                    "Une connexion Internet (même faible) est nécessaire pour créer un nouveau compte scolaire."
-                                else
-                                    "Connexion absente ou instable. Un compte déjà enregistré sur cet appareil reste accessible hors-ligne.",
-                                color = if (isDark) Color(0xFFFCA5A5) else Color(0xFF991B1B),
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Form Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isDark) Color(0xFF1E293B) else Color.White
-                ),
-                border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x15007AFF)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp)
-                ) {
-                    // Prénom (Placé en premier)
-                    OutlinedTextField(
-                        value = firstName,
-                        onValueChange = {
-                            firstName = it
-                            errorMessage = null
-                        },
-                        label = { Text("Prénom") },
-                        placeholder = { Text("Ex : Mohamed") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Person, contentDescription = null, tint = SlateBluePrimary)
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Next
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onNext = { lastNameFocusRequester.requestFocus() }
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .bringFieldIntoViewOnFocus()
-                            .testTag("input_auth_firstname"),
-                        colors = fieldColors
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Nom de famille (Placé à part)
-                    OutlinedTextField(
-                        value = lastName,
-                        onValueChange = {
-                            lastName = it
-                            errorMessage = null
-                        },
-                        label = { Text("Nom de famille") },
-                        placeholder = { Text("Ex : Sawadogo") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Badge, contentDescription = null, tint = SlateBluePrimary)
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
-                            imeAction = ImeAction.Next
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onNext = {
-                                if (isSignUp) {
-                                    schoolFocusRequester.requestFocus()
-                                } else {
-                                    passwordFocusRequester.requestFocus()
-                                }
-                            }
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(lastNameFocusRequester)
-                            .bringFieldIntoViewOnFocus()
-                            .testTag("input_auth_lastname"),
-                        colors = fieldColors
-                    )
-
-                    // Inscription: Classe & Établissement
-                    if (isSignUp) {
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Classe Dropdown
-                        ExposedDropdownMenuBox(
-                            expanded = isGradeDropdownExpanded,
-                            onExpandedChange = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                isGradeDropdownExpanded = !isGradeDropdownExpanded
-                            }
-                        ) {
-                            OutlinedTextField(
-                                value = gradeLevel,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Classe *") },
-                                placeholder = { Text("Sélectionnez votre classe") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isGradeDropdownExpanded) },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.School, contentDescription = null, tint = SlateBluePrimary)
-                                },
-                                shape = RoundedCornerShape(12.dp),
+                            IconButton(
+                                onClick = onNavigateBack,
                                 modifier = Modifier
-                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                    .fillMaxWidth()
-                                    .testTag("dropdown_auth_grade"),
-                                colors = fieldColors
-                            )
-
-                            ExposedDropdownMenu(
-                                expanded = isGradeDropdownExpanded,
-                                onDismissRequest = { isGradeDropdownExpanded = false }
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("btn_auth_back")
                             ) {
-                                gradeLevels.forEach { grade ->
-                                    DropdownMenuItem(
-                                        text = { Text(grade, fontWeight = FontWeight.Medium) },
-                                        onClick = {
-                                            gradeLevel = grade
-                                            seriesOrOption = EducationTaxonomy.inferDefaultSeriesForGrade(grade)
-                                            isGradeDropdownExpanded = false
-                                            focusManager.clearFocus()
-                                            keyboardController?.hide()
-                                        }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Retour",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SlateBluePrimary.copy(alpha = 0.1f),
+                                border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.25f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Burkina Faso",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SlateBluePrimary,
+                                        maxLines = 1
                                     )
                                 }
                             }
                         }
 
-                        // Série / Option (adaptée à la classe choisie : Bac Pro 1, Bac Pro 2, BEP, Technique, Général)
-                        if (gradeLevel.isNotBlank()) {
-                            val availableSeries = remember(gradeLevel) {
-                                EducationTaxonomy.getSeriesOptionsForGrade(gradeLevel)
-                            }
-                            if (availableSeries.size > 1 || seriesOrOption.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                                ExposedDropdownMenuBox(
-                                    expanded = isSeriesDropdownExpanded,
-                                    onExpandedChange = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        isSeriesDropdownExpanded = !isSeriesDropdownExpanded
-                                    }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(scrollState)
+                                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            // Brand Header
+                            Surface(
+                                modifier = Modifier.size(64.dp),
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
+                                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
+                                shadowElevation = 4.dp
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(6.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    OutlinedTextField(
-                                        value = seriesOrOption.ifBlank { availableSeries.firstOrNull() ?: "Enseignement Général" },
-                                        onValueChange = {},
-                                        readOnly = true,
-                                        label = { Text("Série / Option *") },
-                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSeriesDropdownExpanded) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Tune, contentDescription = null, tint = SlateBluePrimary)
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        singleLine = true,
-                                        modifier = Modifier
-                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                            .fillMaxWidth()
-                                            .testTag("dropdown_auth_series"),
-                                        colors = fieldColors
+                                    Image(
+                                        painter = painterResource(id = R.drawable.icone_biblio_bf),
+                                        contentDescription = "Logo BiblioBF",
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Fit
                                     )
+                                }
+                            }
 
-                                    ExposedDropdownMenu(
-                                        expanded = isSeriesDropdownExpanded,
-                                        onDismissRequest = { isSeriesDropdownExpanded = false }
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Text(
+                                text = "Connexion à BiblioBF",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+
+                            Text(
+                                text = "Entrez votre nom et votre mot de passe pour retrouver vos cours et lectures",
+                                fontSize = 12.5.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                                lineHeight = 17.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            // Mode Switcher
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
+                                border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x15007AFF))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                isSignUp = false
+                                                errorMessage = null
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                            },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = SlateBluePrimary
                                     ) {
-                                        availableSeries.forEach { opt ->
-                                            DropdownMenuItem(
-                                                text = { Text(opt, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
-                                                onClick = {
-                                                    seriesOrOption = opt
-                                                    isSeriesDropdownExpanded = false
-                                                    focusManager.clearFocus()
-                                                    keyboardController?.hide()
-                                                }
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Se connecter",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                isSignUp = true
+                                                errorMessage = null
+                                                infoMessage = null
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                            }
+                                            .testTag("tab_switch_signup"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.Transparent
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "S'inscrire",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
                                             )
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
-                        // Ville
-                        ExposedDropdownMenuBox(
-                            expanded = isCityDropdownExpanded,
-                            onExpandedChange = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                isCityDropdownExpanded = !isCityDropdownExpanded
-                            }
-                        ) {
-                            OutlinedTextField(
-                                value = city,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Ville *") },
-                                placeholder = { Text("Sélectionnez votre ville") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isCityDropdownExpanded) },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.LocationCity, contentDescription = null, tint = SlateBluePrimary)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                    .fillMaxWidth()
-                                    .testTag("dropdown_auth_city"),
-                                colors = fieldColors
-                            )
-
-                            ExposedDropdownMenu(
-                                expanded = isCityDropdownExpanded,
-                                onDismissRequest = { isCityDropdownExpanded = false }
-                            ) {
-                                cities.forEach { c ->
-                                    DropdownMenuItem(
-                                        text = { Text(c, fontWeight = FontWeight.Medium) },
-                                        onClick = {
-                                            city = c
-                                            isCityDropdownExpanded = false
-                                            focusManager.clearFocus()
-                                            keyboardController?.hide()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Établissement scolaire (suggestions intégrées sous la case pour garder le clavier et la saisie visibles)
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = schoolName,
-                                onValueChange = {
-                                    schoolName = it
-                                    errorMessage = null
-                                    isSchoolDropdownExpanded = true
-                                },
-                                label = { Text("Établissement scolaire *") },
-                                placeholder = { Text("Ex : Nom de votre établissement") },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.Apartment, contentDescription = null, tint = SlateBluePrimary)
-                                },
-                                trailingIcon = {
-                                    IconButton(
-                                        onClick = { isSchoolDropdownExpanded = !isSchoolDropdownExpanded }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isSchoolDropdownExpanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown,
-                                            contentDescription = "Afficher les suggestions d'établissements"
-                                        )
-                                    }
-                                },
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Words,
-                                    imeAction = ImeAction.Next
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onNext = {
-                                        isSchoolDropdownExpanded = false
-                                        passwordFocusRequester.requestFocus()
-                                    }
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(schoolFocusRequester)
-                                    .onFocusChanged { focusState ->
-                                        if (focusState.isFocused) {
-                                            isSchoolDropdownExpanded = true
-                                        } else {
-                                            isSchoolDropdownExpanded = false
-                                        }
-                                    }
-                                    .bringFieldIntoViewOnFocus(extraBottomDp = if (isSchoolDropdownExpanded) 190.dp else 112.dp)
-                                    .testTag("input_auth_school"),
-                                colors = fieldColors
-                            )
-
-                            AnimatedVisibility(visible = isSchoolDropdownExpanded && filteredSchools.isNotEmpty()) {
+                            if (!isOnline) {
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 6.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC),
-                                    border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.35f)),
-                                    shadowElevation = 2.dp
+                                        .padding(bottom = 14.dp)
+                                        .testTag("banner_auth_offline"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color(0xFFEF4444).copy(alpha = 0.12f),
+                                    border = BorderStroke(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.45f))
                                 ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        filteredSchools.take(5).forEachIndexed { idx, school ->
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFEF4444).copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.WifiOff,
+                                                contentDescription = "Aucune connexion Internet",
+                                                tint = Color(0xFFEF4444),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Hors-ligne ou signal très faible",
+                                                color = Color(0xFFEF4444),
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "Connexion absente ou instable. Un compte déjà enregistré sur cet appareil reste accessible hors-ligne.",
+                                                color = if (isDark) Color(0xFFFCA5A5) else Color(0xFF991B1B),
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isDark) Color(0xFF1E293B) else Color.White
+                                ),
+                                border = BorderStroke(1.dp, if (isDark) Color(0x3338BDF8) else Color(0x15007AFF)),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(18.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = loginName,
+                                        onValueChange = {
+                                            loginName = it
+                                            errorMessage = null
+                                        },
+                                        label = { Text("Nom complet ou identifiant") },
+                                        placeholder = { Text("Ex : Mohamed Sawadogo") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Person, contentDescription = null, tint = SlateBluePrimary)
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.Words,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { passwordFocusRequester.requestFocus() }
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .bringFieldIntoViewOnFocus()
+                                            .testTag("input_auth_fullname"),
+                                        colors = fieldColors
+                                    )
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    OutlinedTextField(
+                                        value = password,
+                                        onValueChange = {
+                                            password = it
+                                            errorMessage = null
+                                        },
+                                        label = { Text("Mot de passe") },
+                                        placeholder = { Text("Votre mot de passe") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Lock, contentDescription = null, tint = SlateBluePrimary)
+                                        },
+                                        trailingIcon = {
+                                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                                Icon(
+                                                    imageVector = if (passwordVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                                    contentDescription = "Afficher mot de passe"
+                                                )
+                                            }
+                                        },
+                                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Password,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = {
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                            }
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(passwordFocusRequester)
+                                            .bringFieldIntoViewOnFocus(extraBottomDp = 128.dp)
+                                            .testTag("input_auth_password"),
+                                        colors = fieldColors
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = { showForgotPasswordDialog = true },
+                                            modifier = Modifier.testTag("btn_auth_forgot_password"),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.HelpOutline,
+                                                contentDescription = null,
+                                                tint = SlateBluePrimary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Mot de passe oublié ?",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SlateBluePrimary
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(visible = infoMessage != null) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 10.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = BibliobfGreen.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.3f))
+                                        ) {
                                             Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable {
-                                                        schoolName = school
-                                                        isSchoolDropdownExpanded = false
-                                                        passwordFocusRequester.requestFocus()
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                                modifier = Modifier.padding(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Apartment,
-                                                    contentDescription = null,
-                                                    tint = SlateBluePrimary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
+                                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = BibliobfGreen, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
-                                                    text = school,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            if (idx < filteredSchools.take(5).lastIndex) {
-                                                HorizontalDivider(
-                                                    color = if (isDark) DarkGlassBorder else LightGlassBorder
+                                                    text = infoMessage ?: "",
+                                                    color = BibliobfGreen,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Mot de passe
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = {
-                            password = it
-                            errorMessage = null
-                        },
-                        label = { Text("Mot de passe") },
-                        placeholder = { Text("Au moins 4 caractères") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Lock, contentDescription = null, tint = SlateBluePrimary)
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                Icon(
-                                    imageVector = if (passwordVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                                    contentDescription = "Afficher mot de passe"
-                                )
-                            }
-                        },
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                            }
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(passwordFocusRequester)
-                            .bringFieldIntoViewOnFocus(extraBottomDp = 128.dp)
-                            .testTag("input_auth_password"),
-                        colors = fieldColors
-                    )
-
-                    if (!isSignUp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = { showForgotPasswordDialog = true },
-                                modifier = Modifier.testTag("btn_auth_forgot_password"),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.HelpOutline,
-                                    contentDescription = null,
-                                    tint = SlateBluePrimary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Mot de passe oublié ?",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SlateBluePrimary
-                                )
-                            }
-                        }
-                    }
-
-                    // Info Message (e.g. Redirect from Sign Up)
-                    AnimatedVisibility(visible = infoMessage != null) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            color = BibliobfGreen.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.3f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = BibliobfGreen, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = infoMessage ?: "",
-                                    color = BibliobfGreen,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    // Error Message
-                    AnimatedVisibility(visible = errorMessage != null) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            color = BibliobfRed.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, BibliobfRed.copy(alpha = 0.3f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = errorMessage ?: "",
-                                    color = BibliobfRed,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    // Submit Button
-                    Button(
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            val candidateName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
-                            val isSpecialPrivilege = authRepository.checkAdminCredentials(candidateName, password)
-
-                            if (isSignUp) {
-                                if (!isOnline) {
-                                    errorMessage = "Une connexion Internet est requise pour s'inscrire."
-                                    return@Button
-                                }
-                                if (firstName.isBlank()) {
-                                    errorMessage = "Veuillez entrer votre prénom."
-                                    return@Button
-                                }
-                                if (lastName.isBlank()) {
-                                    errorMessage = "Veuillez entrer votre nom de famille."
-                                    return@Button
-                                }
-                                if (gradeLevel.isBlank()) {
-                                    errorMessage = "Veuillez choisir votre classe."
-                                    return@Button
-                                }
-                                if (city.isBlank()) {
-                                    errorMessage = "Veuillez choisir votre ville."
-                                    return@Button
-                                }
-                                if (schoolName.isBlank()) {
-                                    errorMessage = "Veuillez indiquer ou choisir votre établissement scolaire."
-                                    return@Button
-                                }
-                            } else {
-                                if (firstName.isBlank() && lastName.isBlank()) {
-                                    errorMessage = "Veuillez entrer votre prénom ou identifiant."
-                                    return@Button
-                                }
-                            }
-                            if (password.isBlank()) {
-                                errorMessage = "Veuillez entrer votre mot de passe."
-                                return@Button
-                            }
-
-                            val fullName = candidateName
-
-                            isLoading = true
-                            loadingStatusText = if (isSignUp) {
-                                "Création de votre compte scolaire..."
-                            } else {
-                                "Connexion à votre espace BiblioBF..."
-                            }
-                            errorMessage = null
-                            infoMessage = null
-
-                            coroutineScope.launch {
-                                val startedAt = System.currentTimeMillis()
-                                val result = if (isSignUp) {
-                                    authRepository.signUpSimple(
-                                        fullName = fullName,
-                                        gradeLevel = gradeLevel,
-                                        schoolName = schoolName.trim(),
-                                        password = password,
-                                        city = city,
-                                        seriesOrOption = seriesOrOption,
-                                        secretQuestion = "",
-                                        secretAnswer = ""
-                                    )
-                                } else {
-                                    authRepository.signInSimple(
-                                        fullName = fullName,
-                                        password = password
-                                    )
-                                }
-
-                                val elapsed = System.currentTimeMillis() - startedAt
-                                val minLoadingDurationMs = 1500L
-                                if (elapsed < minLoadingDurationMs) {
-                                    if (result.isSuccess) {
-                                        loadingStatusText = if (isSignUp) {
-                                            "Préparation de vos ressources..."
-                                        } else {
-                                            "Restauration de votre progression..."
+                                    AnimatedVisibility(visible = errorMessage != null) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 10.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = BibliobfRed.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, BibliobfRed.copy(alpha = 0.3f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = errorMessage ?: "",
+                                                    color = BibliobfRed,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
                                         }
                                     }
-                                    delay(minLoadingDurationMs - elapsed)
-                                }
 
-                                isLoading = false
-                                result.fold(
-                                    onSuccess = { user ->
-                                        onAuthSuccess(true, user.role == "ADMIN")
-                                    },
-                                    onFailure = { error ->
-                                        if (error is UserAlreadyExistsException) {
-                                            isSignUp = false
-                                            val parts = error.fullName.trim().split(Regex("\\s+"))
-                                            firstName = parts.firstOrNull() ?: error.fullName
-                                            lastName = if (parts.size > 1) parts.drop(1).joinToString(" ") else ""
-                                            password = ""
-                                            infoMessage = error.message
+                                    Spacer(modifier = Modifier.height(18.dp))
+
+                                    Button(
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            val candidateName = loginName.trim().replace(Regex("\\s+"), " ")
+                                            if (candidateName.isBlank()) {
+                                                errorMessage = "Veuillez entrer votre nom ou identifiant."
+                                                return@Button
+                                            }
+                                            if (password.isBlank()) {
+                                                errorMessage = "Veuillez entrer votre mot de passe."
+                                                return@Button
+                                            }
+
+                                            // Trigger admin check cleanly inside AuthRepository flow
+                                            authRepository.checkAdminCredentials(candidateName, password)
+
+                                            isLoading = true
+                                            loadingStatusText = "Connexion à votre espace BiblioBF..."
                                             errorMessage = null
-                                        } else {
-                                            errorMessage = error.message ?: "Une erreur est survenue."
                                             infoMessage = null
+
+                                            coroutineScope.launch {
+                                                val startedAt = System.currentTimeMillis()
+                                                val result = authRepository.signInSimple(
+                                                    fullName = candidateName,
+                                                    password = password
+                                                )
+
+                                                val elapsed = System.currentTimeMillis() - startedAt
+                                                val minLoadingDurationMs = 1500L
+                                                if (elapsed < minLoadingDurationMs) {
+                                                    if (result.isSuccess) {
+                                                        loadingStatusText = "Restauration de votre progression..."
+                                                    }
+                                                    delay(minLoadingDurationMs - elapsed)
+                                                }
+
+                                                isLoading = false
+                                                result.fold(
+                                                    onSuccess = { user ->
+                                                        onAuthSuccess(true, user.role == "ADMIN")
+                                                    },
+                                                    onFailure = { error ->
+                                                        errorMessage = error.message ?: "Identifiant ou mot de passe incorrect."
+                                                        infoMessage = null
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        enabled = !isLoading,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .testTag("btn_auth_submit"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = SlateBluePrimary
+                                        )
+                                    ) {
+                                        if (isLoading) {
+                                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Connexion en cours...",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Se connecter",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.sp,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
-                                )
+                                }
                             }
-                        },
-                        enabled = !isLoading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .testTag("btn_auth_submit"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SlateBluePrimary
-                        )
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
                             Text(
-                                text = if (isSignUp) "Création du compte..." else "Connexion en cours...",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
-                            Text(
-                                text = if (isSignUp) "Créer mon compte scolaire" else "Se connecter",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "BiblioBF • Éducation & Numérique au Burkina Faso",
+                                fontSize = 11.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary
                             )
                         }
                     }
-                }
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Footer
-            Text(
-                text = "BiblioBF • Éducation & Numérique au Burkina Faso",
-                fontSize = 11.sp,
-                color = if (isDark) DarkTextSecondary else LightTextSecondary
-            )
-                }
-            }
-
-            // Smooth frosted loading overlay for signup & login (~1.5s)
-            AnimatedVisibility(
-                visible = isLoading,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(180)),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (isDark) Color(0x99020617) else Color(0x88F8FAFC)
-                        )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
-                        .testTag("auth_loading_overlay"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (isDark) Color(0xFF0F172A) else Color.White,
-                        border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
-                        shadowElevation = 14.dp,
-                        modifier = Modifier
-                            .fillMaxWidth(0.82f)
-                            .widthIn(max = 320.dp)
+                    AnimatedVisibility(
+                        visible = isLoading,
+                        enter = fadeIn(tween(220)),
+                        exit = fadeOut(tween(180)),
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    if (isDark) Color(0x99020617) else Color(0x88F8FAFC)
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {}
+                                )
+                                .testTag("auth_loading_overlay"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(
-                                color = SlateBluePrimary,
-                                trackColor = SlateBluePrimary.copy(alpha = 0.16f),
-                                strokeWidth = 3.5.dp,
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Text(
-                                text = loadingStatusText.ifBlank {
-                                    if (isSignUp) "Création du compte..." else "Connexion en cours..."
-                                },
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                textAlign = TextAlign.Center
-                            )
-                            LinearProgressIndicator(
-                                color = SlateBluePrimary,
-                                trackColor = SlateBluePrimary.copy(alpha = 0.14f),
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = if (isDark) Color(0xFF0F172A) else Color.White,
+                                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
+                                shadowElevation = 14.dp,
                                 modifier = Modifier
-                                    .fillMaxWidth(0.75f)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                            )
+                                    .fillMaxWidth(0.82f)
+                                    .widthIn(max = 320.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = SlateBluePrimary,
+                                        trackColor = SlateBluePrimary.copy(alpha = 0.16f),
+                                        strokeWidth = 3.5.dp,
+                                        modifier = Modifier.size(40.dp)
+                                    )
+                                    Text(
+                                        text = loadingStatusText.ifBlank { "Connexion en cours..." },
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    LinearProgressIndicator(
+                                        color = SlateBluePrimary,
+                                        trackColor = SlateBluePrimary.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.75f)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-    }
+        }
     }
 
     if (showForgotPasswordDialog) {
-        val prefilledName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
         ForgotPasswordSecretDialog(
-            initialFullName = prefilledName,
+            initialFullName = loginName.trim(),
             authRepository = authRepository,
             isDark = isDark,
             onSuccess = { recoveredUser ->
@@ -1190,7 +824,7 @@ private fun ForgotPasswordSecretDialog(
             ) {
                 if (step == 1) {
                     Text(
-                        text = "Entrez votre prénom et votre nom complet tels que vous les avez utilisés à l'inscription.",
+                        text = "Entrez votre nom tel que vous l'avez saisi lors de l'inscription.",
                         fontSize = 12.5.sp,
                         color = if (isDark) DarkTextSecondary else LightTextSecondary,
                         lineHeight = 17.sp
@@ -1201,7 +835,7 @@ private fun ForgotPasswordSecretDialog(
                             fullNameInput = it
                             dialogError = null
                         },
-                        label = { Text("Prénom et Nom complet") },
+                        label = { Text("Nom complet") },
                         placeholder = { Text("Ex : Mohamed Sawadogo") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -1391,4 +1025,3 @@ private fun ForgotPasswordSecretDialog(
         }
     )
 }
-

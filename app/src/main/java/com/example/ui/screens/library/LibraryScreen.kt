@@ -1,6 +1,13 @@
 package com.example.ui.screens.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -664,8 +672,31 @@ fun LibraryScreen(
                 }
             }
 
-            // Filter Chips for "Tous les cours" tab (only shown when online and "all" tab is selected)
-            if (selectedTabKey == "all") {
+            val allGridState = rememberLazyGridState()
+            val isAllGridAtTop by remember {
+                derivedStateOf {
+                    allGridState.firstVisibleItemIndex == 0 && allGridState.firstVisibleItemScrollOffset <= 12
+                }
+            }
+
+            LaunchedEffect(selectedGradeFilter, selectedSubjectFilter, selectedTypeFilter, query) {
+                if (allGridState.firstVisibleItemIndex > 0 || allGridState.firstVisibleItemScrollOffset > 0) {
+                    allGridState.scrollToItem(0)
+                }
+            }
+
+            // Secondary Filter Chips for "Tout" tab: expanded at top, auto-collapsed with smooth animation on scroll
+            AnimatedVisibility(
+                visible = selectedTabKey == "all" && isAllGridAtTop,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(animationSpec = tween(durationMillis = 160))
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                     // Grade Level Filter Chips
                     Row(
@@ -674,7 +705,7 @@ fun LibraryScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("Ma classe", "Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BAC Général", "BEP 1", "BEP 2", "BEP 3", "Bac Pro 1", "Bac Pro 2", "Bac Pro", "CAP", "BEPC", "BAC").forEach { grade ->
+                        listOf("Ma classe", "Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BEP 1", "BEP 2", "Bac Pro 1", "Bac Pro 2", "Bac Pro", "CAP", "BEPC", "BAC").forEach { grade ->
                             val chipLabel = if (grade == "Ma classe") "Ma classe ($userGrade)" else grade
                             FilterChip(
                                 selected = selectedGradeFilter == grade,
@@ -756,6 +787,7 @@ fun LibraryScreen(
                         )
                     } else {
                         LazyVerticalGrid(
+                            state = allGridState,
                             columns = GridCells.Fixed(2),
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),

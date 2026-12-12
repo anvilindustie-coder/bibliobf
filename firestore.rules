@@ -135,7 +135,8 @@ service cloud.firestore {
     }
 
     function isValidAiConfigMeta(data) {
-      return (!data.keys().hasAny(['apiKeys']) || (data.apiKeys is list && data.apiKeys.size() <= 20)) &&
+      return (!data.keys().hasAny(['apiKeys']) || (data.apiKeys is list && data.apiKeys.size() <= 30)) &&
+             (!data.keys().hasAny(['disabledKeys']) || (data.disabledKeys is list && data.disabledKeys.size() <= 30)) &&
              isOptionalString(data, 'remoteConfigUrl', 500) &&
              isOptionalInt(data, 'updatedAt', 0);
     }
@@ -146,6 +147,20 @@ service cloud.firestore {
              isOptionalInt(data, 'totalQuota429s', 0) &&
              isOptionalInt(data, 'totalErrors', 0) &&
              isOptionalString(data, 'keyMetricsJson', 50000) &&
+             isOptionalInt(data, 'updatedAt', 0);
+    }
+
+    function isValidAppAnalyticsMeta(data) {
+      return isOptionalInt(data, 'totalOpens', 0) &&
+             isOptionalInt(data, 'totalConsultations', 0) &&
+             isOptionalString(data, 'dailyOpensJson', 30000) &&
+             isOptionalString(data, 'dailyConsultationsJson', 30000) &&
+             isOptionalString(data, 'cityStatsJson', 30000) &&
+             isOptionalInt(data, 'updatedAt', 0);
+    }
+
+    function isValidSchoolsConfigMeta(data) {
+      return (!data.keys().hasAny(['customSchoolsJson']) || (data.customSchoolsJson is string && data.customSchoolsJson.size() <= 400000)) &&
              isOptionalInt(data, 'updatedAt', 0);
     }
 
@@ -214,6 +229,8 @@ service cloud.firestore {
       allow create, update: if isValidId(metaId) && (
         (metaId == 'ai_config' && isValidAiConfigMeta(request.resource.data)) ||
         (metaId == 'ai_stats' && isValidAiStatsMeta(request.resource.data)) ||
+        (metaId == 'app_analytics' && isValidAppAnalyticsMeta(request.resource.data)) ||
+        (metaId == 'schools_config' && isValidSchoolsConfigMeta(request.resource.data)) ||
         isValidAppVersionMeta(request.resource.data)
       );
       allow delete: if false;

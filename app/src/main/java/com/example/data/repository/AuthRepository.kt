@@ -533,7 +533,7 @@ class AuthRepository(
             preferredSubjects = "",
             role = "USER", // Rôle USER systématique : aucun privilège admin par défaut
             isVerified = true,
-            isProfileCompleted = false,
+            isProfileCompleted = true,
             secretQuestion = cleanQuestion,
             secretAnswerHash = if (cleanQuestion.isNotBlank() && cleanAnswer.isNotBlank()) hashSecretAnswer(cleanAnswer) else ""
         )

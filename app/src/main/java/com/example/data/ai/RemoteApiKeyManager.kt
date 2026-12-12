@@ -11,10 +11,14 @@ import com.example.util.FIREBASE_FALLBACK_PROJECT_ID
 import com.example.util.NetworkHelper
 import com.example.util.ensureFirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +49,7 @@ object RemoteApiKeyManager {
     private const val TAG = "RemoteApiKeyMgr"
     private const val PREFS_NAME = "bibliobf_remote_ai_keys"
     private const val KEY_CACHED_REMOTE_KEYS = "cached_remote_keys_json"
+    private const val KEY_DISABLED_REMOTE_KEYS = "disabled_remote_keys_json"
     private const val KEY_CUSTOM_GITHUB_URL = "custom_github_api_config_url"
     private const val KEY_LAST_REFRESH_AT = "last_refresh_at_ms"
     private const val KEY_LOCAL_TELEMETRY_JSON = "local_ai_telemetry_json"
@@ -57,7 +62,7 @@ object RemoteApiKeyManager {
     private const val DOC_AI_STATS = "ai_stats"
     private const val DEFAULT_FIRESTORE_DB_ID = "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53"
 
-    private const val REFRESH_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
+    private const val REFRESH_COOLDOWN_MS = 2L * 60L * 1000L // 2 minutes for automatic REST fallback sync
     private const val RATE_LIMIT_COOLDOWN_MS = 60L * 1000L // 60 seconds for HTTP 429
     private const val STATS_SYNC_COOLDOWN_MS = 20L * 1000L
     private const val NETWORK_TIMEOUT_SEC = 8L
@@ -75,10 +80,22 @@ object RemoteApiKeyManager {
     private var memoryRemoteKeys: List<String>? = null
 
     @Volatile
+    private var memoryDisabledKeys: Set<String>? = null
+
+    @Volatile
     private var memoryCustomUrl: String? = null
 
     @Volatile
     private var lastStatsSyncAttemptMs: Long = 0L
+
+    @Volatile
+    private var hasPerformedColdStartRefresh: Boolean = false
+
+    @Volatile
+    private var aiConfigListener: ListenerRegistration? = null
+
+    private val _configVersionFlow = MutableStateFlow(0L)
+    val configVersionFlow: StateFlow<Long> = _configVersionFlow.asStateFlow()
 
     private val rejectedSessionKeys = ConcurrentHashMap.newKeySet<String>()
     private val rateLimitedUntilMs = ConcurrentHashMap<String, Long>()
@@ -116,6 +133,8 @@ object RemoteApiKeyManager {
         val maskedPreview: String,
         val providerLabel: String,
         val status: KeyStatus,
+        val isEnabled: Boolean = true,
+        val isBuiltInFallback: Boolean = false,
         val metrics: AiKeyMetrics = AiKeyMetrics()
     )
 
@@ -134,7 +153,8 @@ object RemoteApiKeyManager {
     enum class KeyStatus {
         ACTIVE,
         COOLDOWN_429,
-        REJECTED
+        REJECTED,
+        DISABLED
     }
 
     private val fastHttpClient: OkHttpClient by lazy {
@@ -205,7 +225,9 @@ object RemoteApiKeyManager {
 
     data class ParsedRemoteConfig(
         val keys: List<String>,
-        val remoteConfigUrl: String? = null
+        val remoteConfigUrl: String? = null,
+        val disabledKeys: Set<String> = emptySet(),
+        val hasDisabledField: Boolean = false
     )
 
     internal fun parseRemoteKeysPayload(rawBody: String, depth: Int = 0): ParsedRemoteConfig {
@@ -277,37 +299,43 @@ object RemoteApiKeyManager {
         val fields = docJson.optJSONObject("fields") ?: return ParsedRemoteConfig(emptyList())
         val collected = LinkedHashSet<String>()
 
-        fun extractArrayOrString(fieldName: String) {
+        fun extractArrayOrString(fieldName: String, into: MutableSet<String>) {
             val fieldObj = fields.optJSONObject(fieldName) ?: return
             val str = fieldObj.optString("stringValue", "").trim()
             if (str.isNotEmpty()) {
                 if (str.startsWith("[") || str.startsWith("{")) {
-                    collected.addAll(parseRemoteKeysPayload(str).keys)
+                    into.addAll(parseRemoteKeysPayload(str).keys)
                 } else {
-                    collected.addAll(splitAndFilterKeys(str))
+                    into.addAll(splitAndFilterKeys(str))
                 }
             }
             val arrValues = fieldObj.optJSONObject("arrayValue")?.optJSONArray("values")
             if (arrValues != null) {
                 for (i in 0 until arrValues.length()) {
                     val v = arrValues.optJSONObject(i)?.optString("stringValue", "")?.trim().orEmpty()
-                    if (isUsableApiKey(v)) collected.add(v)
+                    if (isUsableApiKey(v)) into.add(v)
                 }
             }
         }
 
-        extractArrayOrString("apiKeys")
-        extractArrayOrString("keys")
-        extractArrayOrString("geminiApiKeys")
-        extractArrayOrString("primaryKey")
-        extractArrayOrString("backupKey")
+        extractArrayOrString("apiKeys", collected)
+        extractArrayOrString("keys", collected)
+        extractArrayOrString("geminiApiKeys", collected)
+        extractArrayOrString("primaryKey", collected)
+        extractArrayOrString("backupKey", collected)
+
+        val disabled = LinkedHashSet<String>()
+        val hasDisabled = fields.has("disabledKeys")
+        if (hasDisabled) {
+            extractArrayOrString("disabledKeys", disabled)
+        }
 
         val remoteUrl = fields.optJSONObject("remoteConfigUrl")
             ?.optString("stringValue", "")
             ?.trim()
             ?.takeIf { it.startsWith("https://") }
 
-        return ParsedRemoteConfig(collected.toList(), remoteUrl)
+        return ParsedRemoteConfig(collected.toList(), remoteUrl, disabled, hasDisabled)
     }
 
     private fun readCachedRemoteKeys(context: Context?): List<String> {
@@ -319,6 +347,40 @@ object RemoteApiKeyManager {
         val parsed = parseRemoteKeysPayload(raw).keys
         memoryRemoteKeys = parsed
         return parsed
+    }
+
+    internal fun readDisabledKeys(context: Context?): Set<String> {
+        memoryDisabledKeys?.let { return it }
+        if (context == null) return emptySet()
+        val appCtx = context.applicationContext ?: context
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_DISABLED_REMOTE_KEYS, "").orEmpty()
+        val parsed = splitAndFilterKeys(
+            if (raw.startsWith("[")) {
+                runCatching {
+                    val arr = JSONArray(raw)
+                    (0 until arr.length()).joinToString("\n") { arr.optString(it, "") }
+                }.getOrDefault(raw)
+            } else raw
+        ).toSet()
+        memoryDisabledKeys = parsed
+        return parsed
+    }
+
+    private fun persistDisabledKeys(context: Context?, disabled: Set<String>) {
+        val clean = disabled.map { it.trim() }.filter(::isUsableApiKey).toSet()
+        memoryDisabledKeys = clean
+        val appCtx = context?.applicationContext ?: context ?: return
+        val jsonArr = JSONArray().apply { clean.forEach { put(it) } }.toString()
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DISABLED_REMOTE_KEYS, jsonArr)
+            .apply()
+    }
+
+    fun isKeyDisabled(context: Context?, rawKey: String): Boolean {
+        val clean = rawKey.trim()
+        if (clean.isBlank()) return false
+        return readDisabledKeys(context).contains(clean)
     }
 
     fun getCustomGithubConfigUrl(context: Context?): String {
@@ -376,6 +438,7 @@ object RemoteApiKeyManager {
     ): List<String> {
         val remoteKeys = readCachedRemoteKeys(context)
         val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY)
+        val disabled = readDisabledKeys(context)
 
         val combined = LinkedHashSet<String>()
         combined.addAll(buildKeys)
@@ -385,6 +448,7 @@ object RemoteApiKeyManager {
         val coolingDown = mutableListOf<String>()
 
         for (key in combined) {
+            if (disabled.contains(key)) continue
             if (rejectedSessionKeys.contains(key)) continue
             val blockedUntil = rateLimitedUntilMs[key] ?: 0L
             if (blockedUntil > nowMillis) {
@@ -406,14 +470,19 @@ object RemoteApiKeyManager {
         context: Context?,
         nowMillis: Long = System.currentTimeMillis()
     ): List<KeyHealthInfo> {
+        val remoteKeys = readCachedRemoteKeys(context).toSet()
+        val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY).toSet()
         val allKeys = getAllConfiguredKeys(context)
+        val disabled = readDisabledKeys(context)
         val metricsById = getTelemetrySummary(context).perKeyMetrics.associateBy { it.keyId }
 
         return allKeys.map { key ->
             val keyId = keyHashId(key)
             val masked = maskKeyPreview(key)
             val provider = if (key.startsWith("AQ.")) "Vertex Express" else "Gemini AI"
+            val enabled = !disabled.contains(key)
             val status = when {
+                !enabled -> KeyStatus.DISABLED
                 rejectedSessionKeys.contains(key) -> KeyStatus.REJECTED
                 (rateLimitedUntilMs[key] ?: 0L) > nowMillis -> KeyStatus.COOLDOWN_429
                 else -> KeyStatus.ACTIVE
@@ -428,6 +497,8 @@ object RemoteApiKeyManager {
                 maskedPreview = masked,
                 providerLabel = provider,
                 status = status,
+                isEnabled = enabled,
+                isBuiltInFallback = key in buildKeys && key !in remoteKeys,
                 metrics = metric
             )
         }
@@ -467,6 +538,7 @@ object RemoteApiKeyManager {
         rejectedSessionKeys.clear()
         rateLimitedUntilMs.clear()
         memoryRemoteKeys = null
+        memoryDisabledKeys = null
         memoryCustomUrl = null
         memoryWorkingRoutes.clear()
         lastStatsSyncAttemptMs = 0L
@@ -772,8 +844,18 @@ object RemoteApiKeyManager {
      */
     suspend fun diagnoseAllKeys(context: Context): List<KeyDiagnosticResult> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext ?: context
-        val keys = getAllConfiguredKeys(appCtx)
+        val disabled = readDisabledKeys(appCtx)
+        val keys = getAllConfiguredKeys(appCtx).filter { it !in disabled }
         if (keys.isEmpty()) return@withContext emptyList()
+        keys.map { diagnoseSingleKey(appCtx, it) }
+    }
+
+    suspend fun diagnoseSingleKey(context: Context, rawKey: String): KeyDiagnosticResult = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext ?: context
+        val cleanKey = rawKey.trim()
+        val keyId = keyHashId(cleanKey)
+        val masked = maskKeyPreview(cleanKey)
+        val provider = if (cleanKey.startsWith("AQ.")) "Vertex Express" else "Gemini AI"
 
         val probePayload = JSONObject().apply {
             put(
@@ -787,117 +869,184 @@ object RemoteApiKeyManager {
             put("generationConfig", JSONObject().put("maxOutputTokens", 4).put("temperature", 0.0))
         }.toString()
 
-        val results = mutableListOf<KeyDiagnosticResult>()
-        for (rawKey in keys) {
-            val cleanKey = rawKey.trim()
-            val keyId = keyHashId(cleanKey)
-            val masked = maskKeyPreview(cleanKey)
-            val provider = if (cleanKey.startsWith("AQ.")) "Vertex Express" else "Gemini AI"
+        val cachedRoute = getWorkingRouteForKey(appCtx, cleanKey)
+        val baseCandidates = buildList {
+            cachedRoute?.first?.let { add(it) }
+            add(ENDPOINT_GEMINI_V1BETA)
+            add(ENDPOINT_VERTEX_V1)
+            if (cleanKey.startsWith("AQ.")) {
+                add(ENDPOINT_VERTEX_V1BETA1)
+            }
+        }.distinct()
 
-            val cachedRoute = getWorkingRouteForKey(appCtx, cleanKey)
-            val baseCandidates = buildList {
-                cachedRoute?.first?.let { add(it) }
-                add(ENDPOINT_GEMINI_V1BETA)
-                add(ENDPOINT_VERTEX_V1)
-                if (cleanKey.startsWith("AQ.")) {
-                    add(ENDPOINT_VERTEX_V1BETA1)
-                }
-            }.distinct()
+        val modelCandidates = buildList {
+            cachedRoute?.second?.let { add(it) }
+            add("gemini-3.5-flash")
+            add("gemini-3.5-flash-lite")
+            add("gemini-flash-lite-latest")
+            add("gemini-3.8-flash")
+            add("gemini-2.5-flash")
+        }.distinct()
 
-            val modelCandidates = buildList {
-                cachedRoute?.second?.let { add(it) }
-                add("gemini-3.5-flash")
-                add("gemini-3.5-flash-lite")
-                add("gemini-flash-lite-latest")
-                add("gemini-3.8-flash")
-                add("gemini-2.5-flash")
-            }.distinct()
+        val startMs = System.currentTimeMillis()
+        var foundWorking = false
+        var bestCode = 0
+        var bestEndpoint = endpointLabel(baseCandidates.first())
+        var bestModel = modelCandidates.first()
+        var bestMsg = "Aucune réponse"
 
-            val startMs = System.currentTimeMillis()
-            var foundWorking = false
-            var bestCode = 0
-            var bestEndpoint = endpointLabel(baseCandidates.first())
-            var bestModel = modelCandidates.first()
-            var bestMsg = "Aucune réponse"
-
-            outer@ for (baseUrl in baseCandidates) {
-                val epLabel = endpointLabel(baseUrl)
-                for (model in modelCandidates) {
-                    val url = "$baseUrl/$model:generateContent"
-                    try {
-                        val req = Request.Builder()
-                            .url(url)
-                            .post(probePayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                            .header("x-goog-api-key", cleanKey)
-                            .build()
-                        fastHttpClient.newCall(req).execute().use { resp ->
-                            bestCode = resp.code
-                            bestEndpoint = epLabel
-                            bestModel = model
-                            if (resp.isSuccessful) {
-                                foundWorking = true
-                                bestMsg = "Opérationnelle ($epLabel • $model)"
-                                markKeySucceeded(cleanKey)
-                                rememberWorkingRouteForKey(appCtx, cleanKey, baseUrl, model)
-                                recordAttemptResult(appCtx, cleanKey, resp.code, epLabel, model, true, bestMsg)
+        outer@ for (baseUrl in baseCandidates) {
+            val epLabel = endpointLabel(baseUrl)
+            for (model in modelCandidates) {
+                val url = "$baseUrl/$model:generateContent"
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .post(probePayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .header("x-goog-api-key", cleanKey)
+                        .build()
+                    fastHttpClient.newCall(req).execute().use { resp ->
+                        bestCode = resp.code
+                        bestEndpoint = epLabel
+                        bestModel = model
+                        if (resp.isSuccessful) {
+                            foundWorking = true
+                            bestMsg = "Opérationnelle ($epLabel • $model)"
+                            markKeySucceeded(cleanKey)
+                            rememberWorkingRouteForKey(appCtx, cleanKey, baseUrl, model)
+                            recordAttemptResult(appCtx, cleanKey, resp.code, epLabel, model, true, bestMsg)
+                            break@outer
+                        } else {
+                            val errBody = resp.body?.string().orEmpty()
+                            val apiErrMsg = runCatching {
+                                JSONObject(errBody).optJSONObject("error")?.optString("message", "").orEmpty()
+                            }.getOrDefault("")
+                            bestMsg = "HTTP ${resp.code}: ${apiErrMsg.ifBlank { resp.message }.take(140)}"
+                            if (resp.code == 429) {
+                                markKeyFailed(appCtx, cleanKey, 429)
+                                recordAttemptResult(appCtx, cleanKey, 429, epLabel, model, false, bestMsg)
                                 break@outer
-                            } else {
-                                val errBody = resp.body?.string().orEmpty()
-                                val apiErrMsg = runCatching {
-                                    JSONObject(errBody).optJSONObject("error")?.optString("message", "").orEmpty()
-                                }.getOrDefault("")
-                                bestMsg = "HTTP ${resp.code}: ${apiErrMsg.ifBlank { resp.message }.take(140)}"
-                                if (resp.code == 429) {
-                                    markKeyFailed(appCtx, cleanKey, 429)
-                                    recordAttemptResult(appCtx, cleanKey, 429, epLabel, model, false, bestMsg)
-                                    break@outer
-                                }
-                                if (resp.code == 401 || resp.code == 403) {
-                                    // Try next baseUrl for this same key before failing the key
-                                    continue@outer
-                                }
+                            }
+                            if (resp.code == 401 || resp.code == 403) {
+                                continue@outer
                             }
                         }
-                    } catch (t: Throwable) {
-                        bestMsg = t.message?.take(120) ?: "Erreur réseau"
                     }
+                } catch (t: Throwable) {
+                    bestMsg = t.message?.take(120) ?: "Erreur réseau"
                 }
             }
-
-            if (!foundWorking && bestCode != 429) {
-                if (bestCode == 401 || bestCode == 403) {
-                    markKeyFailed(appCtx, cleanKey, bestCode)
-                }
-                recordAttemptResult(appCtx, cleanKey, bestCode, bestEndpoint, bestModel, false, bestMsg)
-            }
-
-            results.add(
-                KeyDiagnosticResult(
-                    keyId = keyId,
-                    maskedPreview = masked,
-                    providerLabel = provider,
-                    working = foundWorking,
-                    httpCode = bestCode,
-                    endpointLabel = bestEndpoint,
-                    modelName = bestModel,
-                    latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
-                    diagnosticMessage = bestMsg
-                )
-            )
         }
-        results
+
+        if (!foundWorking && bestCode != 429) {
+            if (bestCode == 401 || bestCode == 403) {
+                markKeyFailed(appCtx, cleanKey, bestCode)
+            }
+            recordAttemptResult(appCtx, cleanKey, bestCode, bestEndpoint, bestModel, false, bestMsg)
+        }
+
+        KeyDiagnosticResult(
+            keyId = keyId,
+            maskedPreview = masked,
+            providerLabel = provider,
+            working = foundWorking,
+            httpCode = bestCode,
+            endpointLabel = bestEndpoint,
+            modelName = bestModel,
+            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+            diagnosticMessage = bestMsg
+        )
     }
 
     fun prefetchIfNeeded(context: Context?) {
         if (context == null) return
         val appCtx = context.applicationContext ?: context
+        startRealtimeConfigListener(appCtx)
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val lastAt = prefs.getLong(KEY_LAST_REFRESH_AT, 0L)
         val now = System.currentTimeMillis()
-        if (now - lastAt < REFRESH_COOLDOWN_MS && !memoryRemoteKeys.isNullOrEmpty()) {
+        val forceColdStart = !hasPerformedColdStartRefresh
+        if (!forceColdStart && (now - lastAt) < REFRESH_COOLDOWN_MS && !memoryRemoteKeys.isNullOrEmpty()) {
             return
         }
-        triggerBackgroundRefresh(appCtx, force = false)
+        hasPerformedColdStartRefresh = true
+        triggerBackgroundRefresh(appCtx, force = forceColdStart)
+    }
+
+    fun startRealtimeConfigListener(context: Context?) {
+        if (context == null || aiConfigListener != null) return
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            ensureFirebaseApp(appCtx)
+            val dbId = try {
+                appCtx.getString(R.string.firestore_database_id).trim()
+            } catch (_: Throwable) {
+                ""
+            }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
+            val db = FirebaseFirestore.getInstance(dbId)
+            aiConfigListener = db.collection(COLLECTION_META).document(DOC_AI_CONFIG)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                    val keysRaw = snapshot.get("apiKeys")
+                    val collected = LinkedHashSet<String>()
+                    when (keysRaw) {
+                        is List<*> -> keysRaw.mapNotNull { it?.toString()?.trim() }
+                            .filter(::isUsableApiKey)
+                            .forEach { collected.add(it) }
+                        is String -> collected.addAll(parseRemoteKeysPayload(keysRaw).keys)
+                    }
+                    val disabledRaw = snapshot.get("disabledKeys")
+                    val remoteDisabled = when (disabledRaw) {
+                        is List<*> -> disabledRaw.mapNotNull { it?.toString()?.trim() }
+                            .filter(::isUsableApiKey)
+                            .toSet()
+                        is String -> splitAndFilterKeys(disabledRaw).toSet()
+                        else -> null
+                    }
+                    val remoteUrl = snapshot.getString("remoteConfigUrl")?.trim().orEmpty()
+                    val previous = readCachedRemoteKeys(appCtx)
+                    val previousDisabled = readDisabledKeys(appCtx)
+                    val merged = collected.toList()
+                    val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val editor = prefs.edit().putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
+                    var changed = false
+                    if (merged != previous) {
+                        val jsonArr = JSONArray().apply { merged.forEach { put(it) } }.toString()
+                        editor.putString(KEY_CACHED_REMOTE_KEYS, jsonArr)
+                        memoryRemoteKeys = merged
+                        merged.filter { it !in previous }.forEach { newKey ->
+                            rejectedSessionKeys.remove(newKey)
+                            rateLimitedUntilMs.remove(newKey)
+                        }
+                        changed = true
+                    }
+                    if (remoteDisabled != null && remoteDisabled != previousDisabled) {
+                        val disabledArr = JSONArray().apply { remoteDisabled.forEach { put(it) } }.toString()
+                        editor.putString(KEY_DISABLED_REMOTE_KEYS, disabledArr)
+                        memoryDisabledKeys = remoteDisabled
+                        changed = true
+                    }
+                    if (changed) {
+                        _configVersionFlow.value = System.currentTimeMillis()
+                    }
+                    if (remoteUrl.startsWith("https://")) {
+                        editor.putString(KEY_CUSTOM_GITHUB_URL, remoteUrl)
+                        memoryCustomUrl = remoteUrl
+                    }
+                    editor.apply()
+                    if (remoteUrl.startsWith("https://")) {
+                        triggerBackgroundRefresh(appCtx, force = true)
+                    }
+                }
+        }.onFailure { e ->
+            Log.d(TAG, "Realtime ai_config listener deferred: ${e.message}")
+        }
+    }
+
+    suspend fun refreshIfStale(context: Context?): List<String> = withContext(Dispatchers.IO) {
+        if (context == null) return@withContext emptyList()
+        val appCtx = context.applicationContext ?: context
+        refreshKeysInternal(appCtx, force = false)
     }
 
     private fun triggerBackgroundRefresh(context: Context?, force: Boolean) {
@@ -961,6 +1110,9 @@ object RemoteApiKeyManager {
                 receivedAuthoritativeResponse = true
                 if (firestoreCfg.keys.isNotEmpty()) {
                     collected.addAll(firestoreCfg.keys)
+                }
+                if (firestoreCfg.hasDisabledField) {
+                    persistDisabledKeys(context, firestoreCfg.disabledKeys)
                 }
                 val fsUrl = firestoreCfg.remoteConfigUrl
                 if (!fsUrl.isNullOrBlank() && fsUrl != primaryUrl && fsUrl.startsWith("https://")) {
@@ -1049,14 +1201,106 @@ object RemoteApiKeyManager {
         }.getOrNull()
     }
 
+    suspend fun setKeyEnabled(
+        context: Context,
+        rawKey: String,
+        enabled: Boolean
+    ): Result<Int> {
+        val clean = rawKey.trim()
+        if (!isUsableApiKey(clean)) {
+            return Result.failure(IllegalArgumentException("Clé API invalide."))
+        }
+        val currentDisabled = readDisabledKeys(context).toMutableSet()
+        if (enabled) {
+            currentDisabled.remove(clean)
+            rejectedSessionKeys.remove(clean)
+            rateLimitedUntilMs.remove(clean)
+        } else {
+            currentDisabled.add(clean)
+        }
+        val remoteKeys = readCachedRemoteKeys(context)
+        return publishCloudAiConfigInternal(
+            context = context,
+            cleanKeys = remoteKeys,
+            disabledKeys = currentDisabled,
+            remoteConfigUrl = getCustomGithubConfigUrl(context),
+            allowEmptyRemoteKeys = true
+        )
+    }
+
+    suspend fun deleteConfiguredKey(
+        context: Context,
+        rawKey: String
+    ): Result<Int> {
+        val clean = rawKey.trim()
+        val remoteKeys = readCachedRemoteKeys(context).toMutableList()
+        val removedFromRemote = remoteKeys.removeAll { it == clean }
+        val currentDisabled = readDisabledKeys(context).toMutableSet()
+        if (removedFromRemote) {
+            currentDisabled.remove(clean)
+        } else {
+            // Clé intégrée dans BuildConfig : on la désactive côté Cloud pour bloquer son utilisation
+            currentDisabled.add(clean)
+        }
+        rejectedSessionKeys.remove(clean)
+        rateLimitedUntilMs.remove(clean)
+        return publishCloudAiConfigInternal(
+            context = context,
+            cleanKeys = remoteKeys,
+            disabledKeys = currentDisabled,
+            remoteConfigUrl = getCustomGithubConfigUrl(context),
+            allowEmptyRemoteKeys = true
+        )
+    }
+
+    suspend fun addConfiguredKey(
+        context: Context,
+        rawKeyInput: String
+    ): Result<Int> {
+        val added = splitAndFilterKeys(rawKeyInput)
+        if (added.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Clé API invalide (longueur ou format incorrect)."))
+        }
+        val merged = (readCachedRemoteKeys(context) + added).distinct()
+        val disabled = readDisabledKeys(context).toMutableSet().apply { removeAll(added.toSet()) }
+        added.forEach {
+            rejectedSessionKeys.remove(it)
+            rateLimitedUntilMs.remove(it)
+        }
+        return publishCloudAiConfigInternal(
+            context = context,
+            cleanKeys = merged,
+            disabledKeys = disabled,
+            remoteConfigUrl = getCustomGithubConfigUrl(context),
+            allowEmptyRemoteKeys = true
+        )
+    }
+
     suspend fun publishCloudAiConfig(
         context: Context,
         rawKeysInput: String,
         remoteConfigUrl: String
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<Int> {
         val cleanKeys = splitAndFilterKeys(rawKeysInput)
+        val existingDisabled = readDisabledKeys(context).filter { it in cleanKeys }.toSet()
+        return publishCloudAiConfigInternal(
+            context = context,
+            cleanKeys = cleanKeys,
+            disabledKeys = existingDisabled,
+            remoteConfigUrl = remoteConfigUrl,
+            allowEmptyRemoteKeys = false
+        )
+    }
+
+    private suspend fun publishCloudAiConfigInternal(
+        context: Context,
+        cleanKeys: List<String>,
+        disabledKeys: Set<String>,
+        remoteConfigUrl: String,
+        allowEmptyRemoteKeys: Boolean
+    ): Result<Int> = withContext(Dispatchers.IO) {
         val cleanUrl = remoteConfigUrl.trim()
-        if (cleanKeys.isEmpty() && !cleanUrl.startsWith("https://")) {
+        if (!allowEmptyRemoteKeys && cleanKeys.isEmpty() && !cleanUrl.startsWith("https://")) {
             return@withContext Result.failure(Exception("Ajoutez au moins une clé API valide ou une URL HTTPS (api-keys.json)."))
         }
 
@@ -1066,15 +1310,19 @@ object RemoteApiKeyManager {
         val arrJson = JSONArray().apply { cleanKeys.forEach { put(it) } }.toString()
         editor.putString(KEY_CACHED_REMOTE_KEYS, arrJson)
         memoryRemoteKeys = cleanKeys
+        persistDisabledKeys(appCtx, disabledKeys)
         clearSessionHealth()
         editor.putString(KEY_CUSTOM_GITHUB_URL, cleanUrl)
         memoryCustomUrl = cleanUrl.ifBlank { BuildConfig.GITHUB_API_CONFIG_URL.trim() }
         editor.putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
         editor.apply()
+        _configVersionFlow.value = System.currentTimeMillis()
 
         val now = System.currentTimeMillis()
+        val disabledList = disabledKeys.toList()
         val data = mapOf(
             "apiKeys" to cleanKeys,
+            "disabledKeys" to disabledList,
             "remoteConfigUrl" to cleanUrl,
             "updatedAt" to now
         )
@@ -1093,7 +1341,6 @@ object RemoteApiKeyManager {
                 true
             } == true
             if (ok) {
-                if (cleanUrl.startsWith("https://")) forceRefreshNow(appCtx)
                 return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
             }
         } catch (e: Throwable) {
@@ -1106,8 +1353,12 @@ object RemoteApiKeyManager {
         val valuesArr = JSONArray().apply {
             cleanKeys.forEach { k -> put(JSONObject().put("stringValue", k)) }
         }
+        val disabledArr = JSONArray().apply {
+            disabledList.forEach { k -> put(JSONObject().put("stringValue", k)) }
+        }
         val fields = JSONObject()
             .put("apiKeys", JSONObject().put("arrayValue", JSONObject().put("values", valuesArr)))
+            .put("disabledKeys", JSONObject().put("arrayValue", JSONObject().put("values", disabledArr)))
             .put("remoteConfigUrl", JSONObject().put("stringValue", cleanUrl))
             .put("updatedAt", JSONObject().put("integerValue", now.toString()))
         val body = JSONObject().put("fields", fields).toString()
@@ -1119,7 +1370,6 @@ object RemoteApiKeyManager {
                 .build()
             fastHttpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    if (cleanUrl.startsWith("https://")) forceRefreshNow(appCtx)
                     return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
                 }
             }
@@ -1139,12 +1389,11 @@ object RemoteApiKeyManager {
             val code = conn.responseCode
             conn.disconnect()
             if (code in 200..299) {
-                if (cleanUrl.startsWith("https://")) forceRefreshNow(appCtx)
                 return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
             }
         } catch (_: Throwable) {
         }
 
-        Result.failure(Exception("Enregistré sur cet appareil, mais échec d'envoi vers Firestore (vérifiez les règles ou la connexion)."))
+        Result.failure(Exception("Enregistré localement, mais échec d'envoi vers Firestore (vérifiez les règles ou la connexion)."))
     }
 }

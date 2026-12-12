@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
         com.example.util.configureAppCheck(this, intent)
         com.example.data.ai.AiEducationalTutor.initAppContext(applicationContext)
         com.example.data.ai.RemoteApiKeyManager.prefetchIfNeeded(applicationContext)
+        com.example.data.model.RemoteSchoolsManager.prefetchAndListen(applicationContext)
         com.example.util.SmartNotificationManager.recordInstallTimeIfNeeded(applicationContext)
         com.example.util.AppForegroundTracker.setForeground(true)
         configureEdgeToEdge(resolveInitialDarkMode())
@@ -165,6 +166,11 @@ class MainActivity : ComponentActivity() {
                         repository.syncFromCloud()
                         val currentUsr = authRepository.getCurrentUser()
                         if (currentUsr != null) {
+                            com.example.util.AppAnalyticsManager.recordAppOpen(
+                                context = applicationContext,
+                                userId = currentUsr.id,
+                                city = currentUsr.city
+                            )
                             repository.restoreCloudUserStateToRoom(currentUsr.id)
                             repository.persistAndSyncUserStatsSnapshot(currentUsr.id, forceCloudSync = false)
                             repository.syncAndRefreshBadges(currentUsr.id, emitCelebration = false)
@@ -290,6 +296,16 @@ class MainActivity : ComponentActivity() {
         com.example.util.AppForegroundTracker.setForeground(true)
         com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
         if (::repository.isInitialized && ::authRepository.isInitialized) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val u = runCatching { authRepository.getCurrentUser() }.getOrNull()
+                if (u != null) {
+                    com.example.util.AppAnalyticsManager.recordAppOpen(
+                        context = applicationContext,
+                        userId = u.id,
+                        city = u.city
+                    )
+                }
+            }
             com.example.util.AppStudyTimeTracker.startTracking(
                 scope = lifecycleScope,
                 repository = repository,

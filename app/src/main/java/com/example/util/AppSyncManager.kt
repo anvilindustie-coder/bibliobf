@@ -141,7 +141,11 @@ object AppSyncManager {
                 repository.syncFromCloud()
             }
 
-            // 5. Synchronisation de la photo de profil si elle a été importée hors-ligne
+            // 5. Synchronisation automatique des clés API et des nouveaux établissements ajoutés par l'Admin
+            runCatching { com.example.data.ai.RemoteApiKeyManager.refreshIfStale(context) }
+            runCatching { com.example.data.model.RemoteSchoolsManager.refreshIfNeeded(context) }
+
+            // 6. Synchronisation de la photo de profil si elle a été importée hors-ligne
             val localAvatar = ProfilePhotoManager.getLocalAvatarFile(context, user.id)
             if (localAvatar != null && localAvatar.exists()) {
                 ProfilePhotoManager.syncAvatarToCloud(context, user, localAvatar)

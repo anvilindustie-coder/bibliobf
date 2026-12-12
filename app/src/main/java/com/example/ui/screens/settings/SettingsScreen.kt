@@ -46,6 +46,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.model.EducationTaxonomy
+import com.example.data.model.RemoteSchoolsManager
 import com.example.data.model.SchoolDirectory
 import com.example.data.model.SecretQuestionCatalog
 import com.example.data.model.UserSettingsEntity
@@ -751,8 +752,14 @@ fun SettingsScreen(
 
     // 7. EDIT PROFILE DIALOG (Sans sélecteur de classe, design moderne & réactif)
     if (showEditProfileDialog) {
+        LaunchedEffect(Unit) {
+            RemoteSchoolsManager.prefetchAndListen(context)
+        }
+        val customSchools by RemoteSchoolsManager.customSchoolsFlow.collectAsStateWithLifecycle()
         val activeGrade = currentUser?.gradeLevel?.ifBlank { editGrade } ?: editGrade.ifBlank { "3e" }
-        val cities = SchoolDirectory.CITIES
+        val cities = remember(customSchools) {
+            SchoolDirectory.getAllCities(customSchools)
+        }
         val seriesOptions = remember(activeGrade) {
             (EducationTaxonomy.getSeriesOptionsForGrade(activeGrade) + EducationTaxonomy.ALL_SERIES_OPTIONS).distinct()
         }
@@ -772,8 +779,13 @@ fun SettingsScreen(
         var isSchoolExpanded by remember { mutableStateOf(false) }
         var isSeriesExpanded by remember { mutableStateOf(false) }
 
-        val dynamicFilteredSchools = remember(editSchoolName, editCity) {
-            SchoolDirectory.searchSchools(editSchoolName, editCity)
+        val dynamicFilteredSchools = remember(editSchoolName, editCity, customSchools) {
+            SchoolDirectory.searchSchools(
+                query = editSchoolName,
+                city = editCity,
+                strictCity = true,
+                customMap = customSchools
+            )
         }
 
         Dialog(

@@ -121,7 +121,8 @@ fun AdminDashboardScreen(
         "Import Massif PDF",
         "Matières & Séries",
         "Signalements",
-        "Outils d'Apprentissage"
+        "Outils d'Apprentissage",
+        "Établissements"
     )
     val firebaseService = remember(context) { com.example.data.firebase.FirebaseService(context) }
 
@@ -132,6 +133,18 @@ fun AdminDashboardScreen(
     var appErrorStatusFilter by remember { mutableStateOf("OPEN") }
     var expandedErrorIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val openErrorsCount = remember(appErrorsList) { appErrorsList.count { !it.status.equals("RESOLVED", ignoreCase = true) } }
+
+    // --- App Analytics (Opens, Consultations, Retention, Cities) ---
+    var analyticsSnapshot by remember {
+        mutableStateOf(com.example.util.AppAnalyticsManager.getCurrentSnapshot(context))
+    }
+    val analyticsReport = remember(analyticsSnapshot, userSummaries) {
+        com.example.util.AppAnalyticsManager.buildAdminAnalyticsReport(
+            snapshot = analyticsSnapshot,
+            userSummaries = userSummaries,
+            context = context
+        )
+    }
 
     // --- Admin Thumbnail Batch Repair State ---
     var isRepairingThumbnails by remember { mutableStateOf(false) }
@@ -292,6 +305,9 @@ fun AdminDashboardScreen(
         try {
             com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
         } catch (_: Exception) {}
+        try {
+            analyticsSnapshot = com.example.util.AppAnalyticsManager.refreshCloudAnalytics(context)
+        } catch (_: Exception) {}
     }
 
 
@@ -397,49 +413,53 @@ fun AdminDashboardScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = Color.Transparent,
             topBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    color = if (isDark) Color(0xCC0F172A) else Color(0xECFFFFFF),
+                    border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
+                    shadowElevation = 2.dp
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
                                 onClick = onNavigateBack,
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(44.dp)
                                     .clip(CircleShape)
-                                    .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
+                                    .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
                                     .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
                                     .testTag("btn_admin_back")
                             ) {
                                 Icon(
                                     Icons.Filled.ArrowBack,
                                     contentDescription = "Retour",
-                                    tint = if (isDark) DarkTextPrimary else LightTextPrimary
+                                    tint = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(10.dp))
-
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        Icons.Filled.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = BibliobfPurple,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Espace Admin",
-                                        fontSize = 17.sp,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.Black,
                                         color = if (isDark) DarkTextPrimary else LightTextPrimary,
                                         maxLines = 1,
@@ -448,150 +468,180 @@ fun AdminDashboardScreen(
                                 }
                                 Text(
                                     text = "Supervision, APIs IA & Catalogue",
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
                                     color = ElectricBlueGlow,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            repository.syncUsersFromCloud()
+                                            val docCount = repository.syncFromCloud()
+                                            appErrorsList = firebaseService.fetchAppErrors(120)
+                                            com.example.data.ai.RemoteApiKeyManager.forceRefreshNow(context)
+                                            com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
+                                            analyticsSnapshot = com.example.util.AppAnalyticsManager.refreshCloudAnalytics(context)
+                                            com.example.data.model.RemoteSchoolsManager.refreshIfNeeded(context, force = true)
+                                            snackbarHostState.showSnackbar("Synchronisé ($docCount documents, ${appErrorsList.size} erreurs).")
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
+                                        .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
+                                        .testTag("btn_admin_sync")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Sync,
+                                        contentDescription = "Actualiser",
+                                        tint = ElectricBlueGlow,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { showLogoutDialog = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(BibliobfRed.copy(alpha = 0.14f))
+                                        .border(1.dp, BibliobfRed.copy(alpha = 0.55f), CircleShape)
+                                        .testTag("btn_admin_logout")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Logout,
+                                        contentDescription = "Se déconnecter",
+                                        tint = BibliobfRed,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
 
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        repository.syncUsersFromCloud()
-                                        val docCount = repository.syncFromCloud()
-                                        appErrorsList = firebaseService.fetchAppErrors(120)
-                                        com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
-                                        snackbarHostState.showSnackbar("Synchronisé ($docCount documents, ${appErrorsList.size} erreurs).")
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ElectricBluePrimary.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, ElectricBluePrimary.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onNavigateToPersonalAccount() }
+                                    .testTag("btn_admin_personal_space")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.School, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Mon Espace",
+                                        color = ElectricBlueGlow,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            if (pendingRequestsCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = BibliobfRed.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, BibliobfRed.copy(alpha = 0.75f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { selectedTab = 1 }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = BibliobfRed, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "$pendingRequestsCount demande(s)",
+                                            color = BibliobfRed,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
-                                },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
-                                    .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
-                            ) {
-                                Icon(Icons.Filled.Sync, contentDescription = "Actualiser", tint = ElectricBlueGlow, modifier = Modifier.size(17.dp))
+                                }
                             }
 
-                            IconButton(
-                                onClick = { showLogoutDialog = true },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(BibliobfRed.copy(alpha = 0.15f))
-                                    .border(1.dp, BibliobfRed.copy(alpha = 0.6f), CircleShape)
-                            ) {
-                                Icon(Icons.Filled.Logout, contentDescription = "Se déconnecter", tint = BibliobfRed, modifier = Modifier.size(17.dp))
+                            if (openErrorsCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = BibliobfOrange.copy(alpha = 0.15f),
+                                    border = BorderStroke(1.dp, BibliobfOrange.copy(alpha = 0.75f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { selectedTab = 5 }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Filled.BugReport, contentDescription = null, tint = BibliobfOrange, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "$openErrorsCount erreur(s)",
+                                            color = BibliobfOrange,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = ElectricBluePrimary.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, ElectricBluePrimary),
-                            modifier = Modifier.clickable { onNavigateToPersonalAccount() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.School, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "Mon Espace",
-                                    color = ElectricBlueGlow,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        if (pendingRequestsCount > 0) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFEF4444).copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, Color(0xFFEF4444)),
-                                modifier = Modifier.clickable { selectedTab = 1 }
+                                color = BibliobfPurple.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedTab = 4 }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Icon(Icons.Filled.VpnKey, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "$pendingRequestsCount demande(s)",
-                                        color = Color(0xFFEF4444),
-                                        fontSize = 11.5.sp,
+                                        text = "APIs IA",
+                                        color = BibliobfPurple,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false
                                     )
                                 }
-                            }
-                        }
-
-                        if (openErrorsCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = BibliobfOrange.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, BibliobfOrange),
-                                modifier = Modifier.clickable { selectedTab = 5 }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Filled.BugReport, contentDescription = null, tint = BibliobfOrange, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "$openErrorsCount erreur(s)",
-                                        color = BibliobfOrange,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = BibliobfPurple.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.7f)),
-                            modifier = Modifier.clickable { selectedTab = 4 }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.VpnKey, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "APIs IA",
-                                    color = BibliobfPurple,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
                             }
                         }
                     }
@@ -603,28 +653,31 @@ fun AdminDashboardScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
-                // Horizontal Tabs Bar
+                // Horizontal Tabs Bar (spacious, >=42dp touch height, zero clipping/overlap)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabTitles.forEachIndexed { index, title ->
                         val isSelected = selectedTab == index
                         Surface(
                             modifier = Modifier
+                                .heightIn(min = 42.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable { selectedTab = index },
+                                .clickable { selectedTab = index }
+                                .testTag("admin_tab_$index"),
                             shape = RoundedCornerShape(14.dp),
-                            color = if (isSelected) LiquidBlueGradientColor else (if (isDark) Color(0x331E293B) else Color(0x44FFFFFF)),
+                            color = if (isSelected) LiquidBlueGradientColor else (if (isDark) Color(0xFF1E293B) else Color(0xFFFFFFFF)),
                             border = BorderStroke(1.dp, if (isSelected) ElectricBlueGlow else (if (isDark) DarkGlassBorder else LightGlassBorder))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .background(if (isSelected) LiquidBlueGradient else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -640,21 +693,23 @@ fun AdminDashboardScreen(
                                         8 -> Icons.Filled.MenuBook
                                         9 -> Icons.Filled.Report
                                         10 -> Icons.Filled.School
+                                        11 -> Icons.Filled.Apartment
                                         else -> Icons.Filled.Report
                                     }
                                     Icon(
                                         icon,
                                         contentDescription = null,
                                         tint = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = title,
-                                        fontSize = 12.sp,
+                                        fontSize = 12.5.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSelected) Color.White else (if (isDark) DarkTextSecondary else LightTextSecondary),
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     if (index == 1 && pendingRequestsCount > 0) {
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -664,10 +719,10 @@ fun AdminDashboardScreen(
                                         ) {
                                             Text(
                                                 text = "$pendingRequestsCount",
-                                                fontSize = 9.sp,
+                                                fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                             )
                                         }
                                     }
@@ -679,10 +734,10 @@ fun AdminDashboardScreen(
                                         ) {
                                             Text(
                                                 text = "$openErrorsCount",
-                                                fontSize = 9.sp,
+                                                fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                             )
                                         }
                                     }
@@ -810,6 +865,50 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Ouvertures (auj. / total)",
+                                        value = "${analyticsReport.opensToday} / ${analyticsReport.totalOpens}",
+                                        color = ElectricBlueGlow,
+                                        icon = Icons.Filled.OpenInNew,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Consultations (auj. / total)",
+                                        value = "${analyticsReport.consultationsToday} / ${analyticsReport.totalConsultations}",
+                                        color = BibliobfGreen,
+                                        icon = Icons.Filled.Visibility,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            item {
+                                AdminDailyMetricsChartCard(
+                                    opens14Days = analyticsReport.opens14Days,
+                                    consultations14Days = analyticsReport.consultations14Days,
+                                    isDark = isDark
+                                )
+                            }
+
+                            item {
+                                AdminRetentionCard(
+                                    retention = analyticsReport.retention,
+                                    isDark = isDark
+                                )
+                            }
+
+                            item {
+                                AdminCityActivityCard(
+                                    cities = analyticsReport.cityLeaderboard,
+                                    isDark = isDark
+                                )
                             }
 
                             // SECTION RÉPARTITION DU CATALOGUE PAR TYPE
@@ -2420,7 +2519,7 @@ fun AdminDashboardScreen(
                     }
 
                     4 -> {
-                        // TAB 4: APIS IA, REQUÊTES, QUOTAS & DIAGNOSTIC EN DIRECT
+                        // TAB 4: APIS IA, REQUÊTES, QUOTAS & GESTION COMPLÈTE DES CLÉS
                         var remoteKeysText by remember {
                             mutableStateOf(
                                 com.example.data.ai.RemoteApiKeyManager
@@ -2428,6 +2527,8 @@ fun AdminDashboardScreen(
                                     .joinToString("\n")
                             )
                         }
+                        var singleKeyInput by remember { mutableStateOf("") }
+                        var isAddingSingleKey by remember { mutableStateOf(false) }
                         var hasEditedKeys by remember { mutableStateOf(false) }
                         var githubJsonUrlText by remember {
                             mutableStateOf(
@@ -2435,9 +2536,14 @@ fun AdminDashboardScreen(
                                     .getCustomGithubConfigUrl(context)
                             )
                         }
+                        var showBulkEditor by remember { mutableStateOf(false) }
                         var showAdvancedUrl by remember { mutableStateOf(false) }
                         var isSavingAiKeys by remember { mutableStateOf(false) }
                         var isTestingKeys by remember { mutableStateOf(false) }
+                        var testingSingleKeyId by remember { mutableStateOf<String?>(null) }
+                        var togglingKeyId by remember { mutableStateOf<String?>(null) }
+                        var keyPendingDelete by remember { mutableStateOf<com.example.data.ai.RemoteApiKeyManager.KeyHealthInfo?>(null) }
+                        var isDeletingKey by remember { mutableStateOf(false) }
                         var isRefreshingStats by remember { mutableStateOf(false) }
                         var keyHealthList by remember {
                             mutableStateOf(com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context))
@@ -2449,7 +2555,10 @@ fun AdminDashboardScreen(
                             mutableStateOf<Map<String, com.example.data.ai.RemoteApiKeyManager.KeyDiagnosticResult>>(emptyMap())
                         }
 
-                        LaunchedEffect(Unit) {
+                        val aiConfigVersion by com.example.data.ai.RemoteApiKeyManager.configVersionFlow.collectAsStateWithLifecycle()
+
+                        LaunchedEffect(aiConfigVersion) {
+                            com.example.data.ai.RemoteApiKeyManager.startRealtimeConfigListener(context)
                             com.example.data.ai.RemoteApiKeyManager.forceRefreshNow(context)
                             val allConfigured = com.example.data.ai.RemoteApiKeyManager.getAllConfiguredKeys(context)
                             if (!hasEditedKeys && allConfigured.isNotEmpty()) {
@@ -2461,6 +2570,61 @@ fun AdminDashboardScreen(
                             }
                             telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
                             keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                        }
+
+                        if (keyPendingDelete != null) {
+                            val target = keyPendingDelete!!
+                            AlertDialog(
+                                onDismissRequest = { if (!isDeletingKey) keyPendingDelete = null },
+                                icon = { Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = BibliobfRed) },
+                                title = {
+                                    Text(
+                                        text = if (target.isBuiltInFallback) "Désactiver cette clé intégrée ?" else "Supprimer cette clé API ?",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = if (target.isBuiltInFallback) {
+                                            "La clé ${target.maskedPreview} est intégrée au build de l'application. Elle sera immédiatement désactivée dans le Cloud pour tous les utilisateurs."
+                                        } else {
+                                            "La clé ${target.maskedPreview} (${target.providerLabel}) sera supprimée du pool Cloud pour tous les appareils."
+                                        }
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        enabled = !isDeletingKey,
+                                        colors = ButtonDefaults.buttonColors(containerColor = BibliobfRed),
+                                        onClick = {
+                                            isDeletingKey = true
+                                            coroutineScope.launch {
+                                                val res = com.example.data.ai.RemoteApiKeyManager.deleteConfiguredKey(context, target.rawKey)
+                                                isDeletingKey = false
+                                                keyPendingDelete = null
+                                                res.fold(
+                                                    onSuccess = {
+                                                        hasEditedKeys = false
+                                                        remoteKeysText = com.example.data.ai.RemoteApiKeyManager.getAllConfiguredKeys(context).joinToString("\n")
+                                                        keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                        snackbarHostState.showSnackbar("Clé ${target.maskedPreview} supprimée/désactivée.")
+                                                    },
+                                                    onFailure = { err ->
+                                                        snackbarHostState.showSnackbar(err.message ?: "Erreur lors de la suppression.")
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Text(if (isDeletingKey) "Suppression..." else "Confirmer", color = Color.White)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(enabled = !isDeletingKey, onClick = { keyPendingDelete = null }) {
+                                        Text("Annuler")
+                                    }
+                                }
+                            )
                         }
 
                         LazyColumn(
@@ -2481,7 +2645,7 @@ fun AdminDashboardScreen(
                                             )
                                         }
                                         Text(
-                                            "Gérez vos clés Gemini (AIza...) et Vertex Express (AQ....) sans mise à jour APK. En cas de quota 429 ou d'erreur, l'application bascule automatiquement et reste silencieuse côté élève.",
+                                            "Activez, désactivez, testez ou supprimez chaque clé Gemini (AIza...) et Vertex Express (AQ....) en temps réel sans mise à jour APK.",
                                             fontSize = 11.5.sp,
                                             color = if (isDark) DarkTextSecondary else LightTextSecondary
                                         )
@@ -2533,11 +2697,77 @@ fun AdminDashboardScreen(
                                 }
                             }
 
+                            // Ajout rapide d'une clé API
+                            item {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            "Ajouter une nouvelle clé API",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = singleKeyInput,
+                                                onValueChange = { singleKeyInput = it },
+                                                label = { Text("Clé AIza... ou AQ....") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_single_ai_key_input")
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    if (isAddingSingleKey || singleKeyInput.isBlank()) return@Button
+                                                    isAddingSingleKey = true
+                                                    coroutineScope.launch {
+                                                        val res = com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(context, singleKeyInput)
+                                                        isAddingSingleKey = false
+                                                        res.fold(
+                                                            onSuccess = { count ->
+                                                                singleKeyInput = ""
+                                                                hasEditedKeys = false
+                                                                remoteKeysText = com.example.data.ai.RemoteApiKeyManager.getAllConfiguredKeys(context).joinToString("\n")
+                                                                keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                                snackbarHostState.showSnackbar("Clé ajoutée et publiée ($count clé(s) active(s)).")
+                                                            },
+                                                            onFailure = { err ->
+                                                                snackbarHostState.showSnackbar(err.message ?: "Impossible d'ajouter cette clé.")
+                                                            }
+                                                        )
+                                                    }
+                                                },
+                                                enabled = !isAddingSingleKey && singleKeyInput.isNotBlank(),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 52.dp)
+                                                    .testTag("admin_add_single_ai_key_button")
+                                            ) {
+                                                if (isAddingSingleKey) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                                } else {
+                                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Ajouter", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             item {
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Button(
                                         onClick = {
@@ -2550,21 +2780,23 @@ fun AdminDashboardScreen(
                                                 telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
                                                 isTestingKeys = false
                                                 val okCount = res.count { it.working }
-                                                snackbarHostState.showSnackbar("Test terminé : $okCount/${res.size} clé(s) opérationnelle(s).")
+                                                snackbarHostState.showSnackbar("Test terminé : $okCount/${res.size} clé(s) active(s) opérationnelle(s).")
                                             }
                                         },
                                         enabled = !isTestingKeys,
                                         colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.testTag("admin_test_ai_keys_button")
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_test_ai_keys_button")
                                     ) {
                                         if (isTestingKeys) {
-                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
                                         } else {
-                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (isTestingKeys) "Test en cours..." else "Tester mes clés", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                        Text(if (isTestingKeys) "Test en cours..." else "Tester actives", fontSize = 12.sp, maxLines = 1, softWrap = false)
                                     }
 
                                     OutlinedButton(
@@ -2578,10 +2810,11 @@ fun AdminDashboardScreen(
                                                 snackbarHostState.showSnackbar("Statistiques Cloud actualisées.")
                                             }
                                         },
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
-                                        Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(if (isRefreshingStats) "Sync..." else "Actualiser stats", fontSize = 12.sp, maxLines = 1, softWrap = false)
                                     }
 
@@ -2590,15 +2823,17 @@ fun AdminDashboardScreen(
                                             com.example.data.ai.RemoteApiKeyManager.clearSessionHealth()
                                             keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
                                             coroutineScope.launch {
-                                                snackbarHostState.showSnackbar("Toutes les clés ont été réactivées.")
+                                                snackbarHostState.showSnackbar("Verrous temporaires (429/403) réinitialisés.")
                                             }
                                         },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.testTag("admin_reset_key_health_button")
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_reset_key_health_button")
                                     ) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Réactiver toutes", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Réinitialiser santé", fontSize = 12.sp, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -2610,9 +2845,17 @@ fun AdminDashboardScreen(
                                         com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE -> "Active" to Color(0xFF10B981)
                                         com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429 -> "Pause quota (429)" to BibliobfOrange
                                         com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED -> "Refusée" to BibliobfRed
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.DISABLED -> "Désactivée" to (if (isDark) DarkTextSecondary else LightTextSecondary)
                                     }
-                                    LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val isTogglingThis = togglingKeyId == info.metrics.keyId
+                                    val isTestingThis = testingSingleKeyId == info.metrics.keyId
+                                    LiquidGlassCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_ai_key_card_$idx"),
+                                        cornerRadius = 16.dp
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2623,12 +2866,15 @@ fun AdminDashboardScreen(
                                                         text = "${idx + 1}. ${info.maskedPreview}",
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 13.5.sp,
-                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                        color = (if (isDark) DarkTextPrimary else LightTextPrimary).copy(alpha = if (info.isEnabled) 1f else 0.6f),
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        text = info.providerLabel + (if (info.metrics.lastEndpointLabel.isNotBlank()) " • ${info.metrics.lastEndpointLabel}" else "") + (if (info.metrics.lastModel.isNotBlank()) " • ${info.metrics.lastModel}" else ""),
+                                                        text = info.providerLabel +
+                                                            (if (info.isBuiltInFallback) " • Intégrée" else "") +
+                                                            (if (info.metrics.lastEndpointLabel.isNotBlank()) " • ${info.metrics.lastEndpointLabel}" else "") +
+                                                            (if (info.metrics.lastModel.isNotBlank()) " • ${info.metrics.lastModel}" else ""),
                                                         fontSize = 11.sp,
                                                         color = if (isDark) DarkTextSecondary else LightTextSecondary,
                                                         maxLines = 1,
@@ -2636,21 +2882,22 @@ fun AdminDashboardScreen(
                                                     )
                                                 }
                                                 Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = badgeColor.copy(alpha = 0.16f)
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = badgeColor.copy(alpha = 0.16f),
+                                                    border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.4f))
                                                 ) {
                                                     Text(
                                                         text = badgeLabel,
                                                         fontSize = 10.5.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = badgeColor,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                                     )
                                                 }
                                             }
 
                                             FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 Text("Req: ${info.metrics.requests}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ElectricBlueGlow)
@@ -2684,6 +2931,94 @@ fun AdminDashboardScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+
+                                            HorizontalDivider(color = (if (isDark) DarkGlassBorder else LightGlassBorder).copy(alpha = 0.7f))
+
+                                            // Per-key controls: Enable/Disable Switch, Single Test, Delete
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Switch(
+                                                        checked = info.isEnabled,
+                                                        enabled = !isTogglingThis,
+                                                        onCheckedChange = { newEnabled ->
+                                                            togglingKeyId = info.metrics.keyId
+                                                            coroutineScope.launch {
+                                                                val res = com.example.data.ai.RemoteApiKeyManager.setKeyEnabled(context, info.rawKey, newEnabled)
+                                                                togglingKeyId = null
+                                                                keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                                res.onFailure { err ->
+                                                                    snackbarHostState.showSnackbar(err.message ?: "Échec mise à jour clé.")
+                                                                }
+                                                            }
+                                                        },
+                                                        modifier = Modifier.testTag("admin_toggle_key_$idx")
+                                                    )
+                                                    Text(
+                                                        text = if (isTogglingThis) "Mise à jour..." else if (info.isEnabled) "Activée" else "Désactivée",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (info.isEnabled) Color(0xFF10B981) else (if (isDark) DarkTextSecondary else LightTextSecondary)
+                                                    )
+                                                }
+
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            if (isTestingThis) return@OutlinedButton
+                                                            testingSingleKeyId = info.metrics.keyId
+                                                            coroutineScope.launch {
+                                                                val singleDiag = com.example.data.ai.RemoteApiKeyManager.diagnoseSingleKey(context, info.rawKey)
+                                                                diagnosticResults = diagnosticResults + (singleDiag.keyId to singleDiag)
+                                                                keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                                telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+                                                                testingSingleKeyId = null
+                                                            }
+                                                        },
+                                                        enabled = !isTestingThis,
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 42.dp)
+                                                            .testTag("admin_test_single_key_$idx")
+                                                    ) {
+                                                        if (isTestingThis) {
+                                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                        } else {
+                                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Tester", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                                        }
+                                                    }
+
+                                                    IconButton(
+                                                        onClick = { keyPendingDelete = info },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(42.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(BibliobfRed.copy(alpha = 0.12f))
+                                                            .border(1.dp, BibliobfRed.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                                            .testTag("admin_delete_key_$idx")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.DeleteOutline,
+                                                            contentDescription = "Supprimer cette clé",
+                                                            tint = BibliobfRed,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2692,97 +3027,117 @@ fun AdminDashboardScreen(
                             item {
                                 LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text(
-                                            "Ajouter / Mettre à jour les clés",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                        )
-                                        OutlinedTextField(
-                                            value = remoteKeysText,
-                                            onValueChange = {
-                                                remoteKeysText = it
-                                                hasEditedKeys = true
-                                            },
-                                            label = { Text("Clés API (1 par ligne ou séparées par virgule)") },
-                                            placeholder = { Text("AIza...\nAQ....") },
-                                            minLines = 3,
-                                            maxLines = 7,
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_ai_keys_input"),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-
-                                        TextButton(
-                                            onClick = { showAdvancedUrl = !showAdvancedUrl },
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { showBulkEditor = !showBulkEditor }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = if (showAdvancedUrl) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = if (showAdvancedUrl) "Masquer URL JSON externe" else "Optionnel : URL JSON privée",
-                                                fontSize = 11.5.sp
+                                                "Édition groupée & URL JSON distante",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                            )
+                                            Icon(
+                                                imageVector = if (showBulkEditor) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                contentDescription = null,
+                                                tint = ElectricBlueGlow
                                             )
                                         }
 
-                                        AnimatedVisibility(visible = showAdvancedUrl) {
-                                            Column {
+                                        AnimatedVisibility(visible = showBulkEditor) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 OutlinedTextField(
-                                                    value = githubJsonUrlText,
-                                                    onValueChange = { githubJsonUrlText = it },
-                                                    label = { Text("URL JSON distante privée (optionnelle)") },
-                                                    placeholder = { Text("https://.../api-keys.json") },
-                                                    singleLine = true,
-                                                    modifier = Modifier.fillMaxWidth(),
+                                                    value = remoteKeysText,
+                                                    onValueChange = {
+                                                        remoteKeysText = it
+                                                        hasEditedKeys = true
+                                                    },
+                                                    label = { Text("Clés API (1 par ligne ou séparées par virgule)") },
+                                                    placeholder = { Text("AIza...\nAQ....") },
+                                                    minLines = 3,
+                                                    maxLines = 7,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("admin_ai_keys_input"),
                                                     shape = RoundedCornerShape(10.dp)
                                                 )
-                                                Text(
-                                                    text = "Recommandé pour garder votre dépôt GitHub public sans exposer de clés.",
-                                                    fontSize = 10.sp,
-                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary,
-                                                    modifier = Modifier.padding(top = 4.dp)
+
+                                                TextButton(
+                                                    onClick = { showAdvancedUrl = !showAdvancedUrl },
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (showAdvancedUrl) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = if (showAdvancedUrl) "Masquer URL JSON externe" else "Optionnel : URL JSON privée",
+                                                        fontSize = 11.5.sp
+                                                    )
+                                                }
+
+                                                AnimatedVisibility(visible = showAdvancedUrl) {
+                                                    Column {
+                                                        OutlinedTextField(
+                                                            value = githubJsonUrlText,
+                                                            onValueChange = { githubJsonUrlText = it },
+                                                            label = { Text("URL JSON distante privée (optionnelle)") },
+                                                            placeholder = { Text("https://.../api-keys.json") },
+                                                            singleLine = true,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        )
+                                                        Text(
+                                                            text = "Recommandé pour garder votre dépôt GitHub public sans exposer de clés.",
+                                                            fontSize = 10.sp,
+                                                            color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                            modifier = Modifier.padding(top = 4.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                LiquidGlassButton(
+                                                    text = if (isSavingAiKeys) "Synchronisation..." else "Publier la liste complète dans le Cloud",
+                                                    icon = if (isSavingAiKeys) null else Icons.Filled.CloudUpload,
+                                                    isLoading = isSavingAiKeys,
+                                                    onClick = {
+                                                        isSavingAiKeys = true
+                                                        coroutineScope.launch {
+                                                            val res = com.example.data.ai.RemoteApiKeyManager.publishCloudAiConfig(
+                                                                context = context,
+                                                                rawKeysInput = remoteKeysText,
+                                                                remoteConfigUrl = githubJsonUrlText
+                                                            )
+                                                            isSavingAiKeys = false
+                                                            res.fold(
+                                                                onSuccess = { count ->
+                                                                    hasEditedKeys = false
+                                                                    remoteKeysText = com.example.data.ai.RemoteApiKeyManager
+                                                                        .getAllConfiguredKeys(context)
+                                                                        .joinToString("\n")
+                                                                    keyHealthList = com.example.data.ai.RemoteApiKeyManager
+                                                                        .getKeyHealthStatus(context)
+                                                                    snackbarHostState.showSnackbar("Pool IA publié ($count clé(s) active(s) sur tous les appareils) !")
+                                                                },
+                                                                onFailure = { err ->
+                                                                    snackbarHostState.showSnackbar(err.message ?: "Erreur d'enregistrement des clés IA.")
+                                                                }
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("admin_save_ai_keys_button")
                                                 )
                                             }
                                         }
-
-                                        LiquidGlassButton(
-                                            text = if (isSavingAiKeys) "Synchronisation..." else "Publier les clés IA dans le Cloud",
-                                            icon = if (isSavingAiKeys) null else Icons.Filled.CloudUpload,
-                                            isLoading = isSavingAiKeys,
-                                            onClick = {
-                                                isSavingAiKeys = true
-                                                coroutineScope.launch {
-                                                    val res = com.example.data.ai.RemoteApiKeyManager.publishCloudAiConfig(
-                                                        context = context,
-                                                        rawKeysInput = remoteKeysText,
-                                                        remoteConfigUrl = githubJsonUrlText
-                                                    )
-                                                    isSavingAiKeys = false
-                                                    res.fold(
-                                                        onSuccess = { count ->
-                                                            hasEditedKeys = false
-                                                            remoteKeysText = com.example.data.ai.RemoteApiKeyManager
-                                                                .getAllConfiguredKeys(context)
-                                                                .joinToString("\n")
-                                                            keyHealthList = com.example.data.ai.RemoteApiKeyManager
-                                                                .getKeyHealthStatus(context)
-                                                            snackbarHostState.showSnackbar("Pool IA publié ($count clé(s) active(s) sur tous les appareils) !")
-                                                        },
-                                                        onFailure = { err ->
-                                                            snackbarHostState.showSnackbar(err.message ?: "Erreur d'enregistrement des clés IA.")
-                                                        }
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("admin_save_ai_keys_button")
-                                        )
                                     }
                                 }
                             }
@@ -3601,57 +3956,53 @@ fun AdminDashboardScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     cornerRadius = 18.dp
                                 ) {
-                                    Column {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(end = 10.dp)
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(Icons.Filled.MenuBook, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(20.dp))
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        "Programmes & Matières",
-                                                        fontSize = 16.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Filled.MenuBook, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(20.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
-                                                    "${allSubjectsList.size} matière(s) intégrée(s) dans la base centrale",
-                                                    fontSize = 11.sp,
-                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                )
-                                            }
-
-                                            Button(
-                                                onClick = { showAddSubjectForm = !showAddSubjectForm },
-                                                shape = RoundedCornerShape(12.dp),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = if (showAddSubjectForm) BibliobfRed.copy(alpha = 0.85f) else ElectricBluePrimary
-                                                )
-                                            ) {
-                                                Icon(
-                                                    if (showAddSubjectForm) Icons.Filled.Close else Icons.Filled.Add,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    if (showAddSubjectForm) "Fermer" else "Nouvelle Matière",
-                                                    fontSize = 12.sp,
+                                                    "Programmes & Matières",
+                                                    fontSize = 16.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
                                                     maxLines = 1,
-                                                    softWrap = false
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                "${allSubjectsList.size} matière(s) intégrée(s) dans la base centrale",
+                                                fontSize = 11.5.sp,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = { showAddSubjectForm = !showAddSubjectForm },
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (showAddSubjectForm) BibliobfRed.copy(alpha = 0.85f) else ElectricBluePrimary
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_toggle_add_subject_button")
+                                        ) {
+                                            Icon(
+                                                if (showAddSubjectForm) Icons.Filled.Close else Icons.Filled.Add,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                if (showAddSubjectForm) "Fermer le formulaire" else "Nouvelle Matière",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
 
                                         Spacer(modifier = Modifier.height(14.dp))
@@ -4237,6 +4588,13 @@ fun AdminDashboardScreen(
                         snackbarHostState = snackbarHostState
                     )
                 }
+                    11 -> {
+                        // TAB 11: VILLES & ÉTABLISSEMENTS (SYNCHRONISÉS CLOUD)
+                        AdminSchoolsSection(
+                            snackbarHostState = snackbarHostState,
+                            isDark = isDark
+                        )
+                    }
             }
         }
     }

@@ -917,4 +917,64 @@ class SyncAndAiResilienceTest {
         )
         assertEquals(listOf("novel_horla"), explicitNovelSearch.map { it.id })
     }
+
+    @Test
+    fun remoteApiKeyManager_disabledKeysAreParsedExcludedAndShownInHealthStatus() {
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        val prefs = context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        try {
+            val keyActive = "AIzaSyActiveTestKey000000000000001"
+            val keyDisabled = "AQ.Ab8RN6DisabledTestKey0000000002"
+
+            val firestoreDoc = JSONObject(
+                """
+                {
+                  "fields": {
+                    "apiKeys": {
+                      "arrayValue": {
+                        "values": [
+                          {"stringValue": "$keyActive"},
+                          {"stringValue": "$keyDisabled"}
+                        ]
+                      }
+                    },
+                    "disabledKeys": {
+                      "arrayValue": {
+                        "values": [
+                          {"stringValue": "$keyDisabled"}
+                        ]
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+            val parsed = com.example.data.ai.RemoteApiKeyManager.parseFirestoreAiConfigDocument(firestoreDoc)
+            assertTrue(parsed.hasDisabledField)
+            assertEquals(setOf(keyDisabled), parsed.disabledKeys)
+            assertEquals(listOf(keyActive, keyDisabled), parsed.keys)
+
+            prefs.edit()
+                .putString("cached_remote_keys_json", """["$keyActive","$keyDisabled"]""")
+                .putString("disabled_remote_keys_json", """["$keyDisabled"]""")
+                .commit()
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+
+            val candidates = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
+            assertTrue(candidates.contains(keyActive))
+            assertFalse(candidates.contains(keyDisabled))
+
+            val health = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+            val activeInfo = health.first { it.rawKey == keyActive }
+            val disabledInfo = health.first { it.rawKey == keyDisabled }
+            assertTrue(activeInfo.isEnabled)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE, activeInfo.status)
+            assertFalse(disabledInfo.isEnabled)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.KeyStatus.DISABLED, disabledInfo.status)
+        } finally {
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            prefs.edit().clear().commit()
+        }
+    }
 }

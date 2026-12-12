@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.model.DocumentEntity
 import com.example.ui.theme.*
 import com.example.util.PdfThumbnailHelper
@@ -49,32 +52,15 @@ fun PdfCoverView(
     showBottomEndPageBadge: Boolean = true
 ) {
     val context = LocalContext.current
+    val isDark = ThemeState.isDarkMode
 
-    val memoryBitmap = remember(document.id) { PdfThumbnailHelper.getFromMemory(document.id) }
-    val initialLocalThumb = remember(document.id) { PdfThumbnailHelper.getLocalCoverFile(context, document.id) }
-    var currentBitmap by remember(document.id) { mutableStateOf<Bitmap?>(memoryBitmap) }
-    var thumbFile by remember(document.id) { mutableStateOf<File?>(initialLocalThumb) }
-
-    // Vérifier et déclencher le rendu/téléchargement local en arrière-plan (zéro I/O réseau sur le thread UI)
-    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl, document.imageUrisJson) {
-        if (currentBitmap == null && (thumbFile == null || thumbFile?.exists() != true)) {
-            val resolvedFile = withContext(Dispatchers.IO) {
-                val localExisting = PdfThumbnailHelper.getLocalCoverFile(context, document.id)
-                if (localExisting != null && localExisting.exists() && localExisting.length() > 50) {
-                    localExisting
-                } else {
-                    PdfThumbnailHelper.getOrCreateThumbnailFile(context, document)
-                }
-            }
-            if (resolvedFile != null && resolvedFile.exists()) {
-                thumbFile = resolvedFile
-                val mem = PdfThumbnailHelper.getFromMemory(document.id)
-                if (mem != null) currentBitmap = mem
-            }
-        }
+    var currentBitmap by remember(document.id) {
+        mutableStateOf<Bitmap?>(PdfThumbnailHelper.getFromMemory(document.id))
     }
-
-    val directCoilCoverUrl = remember(document.coverUrl) {
+    val initialLocalThumb = remember(document.id) {
+        PdfThumbnailHelper.getLocalCoverFile(context, document.id)
+    }
+    val directCoilCoverUrl = remember(document.id, document.coverUrl) {
         val raw = document.coverUrl?.trim().orEmpty()
         raw.takeIf {
             it.startsWith("http://", ignoreCase = true) ||
@@ -83,24 +69,43 @@ fun PdfCoverView(
         }
     }
 
+    // Garder un modèle stable tant que la vue est montée pour éviter le switch AsyncImage -> flicker
+    var isResolvingLocal by remember(document.id) {
+        mutableStateOf(currentBitmap == null && initialLocalThumb == null && directCoilCoverUrl == null)
+    }
+    var coilFailed by remember(document.id, directCoilCoverUrl) { mutableStateOf(false) }
+    var coilLoading by remember(document.id, directCoilCoverUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(document.id, document.coverUrl, document.pdfUrl, document.imageUrisJson) {
+        if (currentBitmap != null) return@LaunchedEffect
+
+        if (initialLocalThumb != null || directCoilCoverUrl == null) {
+            // Décodage mémoire rapide (ou extraction/téléchargement Firestore/Scan) sans double-modèle Coil
+            val bmp = withContext(Dispatchers.IO) {
+                PdfThumbnailHelper.loadCoverBitmapOrCreate(context, document)
+            }
+            if (bmp != null) {
+                currentBitmap = bmp
+            }
+            isResolvingLocal = false
+        } else {
+            // URL HTTP directe : laisser Coil afficher sans interruption, et mettre en cache disque silencieusement en arrière-plan pour le mode hors-ligne
+            withContext(Dispatchers.IO) {
+                PdfThumbnailHelper.ensureCoverDownloadedAndSaved(context, document)
+            }
+        }
+    }
+
+    val placeholderBg = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-            .background(Color.White),
+            .background(placeholderBg),
         contentAlignment = Alignment.Center
     ) {
-        // Priorité absolue au fichier local/mémoire pour fonctionner 100% hors ligne
-        val activeThumb = thumbFile
         val activeBmp = currentBitmap
         when {
-            activeThumb != null && activeThumb.exists() -> {
-                AsyncImage(
-                    model = activeThumb,
-                    contentDescription = "Page 1 du document ${document.title}",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
             activeBmp != null -> {
                 Image(
                     bitmap = activeBmp.asImageBitmap(),
@@ -109,18 +114,47 @@ fun PdfCoverView(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            directCoilCoverUrl != null -> {
+            directCoilCoverUrl != null && !coilFailed -> {
+                val request = remember(document.id, directCoilCoverUrl) {
+                    ImageRequest.Builder(context)
+                        .data(directCoilCoverUrl)
+                        .memoryCacheKey("cover_${document.id.trim()}")
+                        .diskCacheKey("cover_${document.id.trim()}")
+                        .crossfade(160)
+                        .build()
+                }
+                if (coilLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(rememberShimmerBrush(isDark))
+                    )
+                }
                 AsyncImage(
-                    model = directCoilCoverUrl,
+                    model = request,
                     contentDescription = "Page 1 du document ${document.title}",
                     contentScale = ContentScale.Crop,
+                    onLoading = { coilLoading = true },
+                    onSuccess = { coilLoading = false },
+                    onError = {
+                        coilLoading = false
+                        coilFailed = true
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            else -> {
-                // Fond neutre sobre pendant le chargement initial
+            isResolvingLocal -> {
                 Box(
-                    modifier = Modifier.fillMaxSize().background(Color(0xFFF8FAFC)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(rememberShimmerBrush(isDark))
+                )
+            }
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC)),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -128,7 +162,7 @@ fun PdfCoverView(
                             imageVector = Icons.Filled.PictureAsPdf,
                             contentDescription = null,
                             tint = SlateBluePrimary.copy(alpha = 0.6f),
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text("Page 1", fontSize = 10.sp, color = SlateBluePrimary.copy(alpha = 0.8f), fontWeight = FontWeight.Bold)
