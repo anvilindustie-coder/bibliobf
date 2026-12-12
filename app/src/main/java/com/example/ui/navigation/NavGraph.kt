@@ -736,31 +736,50 @@ fun BibliobfNavGraph(
                 }
 
                 // -------------------------------------------------------------
-                // 13. ADMIN DASHBOARD
+                // 13. ADMIN DASHBOARD (STRICT ADMIN GUARD)
                 // -------------------------------------------------------------
                 composable(Screen.AdminDashboard.route) {
-                    AdminDashboardScreen(
-                        repository = repository,
-                        onNavigateBack = { navController.popBackStack() },
-                        onNavigateToDetail = { docId ->
-                            navController.navigate(Screen.DocumentDetail.createRoute(docId))
-                        },
-                        onNavigateToPersonalAccount = {
-                            navController.navigate(Screen.Home.route) {
-                                popUpTo(navController.graph.id) { inclusive = true }
+                    val syncUser = remember { authRepository.getCurrentUserSync() }
+                    val observedAdminUser by authRepository.getCurrentUserFlow()
+                        .collectAsStateWithLifecycle(initialValue = syncUser)
+                    val isAuthorizedAdmin = observedAdminUser?.role?.equals("ADMIN", ignoreCase = true) == true
+
+                    LaunchedEffect(isAuthorizedAdmin, observedAdminUser?.id) {
+                        if (!isAuthorizedAdmin) {
+                            val fallbackRoute = if (observedAdminUser == null) Screen.Welcome.route else Screen.Home.route
+                            navController.navigate(fallbackRoute) {
+                                popUpTo(Screen.AdminDashboard.route) { inclusive = true }
                                 launchSingleTop = true
                             }
-                        },
-                        onSignOut = {
-                            coroutineScope.launch {
-                                com.example.ui.screens.home.HomeViewModel.clearCachedState()
-                                authRepository.signOut()
-                                navController.navigate(Screen.Welcome.route) {
-                                    popUpTo(0) { inclusive = true }
+                        }
+                    }
+
+                    if (isAuthorizedAdmin) {
+                        AdminDashboardScreen(
+                            repository = repository,
+                            onNavigateBack = { navController.popBackStack() },
+                            onNavigateToDetail = { docId ->
+                                navController.navigate(Screen.DocumentDetail.createRoute(docId))
+                            },
+                            onNavigateToPersonalAccount = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.id) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onSignOut = {
+                                coroutineScope.launch {
+                                    com.example.ui.screens.home.HomeViewModel.clearCachedState()
+                                    authRepository.signOut()
+                                    navController.navigate(Screen.Welcome.route) {
+                                        popUpTo(0) { inclusive = true }
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
                 }
             }
 

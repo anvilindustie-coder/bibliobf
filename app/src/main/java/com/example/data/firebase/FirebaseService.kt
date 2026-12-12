@@ -61,6 +61,7 @@ class FirebaseService(private val context: Context) {
         private const val COLLECTION_NOTIFICATIONS = "bibliobf_notifications"
         private const val COLLECTION_READING_SESSIONS = "bibliobf_reading_sessions"
         private const val COLLECTION_FILE_CHUNKS = "bibliobf_file_chunks"
+        private const val COLLECTION_APP_ERRORS = "bibliobf_app_errors"
         const val FIRESTORE_FILE_PREFIX = "firestore://file/"
         private const val CHUNK_SIZE_BYTES = 700 * 1024 // 700 Ko par chunk (sous la limite de 1 Mio Firestore)
         private const val MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 Mo max
@@ -697,6 +698,32 @@ class FirebaseService(private val context: Context) {
         }
         if (restResp?.code == 404) {
             return@withContext syncDocumentToFirestore(document)
+        }
+        val db = firestore ?: return@withContext false
+        try {
+            withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_DOCUMENTS)
+                    .document(cleanId)
+                    .set(patch, SetOptions.merge())
+                    .await()
+                true
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun updateDocumentCoverUrl(docId: String, coverUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = sanitizeFirestoreId(docId)
+        val cleanCover = coverUrl.trim().take(120_000)
+        if (cleanId.isBlank() || cleanCover.isBlank()) return@withContext false
+        val patch = hashMapOf<String, Any?>(
+            "coverUrl" to cleanCover,
+            "updatedAt" to System.currentTimeMillis()
+        )
+        val restResp = patchDocumentFieldsViaRest(cleanId, patch, useUpdateMask = true)
+        if (restResp != null && restResp.code in 200..299) {
+            return@withContext true
         }
         val db = firestore ?: return@withContext false
         try {
@@ -2742,6 +2769,234 @@ class FirebaseService(private val context: Context) {
             } == true
         } catch (e: Exception) {
             Log.w(TAG, "deleteDocumentComment error: ${e.message}")
+            false
+        }
+    }
+
+    // -------------------------------------------------------------
+    // APP-WIDE ERROR & CRASH TELEMETRY (ADMIN MONITORING ONLY)
+    // -------------------------------------------------------------
+
+    suspend fun reportAppError(report: com.example.util.AppErrorReport): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val cleanId = sanitizeFirestoreId(report.id).ifBlank {
+                sanitizeFirestoreId(com.example.util.AppErrorReporter.buildFingerprintId(report.category, report.title, report.docId))
+            }
+            val now = System.currentTimeMillis()
+            var existingOccurrences = 0
+            var existingCreatedAt = report.createdAt.takeIf { it > 0L } ?: now
+
+            val cfg = resolveFirestoreRestConfig()
+            if (cfg != null) {
+                val (projectId, apiKey, dbId) = cfg
+                val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+                val getEndpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_APP_ERRORS/$encodedId?key=$apiKey"
+                val existingResp = executeRestRequest("GET", getEndpoint)
+                if (existingResp != null && existingResp.code in 200..299 && existingResp.body.trim().startsWith("{")) {
+                    runCatching {
+                        val fields = JSONObject(existingResp.body).optJSONObject("fields")
+                        existingOccurrences = fields?.optJSONObject("occurrences")?.optString("integerValue")?.toIntOrNull() ?: 1
+                        val prevCreated = fields?.optJSONObject("createdAt")?.optString("integerValue")?.toLongOrNull()
+                        if (prevCreated != null && prevCreated > 0L) existingCreatedAt = prevCreated
+                    }
+                }
+            }
+
+            val finalOccurrences = (existingOccurrences + report.occurrences.coerceAtLeast(1)).coerceAtLeast(1)
+            val normCategory = report.category.trim().uppercase().let {
+                if (it in com.example.util.AppErrorReporter.ALLOWED_CATEGORIES) it else "NETWORK"
+            }
+            val payload = hashMapOf<String, Any?>(
+                "id" to cleanId,
+                "category" to normCategory,
+                "title" to com.example.util.AppErrorReporter.sanitizeSensitiveText(report.title).ifBlank { "Anomalie" }.take(240),
+                "details" to com.example.util.AppErrorReporter.sanitizeSensitiveText(report.details).take(7500),
+                "docId" to report.docId.trim().take(150),
+                "docTitle" to com.example.util.AppErrorReporter.sanitizeSensitiveText(report.docTitle).take(280),
+                "screen" to com.example.util.AppErrorReporter.sanitizeSensitiveText(report.screen).take(110),
+                "appVersion" to report.appVersion.trim().take(55),
+                "deviceModel" to report.deviceModel.trim().take(110),
+                "androidVersion" to report.androidVersion.trim().take(38),
+                "userGrade" to report.userGrade.trim().take(75),
+                "status" to "OPEN",
+                "occurrences" to finalOccurrences,
+                "createdAt" to existingCreatedAt.coerceAtLeast(0L),
+                "updatedAt" to now
+            )
+
+            if (cfg != null) {
+                val (projectId, apiKey, dbId) = cfg
+                val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+                val patchEndpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_APP_ERRORS/$encodedId?key=$apiKey"
+                val fieldsObj = JSONObject().apply {
+                    payload.forEach { (k, v) -> put(k, toFirestoreRestValue(v)) }
+                }
+                val resp = executeRestRequest("PATCH", patchEndpoint, JSONObject().put("fields", fieldsObj).toString())
+                if (resp != null && resp.code in 200..299) {
+                    return@withContext true
+                }
+            }
+
+            val db = firestore ?: return@withContext false
+            withTimeoutOrNull(6_000L) {
+                db.collection(COLLECTION_APP_ERRORS)
+                    .document(cleanId)
+                    .set(payload, SetOptions.merge())
+                    .await()
+                true
+            } == true
+        } catch (t: Throwable) {
+            Log.d(TAG, "reportAppError skipped: ${t.message}")
+            false
+        }
+    }
+
+    suspend fun fetchAppErrors(limit: Int = 120): List<com.example.util.AppErrorReport> = withContext(Dispatchers.IO) {
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            try {
+                val (projectId, apiKey, dbId) = cfg
+                val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
+                val queryJson = JSONObject().put(
+                    "structuredQuery",
+                    JSONObject().apply {
+                        put("from", JSONArray().put(JSONObject().put("collectionId", COLLECTION_APP_ERRORS)))
+                        put("orderBy", JSONArray().put(
+                            JSONObject().apply {
+                                put("field", JSONObject().put("fieldPath", "updatedAt"))
+                                put("direction", "DESCENDING")
+                            }
+                        ))
+                        put("limit", limit.coerceIn(10, 300))
+                    }
+                ).toString()
+                val resp = executeRestRequest("POST", endpoint, queryJson)
+                if (resp != null && resp.code in 200..299 && resp.body.trim().startsWith("[")) {
+                    val arr = JSONArray(resp.body)
+                    val out = mutableListOf<com.example.util.AppErrorReport>()
+                    for (i in 0 until arr.length()) {
+                        val docObj = arr.optJSONObject(i)?.optJSONObject("document") ?: continue
+                        val fields = docObj.optJSONObject("fields") ?: continue
+                        fun str(k: String) = fields.optJSONObject(k)?.optString("stringValue")?.trim().orEmpty()
+                        fun intV(k: String, d: Int) = fields.optJSONObject(k)?.optString("integerValue")?.toIntOrNull() ?: d
+                        fun longV(k: String, d: Long) = fields.optJSONObject(k)?.optString("integerValue")?.toLongOrNull() ?: d
+                        val fallbackId = docObj.optString("name", "").substringAfterLast("/").trim()
+                        val id = str("id").ifBlank { fallbackId }
+                        if (id.isBlank()) continue
+                        val title = str("title").ifBlank { "Anomalie" }
+                        out.add(
+                            com.example.util.AppErrorReport(
+                                id = id,
+                                category = str("category").ifBlank { "NETWORK" },
+                                title = title,
+                                details = str("details"),
+                                docId = str("docId"),
+                                docTitle = str("docTitle"),
+                                screen = str("screen"),
+                                appVersion = str("appVersion"),
+                                deviceModel = str("deviceModel"),
+                                androidVersion = str("androidVersion"),
+                                userGrade = str("userGrade"),
+                                status = str("status").ifBlank { "OPEN" },
+                                occurrences = intV("occurrences", 1),
+                                createdAt = longV("createdAt", 0L),
+                                updatedAt = longV("updatedAt", 0L)
+                            )
+                        )
+                    }
+                    return@withContext out.sortedByDescending { it.updatedAt }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "REST fetchAppErrors failed: ${t.message}")
+            }
+        }
+
+        val db = firestore ?: return@withContext emptyList()
+        try {
+            val snap = withTimeoutOrNull(8_000L) {
+                db.collection(COLLECTION_APP_ERRORS)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(limit.toLong())
+                    .get()
+                    .await()
+            } ?: return@withContext emptyList()
+            snap.documents.mapNotNull { doc ->
+                val id = doc.getString("id") ?: doc.id
+                val title = doc.getString("title") ?: return@mapNotNull null
+                com.example.util.AppErrorReport(
+                    id = id,
+                    category = doc.getString("category") ?: "NETWORK",
+                    title = title,
+                    details = doc.getString("details") ?: "",
+                    docId = doc.getString("docId") ?: "",
+                    docTitle = doc.getString("docTitle") ?: "",
+                    screen = doc.getString("screen") ?: "",
+                    appVersion = doc.getString("appVersion") ?: "",
+                    deviceModel = doc.getString("deviceModel") ?: "",
+                    androidVersion = doc.getString("androidVersion") ?: "",
+                    userGrade = doc.getString("userGrade") ?: "",
+                    status = doc.getString("status") ?: "OPEN",
+                    occurrences = (doc.get("occurrences") as? Number)?.toInt() ?: 1,
+                    createdAt = (doc.get("createdAt") as? Number)?.toLong() ?: 0L,
+                    updatedAt = (doc.get("updatedAt") as? Number)?.toLong() ?: 0L
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "fetchAppErrors SDK failed: ${t.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun updateAppErrorStatus(errorId: String, newStatus: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = sanitizeFirestoreId(errorId)
+        val status = if (newStatus.equals("RESOLVED", ignoreCase = true)) "RESOLVED" else "OPEN"
+        val now = System.currentTimeMillis()
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_APP_ERRORS/$encodedId?key=$apiKey&updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt"
+            val fieldsObj = JSONObject()
+                .put("status", toFirestoreRestValue(status))
+                .put("updatedAt", toFirestoreRestValue(now))
+            val resp = executeRestRequest("PATCH", endpoint, JSONObject().put("fields", fieldsObj).toString())
+            if (resp != null && resp.code in 200..299) {
+                return@withContext true
+            }
+        }
+        val db = firestore ?: return@withContext false
+        try {
+            withTimeoutOrNull(6_000L) {
+                db.collection(COLLECTION_APP_ERRORS)
+                    .document(cleanId)
+                    .set(mapOf("status" to status, "updatedAt" to now), SetOptions.merge())
+                    .await()
+                true
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun deleteAppError(errorId: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = sanitizeFirestoreId(errorId)
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_APP_ERRORS/$encodedId?key=$apiKey"
+            val resp = executeRestRequest("DELETE", endpoint)
+            if (resp != null && (resp.code in 200..299 || resp.code == 404)) {
+                return@withContext true
+            }
+        }
+        val db = firestore ?: return@withContext false
+        try {
+            withTimeoutOrNull(6_000L) {
+                db.collection(COLLECTION_APP_ERRORS).document(cleanId).delete().await()
+                true
+            } == true
+        } catch (_: Throwable) {
             false
         }
     }

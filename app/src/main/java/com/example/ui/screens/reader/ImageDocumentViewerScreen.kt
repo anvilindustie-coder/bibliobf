@@ -357,7 +357,12 @@ fun ImageDocumentViewerScreen(
                 modifier = Modifier.fillMaxSize()
             ) { pageIdx ->
                 val imagePath = safePaths.getOrNull(pageIdx)
-                ZoomablePageImage(imagePath = imagePath)
+                ZoomablePageImage(
+                    imagePath = imagePath,
+                    docId = document.id,
+                    docTitle = document.title,
+                    userGrade = document.gradeLevel
+                )
             }
 
             if (correctionMode == CorrectionDisplayMode.SUBJECT_ONLY) {
@@ -646,7 +651,12 @@ fun ImageDocumentViewerScreen(
  * while allowing pinch-to-zoom and double-tap zoom with pan when zoomed in.
  */
 @Composable
-fun ZoomablePageImage(imagePath: String?) {
+fun ZoomablePageImage(
+    imagePath: String?,
+    docId: String = "",
+    docTitle: String = "",
+    userGrade: String = ""
+) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
@@ -724,6 +734,17 @@ fun ZoomablePageImage(imagePath: String?) {
                     val fetched = com.example.util.PdfThumbnailHelper.resolveRemoteMediaToFile(pageContext, imagePath)
                     if (fetched != null) {
                         resolvedFile = fetched
+                    } else if (imagePath.startsWith("firestore://", ignoreCase = true)) {
+                        com.example.util.AppErrorReporter.reportNonFatal(
+                            context = pageContext,
+                            category = "DOCUMENT",
+                            title = "Page scannée inaccessible",
+                            details = "path=${imagePath.take(160)}",
+                            docId = docId,
+                            docTitle = docTitle,
+                            screen = "ImageDocumentViewer",
+                            userGrade = userGrade
+                        )
                     }
                     isLoadingRemote = false
                 }
@@ -737,6 +758,18 @@ fun ZoomablePageImage(imagePath: String?) {
                     model = model,
                     contentDescription = "Page du sujet scanné",
                     contentScale = ContentScale.Fit,
+                    onError = { state ->
+                        com.example.util.AppErrorReporter.reportNonFatal(
+                            context = pageContext,
+                            category = "DOCUMENT",
+                            title = "Image scannée non chargée",
+                            details = "path=${imagePath.take(160)} err=${state.result.throwable.message ?: ""}",
+                            docId = docId,
+                            docTitle = docTitle,
+                            screen = "ImageDocumentViewer",
+                            userGrade = userGrade
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer(

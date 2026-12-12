@@ -214,6 +214,46 @@ test("valid document, comment, notification, reading session succeed and unknown
     })
   );
 
+  await assertSucceeds(
+    db.collection("bibliobf_meta").doc("ai_stats").set({
+      totalRequests: 12,
+      totalSuccesses: 10,
+      totalQuota429s: 1,
+      totalErrors: 1,
+      keyMetricsJson: "[]",
+      updatedAt: 1700000000000,
+    })
+  );
+
+  await assertSucceeds(
+    db.collection("bibliobf_app_errors").doc("err_doc_1").set({
+      id: "err_doc_1",
+      category: "DOCUMENT",
+      title: "Impossible d'ouvrir le PDF",
+      details: "Empty page count",
+      docId: "doc_123",
+      docTitle: "Annales Maths",
+      screen: "PdfReader",
+      appVersion: "1.0.5",
+      deviceModel: "Pixel",
+      androidVersion: "Android 14",
+      userGrade: "Tle D",
+      status: "OPEN",
+      occurrences: 2,
+      createdAt: 1700000000000,
+      updatedAt: 1700000005000,
+    })
+  );
+
+  await assertFails(
+    db.collection("bibliobf_app_errors").doc("err_bad").set({
+      id: "err_bad",
+      category: "INVALID_CAT",
+      title: "Bad",
+      status: "OPEN",
+    })
+  );
+
   await assertFails(
     db.collection("bibliobf_meta").doc("app_version").set({
       latestVersionCode: 0,

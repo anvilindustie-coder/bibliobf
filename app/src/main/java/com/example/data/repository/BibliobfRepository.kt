@@ -2396,6 +2396,16 @@ class BibliobfRepository(
         resolvedFirebaseService?.syncDocumentToFirestore(finalDoc)
     }
 
+    suspend fun getUserByIdDirect(userId: String): UserEntity? = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) null else userDao.getUserDirect(userId)
+    }
+
+    suspend fun adminUpdateDocumentCoverUrl(docId: String, coverUrl: String): Boolean = withContext(Dispatchers.IO) {
+        if (docId.isBlank() || coverUrl.isBlank()) return@withContext false
+        documentDao.updateDocumentCoverUrl(docId, coverUrl)
+        resolvedFirebaseService?.updateDocumentCoverUrl(docId, coverUrl) ?: true
+    }
+
     suspend fun adminVerifyAndReclassify(docId: String, grade: String, subject: String, docType: String, title: String) = withContext(Dispatchers.IO) {
         documentDao.verifyAndReclassifyDocument(docId, grade, subject, docType, title)
         val updated = documentDao.getDocumentByIdDirect(docId)

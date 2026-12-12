@@ -68,11 +68,12 @@ object PdfThumbnailHelper {
         } catch (_: Exception) {}
     }
 
-    private const val MAX_THUMB_PDF_BYTES = 15L * 1024L * 1024L
+    private const val MAX_COVER_IMAGE_BYTES = 2L * 1024L * 1024L
 
     private val generatingMutex = kotlinx.coroutines.sync.Mutex()
     private val renderSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private val activeGenerations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val deadCoverReported = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Recherche le fichier image local de couverture déjà stocké sur l'appareil.
@@ -219,7 +220,7 @@ object PdfThumbnailHelper {
                             val bytes = NetworkHelper.downloadBytesResilient(
                                 url = coverUrl,
                                 userAgent = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-                                maxBytes = 8L * 1024L * 1024L
+                                maxBytes = MAX_COVER_IMAGE_BYTES
                             )
                             if (isValidImageBytes(bytes) && bytes != null) {
                                 val permanentDir = File(context.filesDir, "covers")
@@ -229,54 +230,40 @@ object PdfThumbnailHelper {
                                 if (permanentFile.exists() && permanentFile.length() > 50) {
                                     return@withPermit permanentFile
                                 }
+                            } else if (deadCoverReported.add(docId)) {
+                                AppErrorReporter.reportNonFatal(
+                                    context = context,
+                                    category = "THUMBNAIL",
+                                    title = "Miniature distante invalide ou expirée",
+                                    details = "coverUrl inaccessible (${coverUrl.take(120)})",
+                                    docId = docId,
+                                    docTitle = doc.title,
+                                    screen = "ThumbnailLoader"
+                                )
                             }
                         } catch (e: Throwable) {
                             Log.d(TAG, "Téléchargement direct coverUrl non disponible: ${e.message}")
+                            if (deadCoverReported.add(docId)) {
+                                AppErrorReporter.reportNonFatal(
+                                    context = context,
+                                    category = "THUMBNAIL",
+                                    title = "Erreur chargement miniature",
+                                    details = coverUrl.take(120),
+                                    docId = docId,
+                                    docTitle = doc.title,
+                                    screen = "ThumbnailLoader",
+                                    throwable = e
+                                )
+                            }
                         }
                     }
                 }
 
-                // 3. Extraction depuis le fichier PDF local existant
+                // 3. Extraction légère uniquement depuis le fichier PDF déjà présent sur l'appareil (jamais de téléchargement PDF complet en navigation)
                 val localPdf = PdfStorageManager.getLocalFile(context, docId)
                 if (localPdf != null && localPdf.exists() && localPdf.isFile && localPdf.length() > 100) {
                     val generatedFile = saveThumbnailFromPdfFile(context, docId, localPdf)
                     if (generatedFile != null && generatedFile.exists()) return@withPermit generatedFile
-                }
-
-                // 4. Si PDF distant (HTTP ou firestore://) disponible, extraire la page 1 sans saturer la RAM
-                val fileUrl = doc.pdfUrl?.trim()
-                if (!fileUrl.isNullOrBlank()) {
-                    val tempPdf = File(context.cacheDir, "temp_thumb_${docId.hashCode()}_${System.nanoTime()}.pdf")
-                    try {
-                        val downloadedOk = if (fileUrl.startsWith("http", ignoreCase = true)) {
-                            NetworkHelper.downloadUrlToFileResilient(
-                                url = fileUrl,
-                                targetFile = tempPdf,
-                                maxBytes = MAX_THUMB_PDF_BYTES
-                            )
-                        } else {
-                            val fbBytes = FirebaseService(context).downloadStorageBytes(
-                                storagePath = fileUrl,
-                                maxBytes = MAX_THUMB_PDF_BYTES
-                            )
-                            if (fbBytes != null && fbBytes.size > 100) {
-                                FileOutputStream(tempPdf).use { it.write(fbBytes); it.flush() }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        if (downloadedOk && tempPdf.exists() && PdfStorageManager.isPdfValid(tempPdf)) {
-                            val generatedFile = saveThumbnailFromPdfFile(context, docId, tempPdf)
-                            if (generatedFile != null && generatedFile.exists()) {
-                                return@withPermit generatedFile
-                            }
-                        }
-                    } catch (e: Throwable) {
-                        Log.d(TAG, "Extraction page 1 depuis PDF distant non disponible: ${e.message}")
-                    } finally {
-                        if (tempPdf.exists()) tempPdf.delete()
-                    }
                 }
 
                 // 5. Fallback pour les documents scannés : utiliser la 1ère image de imageUrisJson
@@ -381,6 +368,130 @@ object PdfThumbnailHelper {
      */
     fun preloadThumbnails(context: Context, docs: List<DocumentEntity>) {
         // Déchargé : chargement à la demande uniquement pour préserver la mémoire
+    }
+
+    fun isCoverOnGithubOrRelay(coverUrl: String?): Boolean {
+        val url = coverUrl?.trim()?.lowercase().orEmpty()
+        return url.startsWith("https://") &&
+            (url.contains("github") || url.contains("workers.dev"))
+    }
+
+    private fun compressBitmapToWebpBytes(bitmap: Bitmap): ByteArray {
+        val scaled = if (bitmap.width > THUMB_WIDTH && bitmap.width > 0 && bitmap.height > 0) {
+            val targetH = ((THUMB_WIDTH.toFloat() / bitmap.width.toFloat()) * bitmap.height)
+                .toInt().coerceIn(200, 700)
+            Bitmap.createScaledBitmap(bitmap, THUMB_WIDTH, targetH, true)
+        } else {
+            bitmap
+        }
+        val out = ByteArrayOutputStream()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
+        } else {
+            @Suppress("DEPRECATION")
+            scaled.compress(Bitmap.CompressFormat.WEBP, 85, out)
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        return out.toByteArray()
+    }
+
+    /**
+     * Outil Admin : extrait la miniature WebP légère d'un document (depuis coverUrl existante,
+     * cache local, PDF distant ou 1ère page scannée), la téléverse sur GitHub via le relais,
+     * puis met à jour `coverUrl` dans Room + Firestore.
+     */
+    suspend fun repairAndUploadThumbnailForAdmin(
+        context: Context,
+        doc: DocumentEntity,
+        firebaseService: FirebaseService,
+        repository: com.example.data.repository.BibliobfRepository
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val docId = doc.id.trim()
+        try {
+            val currentCover = doc.coverUrl?.trim().orEmpty()
+            var candidateWebp: ByteArray? = null
+
+            // 1. Si une image existe déjà via HTTP (ex: ancien Supabase), Firestore ou Base64
+            if (currentCover.isNotBlank()) {
+                val existingFile = resolveRemoteMediaToFile(context, currentCover, "covers_tmp")
+                if (existingFile != null && existingFile.exists()) {
+                    val rawBytes = existingFile.readBytes()
+                    if (isValidImageBytes(rawBytes)) {
+                        if (isCoverOnGithubOrRelay(currentCover)) {
+                            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)?.let { bmp ->
+                                saveBitmapToLocalCovers(context, docId, bmp)
+                            }
+                            return@withContext Result.success(currentCover)
+                        }
+                        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        if (bmp != null) {
+                            candidateWebp = compressBitmapToWebpBytes(bmp)
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+
+            // 2. Fichier de couverture déjà généré localement
+            if (candidateWebp == null) {
+                val localCover = getLocalCoverFile(context, docId)
+                if (localCover != null && localCover.exists()) {
+                    val bytes = localCover.readBytes()
+                    if (isValidImageBytes(bytes)) {
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            candidateWebp = compressBitmapToWebpBytes(bmp)
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+
+            // 3. PDF local ou téléchargé côté Admin uniquement
+            if (candidateWebp == null && !doc.pdfUrl.isNullOrBlank()) {
+                val pdfFile = PdfStorageManager.getLocalFile(context, docId)
+                    ?: PdfStorageManager.downloadRealPdfOnly(context, doc)
+                if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
+                    candidateWebp = renderFileToWebp(pdfFile)
+                }
+            }
+
+            // 4. Documents scannés : 1ère page
+            if (candidateWebp == null && !doc.imageUrisJson.isNullOrBlank()) {
+                val firstRef = runCatching {
+                    val arr = JSONArray(doc.imageUrisJson)
+                    (0 until arr.length()).firstNotNullOfOrNull { idx ->
+                        arr.optString(idx, "").trim().takeIf { it.isNotBlank() }
+                    }
+                }.getOrNull()
+                if (!firstRef.isNullOrBlank()) {
+                    val mediaFile = resolveRemoteMediaToFile(context, firstRef)
+                    if (mediaFile != null && mediaFile.exists()) {
+                        val bmp = BitmapFactory.decodeFile(mediaFile.absolutePath)
+                        if (bmp != null) {
+                            candidateWebp = compressBitmapToWebpBytes(bmp)
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+
+            val finalBytes = candidateWebp
+                ?: return@withContext Result.failure(IllegalStateException("Impossible d'extraire la page 1 pour ce document."))
+
+            val uploadRes = firebaseService.uploadThumbnailImage(docId, finalBytes)
+            val newUrl = uploadRes.getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
+
+            repository.adminUpdateDocumentCoverUrl(docId, newUrl)
+            BitmapFactory.decodeByteArray(finalBytes, 0, finalBytes.size)?.let { bmp ->
+                saveBitmapToLocalCovers(context, docId, bmp)
+            }
+            Result.success(newUrl)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     /**

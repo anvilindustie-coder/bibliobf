@@ -365,7 +365,7 @@ fun DocumentCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // PDF Real First Page Thumbnail
+            var coverLoadFailed by remember(document.id, imageSource) { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .size(54.dp, 70.dp)
@@ -378,11 +378,12 @@ fun DocumentCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (imageSource != null) {
+                if (imageSource != null && !coverLoadFailed) {
                     AsyncImage(
                         model = imageSource,
                         contentDescription = "Aperçu ${document.title}",
                         contentScale = ContentScale.Crop,
+                        onError = { coverLoadFailed = true },
                         modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
                     )
                 } else {

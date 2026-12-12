@@ -133,7 +133,7 @@ class SyncAndAiResilienceTest {
     }
 
     @Test
-    fun aiTutor_neverTreats403AppCheckOr400AsTransientAndFormatsRealErrors() = runBlocking {
+    fun aiTutor_neverTreats403AppCheckOr400AsTransientAndFormatsSilentStudentMessages() = runBlocking {
         assertFalse(
             aiTutor.isTransientErrorDetails(
                 isRequestTimeoutOrQuota = false,
@@ -145,7 +145,10 @@ class SyncAndAiResilienceTest {
             IllegalStateException("HTTP 403 App Check token is invalid."),
             "fr"
         )
-        assertTrue(formatted403.contains("App Check") || formatted403.contains("403"))
+        val forbiddenTerms = listOf("403", "401", "400", "429", "503", "App Check", "GEMINI_API_KEY", "BIBLIOBF_GEMINI_KEY", "api-keys.json", "HTTP", "AIza", "AQ.")
+        forbiddenTerms.forEach { term ->
+            assertFalse("Student message must not leak '$term': $formatted403", formatted403.contains(term, ignoreCase = true))
+        }
         assertFalse(formatted403.contains("Ta connexion fonctionne bien"))
 
         assertFalse(
@@ -159,7 +162,10 @@ class SyncAndAiResilienceTest {
             IllegalArgumentException("HTTP 400 Invalid argument"),
             "fr"
         )
-        assertTrue(formatted400.contains("400"))
+        forbiddenTerms.forEach { term ->
+            assertFalse("Student message must not leak '$term': $formatted400", formatted400.contains(term, ignoreCase = true))
+        }
+        assertTrue(formatted400.contains("Reformule", ignoreCase = true) || formatted400.contains("Demande", ignoreCase = true))
 
         assertTrue(aiTutor.isTransientErrorDetails(false, true, "HTTP 429 Too Many Requests"))
         assertTrue(aiTutor.isTransientErrorDetails(false, true, "HTTP 503 Service Unavailable"))
@@ -361,11 +367,17 @@ class SyncAndAiResilienceTest {
         val rest403 = com.example.data.ai.GeminiRestException(403, "HTTP 403 API key invalid")
         assertFalse(aiTutor.isTransientAiFailure(rest403))
         val rest403Msg = aiTutor.formatAiErrorMessage(rest403, "fr")
-        assertTrue(rest403Msg.contains("GEMINI_API_KEY"))
+        assertFalse(rest403Msg.contains("GEMINI_API_KEY"))
+        assertFalse(rest403Msg.contains("api-keys.json"))
         assertFalse(rest403Msg.contains("App Check"))
+        assertFalse(rest403Msg.contains("403"))
+        assertTrue(rest403Msg.isNotBlank())
 
         val rest429 = com.example.data.ai.GeminiRestException(429, "HTTP 429 Resource exhausted")
         assertTrue(aiTutor.isTransientAiFailure(rest429))
+        val rest429Msg = aiTutor.formatAiErrorMessage(rest429, "fr")
+        assertFalse(rest429Msg.contains("429"))
+        assertTrue(rest429Msg.contains("affluence", ignoreCase = true) || rest429Msg.contains("réessaie", ignoreCase = true))
     }
 
     @Test
@@ -591,6 +603,27 @@ class SyncAndAiResilienceTest {
         assertTrue(thinking25.has("thinkingBudget"))
         assertEquals(0, thinking25.getInt("thinkingBudget"))
         assertFalse(thinking25.has("thinkingLevel"))
+
+        val gemini35Payload = aiTutor.buildGeminiRestChatRequestJson(
+            dynamicContextHeader = "[LANGUE OBLIGATOIRE: français]",
+            question = "Explique Pythagore",
+            chatHistory = emptyList(),
+            imageBase64 = null,
+            thinkingLevel = "low",
+            modelName = "gemini-3.5-flash"
+        )
+        val thinking35 = gemini35Payload.getJSONObject("generationConfig").getJSONObject("thinkingConfig")
+        assertEquals("low", thinking35.getString("thinkingLevel"))
+
+        val latestPayload = aiTutor.buildGeminiRestChatRequestJson(
+            dynamicContextHeader = "[LANGUE OBLIGATOIRE: français]",
+            question = "Explique Pythagore",
+            chatHistory = emptyList(),
+            imageBase64 = null,
+            thinkingLevel = "low",
+            modelName = "gemini-flash-lite-latest"
+        )
+        assertFalse(latestPayload.getJSONObject("generationConfig").has("thinkingConfig"))
     }
 
     @Test
@@ -659,6 +692,10 @@ class SyncAndAiResilienceTest {
 
             val initial = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
             assertTrue(initial.indexOf("AIzaSyKeyOne0000000000000000000001") < initial.indexOf("AQ.Ab8RN6KeyTwo000000000000000000002"))
+            val builtInKeys = com.example.data.ai.RemoteApiKeyManager.splitAndFilterKeys(com.example.BuildConfig.GEMINI_API_KEY)
+            if (builtInKeys.isNotEmpty()) {
+                assertEquals(builtInKeys.first(), initial.first())
+            }
 
             // Simulate HTTP 403 on KeyOne -> excluded immediately from ordered candidates
             com.example.data.ai.RemoteApiKeyManager.markKeyFailed(context, "AIzaSyKeyOne0000000000000000000001", 403)
@@ -698,5 +735,186 @@ class SyncAndAiResilienceTest {
         } finally {
             com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
         }
+    }
+
+    @Test
+    fun remoteApiKeyManager_recordsTelemetryAndResolvesWorkingRoutes() {
+        context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE).edit().clear().commit()
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        try {
+            val aqKey = "AQ.Ab8RN6TelemetryTestKey00000000001"
+            com.example.data.ai.RemoteApiKeyManager.recordAttemptResult(
+                context = context,
+                apiKey = aqKey,
+                httpCode = 200,
+                endpointLabel = "Vertex v1",
+                modelName = "gemini-2.5-flash",
+                succeeded = true
+            )
+            com.example.data.ai.RemoteApiKeyManager.recordAttemptResult(
+                context = context,
+                apiKey = aqKey,
+                httpCode = 429,
+                endpointLabel = "Vertex v1",
+                modelName = "gemini-2.5-flash",
+                succeeded = false,
+                diagnostic = "HTTP 429 quota"
+            )
+            com.example.data.ai.RemoteApiKeyManager.rememberWorkingRouteForKey(
+                context = context,
+                apiKey = aqKey,
+                baseUrl = com.example.data.ai.RemoteApiKeyManager.ENDPOINT_VERTEX_V1BETA1,
+                modelName = "gemini-2.5-flash-lite"
+            )
+
+            val summary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+            assertEquals(2L, summary.totalRequests)
+            assertEquals(1L, summary.totalSuccesses)
+            assertEquals(1L, summary.totalQuota429s)
+            assertEquals(0L, summary.totalErrors)
+            val keyMetric = summary.perKeyMetrics.single()
+            assertEquals("Vertex Express", keyMetric.providerLabel)
+            assertEquals(429, keyMetric.lastHttpCode)
+
+            val routeOrder = AiEducationalTutor.resolveBaseUrlOrderForKey(context, aqKey)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_VERTEX_V1BETA1, routeOrder.first())
+            assertTrue(routeOrder.contains(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_VERTEX_V1))
+            assertTrue(routeOrder.contains(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA))
+        } finally {
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun appErrorReporter_redactsCredentialsAndDeduplicatesRapidRepeats() {
+        com.example.util.AppErrorReporter.clearDedupForTests()
+        val raw = "Failed calling https://host?key=AIzaSySecretToken12345678 and AQ.Ab8RN6SecretVertex00001 with Bearer abcdefgh12345678"
+        val clean = com.example.util.AppErrorReporter.sanitizeSensitiveText(raw)
+        assertFalse(clean.contains("AIzaSySecretToken"))
+        assertFalse(clean.contains("AQ.Ab8RN6SecretVertex"))
+        assertFalse(clean.contains("abcdefgh12345678"))
+        assertTrue(clean.contains("[KEY_REDACTED]"))
+        assertTrue(clean.contains("[VERTEX_KEY_REDACTED]"))
+
+        val fp1 = com.example.util.AppErrorReporter.buildFingerprintId("DOCUMENT", "PDF illisible", "doc_1")
+        val fp2 = com.example.util.AppErrorReporter.buildFingerprintId("document", "PDF illisible", "doc_1")
+        assertEquals(fp1, fp2)
+
+        assertTrue(com.example.util.AppErrorReporter.shouldEmit("AI|doc_1|err", nowMs = 1_000_000L))
+        assertFalse(com.example.util.AppErrorReporter.shouldEmit("AI|doc_1|err", nowMs = 1_060_000L))
+        assertTrue(com.example.util.AppErrorReporter.shouldEmit("AI|doc_1|err", nowMs = 1_700_000L))
+    }
+
+    @Test
+    fun thumbnailHelper_doesNotDownloadRemotePdfWhenCoverMissing() = runBlocking {
+        val docWithoutCover = DocumentEntity(
+            id = "doc_no_cover_no_download",
+            title = "Cours Maths 3e",
+            description = "Cours complet",
+            subject = "Mathématiques",
+            gradeLevel = "3e",
+            docType = "Cours",
+            category = "BEPC",
+            year = 2025,
+            pdfUrl = "http://127.0.0.1:1/never_download_full_pdf.pdf",
+            coverUrl = null
+        )
+        val result = com.example.util.PdfThumbnailHelper.ensureCoverDownloadedAndSaved(context, docWithoutCover)
+        assertNull(result)
+        assertFalse(com.example.util.PdfThumbnailHelper.isCoverOnGithubOrRelay(null))
+        assertFalse(com.example.util.PdfThumbnailHelper.isCoverOnGithubOrRelay("https://old.supabase.co/storage/v1/cover.png"))
+        assertTrue(com.example.util.PdfThumbnailHelper.isCoverOnGithubOrRelay("https://raw.githubusercontent.com/user/repo/main/thumbnails/thumb.webp"))
+    }
+
+    @Test
+    fun generatorPicker_filtersNovelsInDefaultBrowseAndPrioritizesStudentCoursework() {
+        val novel1 = DocumentEntity(
+            id = "novel_horla",
+            title = "Roman Maupassant le Horla",
+            description = "Roman fantastique",
+            subject = "Littérature",
+            gradeLevel = "Tous niveaux",
+            docType = "Livre",
+            category = "Littérature",
+            year = 2023,
+            publicationDateMillis = 5000L
+        )
+        val novel2 = DocumentEntity(
+            id = "novel_theme",
+            title = "Theme le ROMAN",
+            description = "Etude du roman",
+            subject = "Littérature",
+            gradeLevel = "Tous niveaux",
+            docType = "Roman",
+            category = "Roman",
+            year = 2023,
+            publicationDateMillis = 4900L
+        )
+        val mathCourse3e = DocumentEntity(
+            id = "math_3e",
+            title = "Théorème de Thalès - Cours et Exercices",
+            description = "Cours complet 3e",
+            subject = "Mathématiques",
+            gradeLevel = "3e",
+            docType = "Cours",
+            category = "BEPC",
+            year = 2025,
+            publicationDateMillis = 2000L
+        )
+        val svtBepc = DocumentEntity(
+            id = "svt_3e",
+            title = "Sujet BEPC SVT 2024",
+            description = "Sujet officiel",
+            subject = "SVT",
+            gradeLevel = "3e",
+            docType = "Sujet",
+            category = "BEPC",
+            year = 2024,
+            publicationDateMillis = 3000L
+        )
+        val otherGradeDoc = DocumentEntity(
+            id = "philo_tle",
+            title = "La conscience - Cours Terminale",
+            description = "Philo Tle",
+            subject = "Philosophie",
+            gradeLevel = "Terminale A",
+            docType = "Cours",
+            category = "BAC",
+            year = 2025,
+            publicationDateMillis = 6000L
+        )
+
+        val defaultRanked = com.example.ui.screens.learn.filterAndRankGeneratorPickerDocs(
+            allDocs = listOf(novel1, novel2, otherGradeDoc, svtBepc, mathCourse3e),
+            filterName = "ALL",
+            normalizedQuery = "",
+            userGrade = "3e",
+            userSeries = "Général",
+            preferredSubjectsRaw = "Mathématiques",
+            readDocIds = emptySet(),
+            readTimestamps = emptyMap(),
+            favoriteDocIds = emptySet(),
+            downloadedDocIds = emptySet()
+        )
+        assertFalse(defaultRanked.any { it.id == "novel_horla" })
+        assertFalse(defaultRanked.any { it.id == "novel_theme" })
+        assertEquals("math_3e", defaultRanked.first().id)
+        assertEquals("svt_3e", defaultRanked[1].id)
+
+        // Explicit search still allows finding a novel if the student searches for it
+        val explicitNovelSearch = com.example.ui.screens.learn.filterAndRankGeneratorPickerDocs(
+            allDocs = listOf(novel1, mathCourse3e),
+            filterName = "ALL",
+            normalizedQuery = "horla",
+            userGrade = "3e",
+            userSeries = "Général",
+            preferredSubjectsRaw = "Mathématiques",
+            readDocIds = emptySet(),
+            readTimestamps = emptyMap(),
+            favoriteDocIds = emptySet(),
+            downloadedDocIds = emptySet()
+        )
+        assertEquals(listOf("novel_horla"), explicitNovelSearch.map { it.id })
     }
 }

@@ -233,6 +233,12 @@ interface DocumentDao {
     @Query("UPDATE documents SET rating = :newRating WHERE id = :docId")
     suspend fun updateRating(docId: String, newRating: Float)
 
+    @Query("UPDATE documents SET coverUrl = :coverUrl WHERE id = :docId")
+    suspend fun updateDocumentCoverUrl(docId: String, coverUrl: String)
+
+    @Query("SELECT * FROM documents ORDER BY publicationDateMillis DESC")
+    suspend fun getAllDocumentsDirect(): List<DocumentEntity>
+
     @Delete
     suspend fun deleteDocument(document: DocumentEntity)
 

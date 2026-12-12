@@ -140,6 +140,33 @@ service cloud.firestore {
              isOptionalInt(data, 'updatedAt', 0);
     }
 
+    function isValidAiStatsMeta(data) {
+      return isOptionalInt(data, 'totalRequests', 0) &&
+             isOptionalInt(data, 'totalSuccesses', 0) &&
+             isOptionalInt(data, 'totalQuota429s', 0) &&
+             isOptionalInt(data, 'totalErrors', 0) &&
+             isOptionalString(data, 'keyMetricsJson', 50000) &&
+             isOptionalInt(data, 'updatedAt', 0);
+    }
+
+    function isValidAppError(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+             data.category is string && (data.category in ['CRASH', 'AI', 'DOCUMENT', 'THUMBNAIL', 'NETWORK']) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 250 &&
+             data.status is string && (data.status in ['OPEN', 'RESOLVED']) &&
+             isOptionalString(data, 'details', 8000) &&
+             isOptionalString(data, 'docId', 160) &&
+             isOptionalString(data, 'docTitle', 300) &&
+             isOptionalString(data, 'screen', 120) &&
+             isOptionalString(data, 'appVersion', 60) &&
+             isOptionalString(data, 'deviceModel', 120) &&
+             isOptionalString(data, 'androidVersion', 40) &&
+             isOptionalString(data, 'userGrade', 80) &&
+             isOptionalInt(data, 'occurrences', 1) &&
+             isOptionalInt(data, 'createdAt', 0) &&
+             isOptionalInt(data, 'updatedAt', 0);
+    }
+
     match /bibliobf_documents/{docId} {
       allow read: if true;
       allow create, update: if isValidId(docId) && isValidDocument(request.resource.data);
@@ -176,10 +203,17 @@ service cloud.firestore {
       allow delete: if isValidId(chunkId);
     }
 
+    match /bibliobf_app_errors/{errorId} {
+      allow read: if true;
+      allow create, update: if isValidId(errorId) && isValidAppError(request.resource.data);
+      allow delete: if isValidId(errorId);
+    }
+
     match /bibliobf_meta/{metaId} {
       allow read: if true;
       allow create, update: if isValidId(metaId) && (
         (metaId == 'ai_config' && isValidAiConfigMeta(request.resource.data)) ||
+        (metaId == 'ai_stats' && isValidAiStatsMeta(request.resource.data)) ||
         isValidAppVersionMeta(request.resource.data)
       );
       allow delete: if false;

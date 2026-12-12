@@ -103,6 +103,16 @@ object DocumentContentExtractor {
                 )
             }
 
+            AppErrorReporter.reportNonFatal(
+                context = context,
+                category = "DOCUMENT",
+                title = "Contenu du document non extractible",
+                details = "docType=${doc.docType}, pdfUrl=${doc.pdfUrl ?: "null"}",
+                docId = doc.id,
+                docTitle = doc.title,
+                screen = "DocContentExtractor",
+                userGrade = doc.gradeLevel
+            )
             Result.failure(
                 IllegalStateException(
                     "Le contenu réel de ce document n'est pas accessible pour le moment. Télécharge le document ou vérifie ta connexion Internet."
@@ -111,9 +121,19 @@ object DocumentContentExtractor {
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "extractRealContent failed for ${doc.id}: ${e.message}")
+            AppErrorReporter.reportNonFatal(
+                context = context,
+                category = "DOCUMENT",
+                title = "Exception extraction document : ${e.javaClass.simpleName}",
+                details = e.message ?: "",
+                docId = doc.id,
+                docTitle = doc.title,
+                screen = "DocContentExtractor",
+                userGrade = doc.gradeLevel
+            )
             Result.failure(
                 IllegalStateException(
-                    e.message ?: "Impossible de lire le contenu du document."
+                    "Impossible de lire le contenu du document pour le moment."
                 )
             )
         }

@@ -28,12 +28,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.AiEducationalTutor
 import com.example.data.model.DocumentEntity
+import com.example.data.model.EducationTaxonomy
 import com.example.data.model.FlashcardDeckEntity
 import com.example.data.model.FlashcardItemEntity
 import com.example.data.model.QuizEntity
 import com.example.data.model.QuizQuestionEntity
+import com.example.data.model.UserEntity
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.theme.*
+import com.example.util.AppErrorReporter
 import com.example.util.DocumentContentExtractor
 import com.example.util.DocumentTitleResolver
 import com.example.util.ExternalPdfLauncher
@@ -66,6 +69,176 @@ private fun normalizePickerQuery(input: String): String {
         .replace(Regex("[^a-z0-9\\s]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
+}
+
+internal fun isNovelForLearningPicker(doc: DocumentEntity): Boolean {
+    val normTitle = normalizePickerQuery(doc.title)
+    val normType = doc.docType.trim().lowercase()
+    val normCat = doc.category.trim().lowercase()
+    val normSubj = doc.subject.trim().lowercase()
+    val normGrade = doc.gradeLevel.trim().lowercase()
+    if (normType == "roman" || "roman" in normCat || doc.category in EducationTaxonomy.NOVEL_GENRES) {
+        return true
+    }
+    if (normTitle.startsWith("roman ") || " le roman" in normTitle || "theme le roman" in normTitle) {
+        return true
+    }
+    // Littérature tagged "Tous niveaux" (typically leisure novels like Batouala / Le Horla)
+    return (normSubj == "littérature" || normSubj == "litterature") &&
+        (normGrade == "tous niveaux" || normGrade.isBlank()) &&
+        normType !in setOf("cours", "sujet", "devoir", "composition", "exercices", "fiche", "corrigé")
+}
+
+internal fun scoreDocumentForLearningPicker(
+    doc: DocumentEntity,
+    userGrade: String,
+    userSeries: String,
+    preferredSubjects: List<String>,
+    recentSubjects: Set<String>,
+    downloadedDocIds: Set<String>,
+    readDocIds: Set<String>,
+    favoriteDocIds: Set<String>
+): Int {
+    var score = 0
+    val isAllLevels = doc.gradeLevel.equals("Tous niveaux", ignoreCase = true)
+    if (!isAllLevels && GradeMatcher.isGradeStrictlyMatching(doc, userGrade, userSeries.ifBlank { null })) {
+        score += 1000
+    } else if (!isAllLevels && userGrade.isNotBlank() && doc.gradeLevel.contains(userGrade, ignoreCase = true)) {
+        score += 650
+    }
+
+    val subjNorm = normalizePickerQuery(doc.subject)
+    val titleNorm = normalizePickerQuery(doc.title)
+    val keywordsNorm = normalizePickerQuery(doc.contentKeywords)
+
+    if (preferredSubjects.any { pref ->
+            pref.isNotBlank() && (subjNorm.contains(pref) || pref.contains(subjNorm) || titleNorm.contains(pref))
+        }
+    ) {
+        score += 450
+    }
+
+    if (subjNorm.isNotBlank() && subjNorm in recentSubjects) {
+        score += 320
+    }
+
+    val cleanSeries = normalizePickerQuery(userSeries)
+    if (cleanSeries.isNotBlank() && cleanSeries != "enseignement general" && cleanSeries != "general") {
+        if (titleNorm.contains(cleanSeries) || keywordsNorm.contains(cleanSeries) ||
+            normalizePickerQuery(doc.gradeLevel).contains(cleanSeries)
+        ) {
+            score += 280
+        }
+    }
+
+    if (doc.id in downloadedDocIds) score += 220
+    if (doc.id in readDocIds) score += 180
+    if (doc.id in favoriteDocIds) score += 150
+
+    val dtLower = doc.docType.lowercase()
+    val catLower = doc.category.lowercase()
+    score += when {
+        dtLower in setOf("cours", "fiche", "manuel") -> 185
+        dtLower in setOf("sujet", "examen", "examen blanc", "annales", "sujet d'examen") ||
+            "bepc" in catLower || "bac" in catLower || "examen" in catLower -> 170
+        dtLower in setOf("devoir", "composition", "exercices", "td", "tp", "corrigé") -> 155
+        dtLower == "livre" && !isNovelForLearningPicker(doc) -> 120
+        else -> 0
+    }
+
+    if (isNovelForLearningPicker(doc)) {
+        score -= 2500
+    }
+
+    score += (doc.rating * 10).toInt().coerceIn(0, 50)
+    score += doc.downloadCount.coerceIn(0, 50)
+    score += doc.readCount.coerceIn(0, 40)
+    return score
+}
+
+internal fun filterAndRankGeneratorPickerDocs(
+    allDocs: List<DocumentEntity>,
+    filterName: String,
+    normalizedQuery: String,
+    userGrade: String,
+    userSeries: String,
+    preferredSubjectsRaw: String,
+    readDocIds: Set<String>,
+    readTimestamps: Map<String, Long>,
+    favoriteDocIds: Set<String>,
+    downloadedDocIds: Set<String>
+): List<DocumentEntity> {
+    val preferredSubjects = preferredSubjectsRaw
+        .split(",", ";", "/")
+        .map { normalizePickerQuery(it) }
+        .filter { it.isNotBlank() }
+
+    val recentSubjects = allDocs
+        .asSequence()
+        .filter { it.id in readDocIds && it.subject.isNotBlank() }
+        .map { normalizePickerQuery(it.subject) }
+        .filter { it.isNotBlank() }
+        .toSet()
+
+    val scoped = when (filterName) {
+        "READ" -> allDocs
+            .filter { it.id in readDocIds }
+            .sortedByDescending { readTimestamps[it.id] ?: 0L }
+        "FAVORITES" -> allDocs.filter { it.id in favoriteDocIds }
+        "DOWNLOADS" -> allDocs.filter { it.id in downloadedDocIds }
+        else -> {
+            if (normalizedQuery.isNotBlank()) {
+                allDocs
+            } else {
+                // Keep novels out of default academic suggestions unless the student actually read/favorited them
+                val educational = allDocs.filter { doc ->
+                    !isNovelForLearningPicker(doc) || doc.id in readDocIds || doc.id in favoriteDocIds
+                }
+                educational.ifEmpty { allDocs }
+            }
+        }
+    }
+
+    val queryMatched = if (normalizedQuery.isBlank()) {
+        scoped
+    } else {
+        val tokens = normalizedQuery.split(" ").filter { it.isNotBlank() }
+        scoped.filter { doc ->
+            val resolvedTitle = DocumentTitleResolver.resolveDisplayTitle(doc)
+            val haystack = normalizePickerQuery(
+                "$resolvedTitle ${doc.subject} ${doc.gradeLevel} ${doc.docType} ${doc.category} ${doc.year} ${doc.contentKeywords}"
+            )
+            tokens.all { tok ->
+                haystack.contains(tok) ||
+                    (tok in listOf("math", "maths") && haystack.contains("mathematique")) ||
+                    (tok == "pc" && (haystack.contains("physique") || haystack.contains("chimie"))) ||
+                    (tok == "philo" && haystack.contains("philosophie"))
+            }
+        }
+    }
+
+    if (filterName == "READ") {
+        return queryMatched
+    }
+
+    val scoreCache = HashMap<String, Int>(queryMatched.size)
+    queryMatched.forEach { doc ->
+        scoreCache[doc.id] = scoreDocumentForLearningPicker(
+            doc = doc,
+            userGrade = userGrade,
+            userSeries = userSeries,
+            preferredSubjects = preferredSubjects,
+            recentSubjects = recentSubjects,
+            downloadedDocIds = downloadedDocIds,
+            readDocIds = readDocIds,
+            favoriteDocIds = favoriteDocIds
+        )
+    }
+
+    return queryMatched.sortedWith(
+        compareByDescending<DocumentEntity> { scoreCache[it.id] ?: 0 }
+            .thenByDescending { it.publicationDateMillis }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -132,6 +305,13 @@ fun DocumentGeneratorPickerSheet(
         }.mapTo(HashSet()) { it.id }
     }
 
+    val userProfile by produceState<UserEntity?>(initialValue = null, userId) {
+        value = repository.getUserByIdDirect(userId)
+    }
+    val effectiveGrade = userProfile?.gradeLevel?.takeIf { it.isNotBlank() } ?: userGrade
+    val userSeries = userProfile?.seriesOrOption.orEmpty()
+    val preferredSubjectsRaw = userProfile?.preferredSubjects.orEmpty()
+
     var activeFilter by remember { mutableStateOf(PickerDocFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     val itemCountOptions = remember { listOf(5, 8, 10) }
@@ -155,46 +335,23 @@ fun DocumentGeneratorPickerSheet(
         favoriteDocIds,
         downloadedDocIds,
         normalizedQuery,
-        userGrade
+        effectiveGrade,
+        userSeries,
+        preferredSubjectsRaw
     ) {
         derivedStateOf {
-            val scoped = when (activeFilter) {
-                PickerDocFilter.ALL -> allDocs
-                PickerDocFilter.READ -> allDocs
-                    .filter { it.id in readDocIds }
-                    .sortedByDescending { readTimestamps[it.id] ?: 0L }
-                PickerDocFilter.FAVORITES -> allDocs.filter { it.id in favoriteDocIds }
-                PickerDocFilter.DOWNLOADS -> allDocs.filter { it.id in downloadedDocIds }
-            }
-
-            val queryMatched = if (normalizedQuery.isBlank()) {
-                scoped
-            } else {
-                val tokens = normalizedQuery.split(" ").filter { it.isNotBlank() }
-                scoped.filter { doc ->
-                    val resolvedTitle = DocumentTitleResolver.resolveDisplayTitle(doc)
-                    val haystack = normalizePickerQuery(
-                        "$resolvedTitle ${doc.subject} ${doc.gradeLevel} ${doc.docType} ${doc.category} ${doc.year} ${doc.contentKeywords}"
-                    )
-                    tokens.all { tok ->
-                        haystack.contains(tok) ||
-                            (tok in listOf("math", "maths") && haystack.contains("mathematique")) ||
-                            (tok == "pc" && (haystack.contains("physique") || haystack.contains("chimie"))) ||
-                            (tok == "philo" && haystack.contains("philosophie"))
-                    }
-                }
-            }
-
-            if (activeFilter == PickerDocFilter.READ) {
-                queryMatched
-            } else {
-                queryMatched.sortedWith(
-                    compareByDescending<DocumentEntity> { GradeMatcher.isGradeStrictlyMatching(it, userGrade, null) }
-                        .thenByDescending { it.id in downloadedDocIds }
-                        .thenByDescending { it.id in readDocIds }
-                        .thenByDescending { it.publicationDateMillis }
-                )
-            }
+            filterAndRankGeneratorPickerDocs(
+                allDocs = allDocs,
+                filterName = activeFilter.name,
+                normalizedQuery = normalizedQuery,
+                userGrade = effectiveGrade,
+                userSeries = userSeries,
+                preferredSubjectsRaw = preferredSubjectsRaw,
+                readDocIds = readDocIds,
+                readTimestamps = readTimestamps,
+                favoriteDocIds = favoriteDocIds,
+                downloadedDocIds = downloadedDocIds
+            )
         }
     }
 
@@ -263,12 +420,30 @@ fun DocumentGeneratorPickerSheet(
             } catch (e: com.example.data.ai.AiServiceException) {
                 isGenerating = false
                 lastFailedDoc = doc
-                errorMessage = e.userFriendlyMessage
+                errorMessage = e.userFriendlyMessage.replace("**", "")
             } catch (e: Exception) {
                 isGenerating = false
                 lastFailedDoc = doc
-                errorMessage = e.message?.takeIf { it.isNotBlank() }
-                    ?: "Impossible d'exploiter ce document pour le moment."
+                val rawMsg = e.message.orEmpty()
+                if (rawMsg.contains("n'est pas accessible", ignoreCase = true) ||
+                    rawMsg.contains("contient pas assez", ignoreCase = true) ||
+                    rawMsg.contains("Contenu réel", ignoreCase = true)
+                ) {
+                    errorMessage = rawMsg
+                } else {
+                    AppErrorReporter.reportNonFatal(
+                        context = context,
+                        category = "AI",
+                        title = "Erreur génération ${targetType.name}",
+                        details = rawMsg,
+                        docId = doc.id,
+                        docTitle = displayTitle,
+                        screen = "DocumentGeneratorPickerSheet",
+                        userGrade = effectiveGrade,
+                        throwable = e
+                    )
+                    errorMessage = tutor.formatAiErrorMessage(e, "fr").replace("**", "")
+                }
             }
         }
     }
@@ -315,7 +490,11 @@ fun DocumentGeneratorPickerSheet(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Choisis un document pour continuer",
+                            text = if (effectiveGrade.isNotBlank()) {
+                                "Suggérés pour ta classe ($effectiveGrade) et tes matières"
+                            } else {
+                                "Choisis un document pour continuer"
+                            },
                             fontSize = 12.sp,
                             color = secondaryText,
                             maxLines = 1,

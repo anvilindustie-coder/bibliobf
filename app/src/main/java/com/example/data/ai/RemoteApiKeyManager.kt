@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.example.R
+import com.example.util.AppErrorReporter
 import com.example.util.FIREBASE_FALLBACK_API_KEY
 import com.example.util.FIREBASE_FALLBACK_PROJECT_ID
 import com.example.util.NetworkHelper
@@ -20,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,15 +30,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
  * Manages Gemini / Vertex Express API keys with:
  * 1) Zero-latency synchronous reads from memory + SharedPreferences (<1 ms).
- * 2) Non-blocking background sync from GitHub (api-keys.json / raw URL) and Firestore (`bibliobf_meta/ai_config`)
- *    so keys can be updated remotely at any time without rebuilding or updating the APK.
- * 3) Automatic instant failover & cooldowns on 401/403/429 responses.
+ * 2) Non-blocking background sync from GitHub (api-keys.json / raw URL) and Firestore (`bibliobf_meta/ai_config`).
+ * 3) Automatic failover, per-key working endpoint caching, and request/quota telemetry (`bibliobf_meta/ai_stats`).
  */
 object RemoteApiKeyManager {
 
@@ -45,17 +47,29 @@ object RemoteApiKeyManager {
     private const val KEY_CACHED_REMOTE_KEYS = "cached_remote_keys_json"
     private const val KEY_CUSTOM_GITHUB_URL = "custom_github_api_config_url"
     private const val KEY_LAST_REFRESH_AT = "last_refresh_at_ms"
+    private const val KEY_LOCAL_TELEMETRY_JSON = "local_ai_telemetry_json"
+    private const val KEY_UNSYNCED_DELTAS_JSON = "unsynced_ai_deltas_json"
+    private const val KEY_CLOUD_TELEMETRY_JSON = "cloud_ai_telemetry_json"
+    private const val KEY_WORKING_ROUTE_PREFIX = "working_route_"
 
     private const val COLLECTION_META = "bibliobf_meta"
     private const val DOC_AI_CONFIG = "ai_config"
+    private const val DOC_AI_STATS = "ai_stats"
     private const val DEFAULT_FIRESTORE_DB_ID = "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53"
 
     private const val REFRESH_COOLDOWN_MS = 30L * 60L * 1000L // 30 minutes
     private const val RATE_LIMIT_COOLDOWN_MS = 60L * 1000L // 60 seconds for HTTP 429
-    private const val NETWORK_TIMEOUT_SEC = 4L
+    private const val STATS_SYNC_COOLDOWN_MS = 20L * 1000L
+    private const val NETWORK_TIMEOUT_SEC = 8L
+
+    const val ENDPOINT_VERTEX_V1 = "https://aiplatform.googleapis.com/v1/publishers/google/models"
+    const val ENDPOINT_VERTEX_V1BETA1 = "https://aiplatform.googleapis.com/v1beta1/publishers/google/models"
+    const val ENDPOINT_GEMINI_V1BETA = "https://generativelanguage.googleapis.com/v1beta/models"
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshMutex = Mutex()
+    private val statsSyncMutex = Mutex()
+    private val telemetryLock = Any()
 
     @Volatile
     private var memoryRemoteKeys: List<String>? = null
@@ -63,14 +77,58 @@ object RemoteApiKeyManager {
     @Volatile
     private var memoryCustomUrl: String? = null
 
+    @Volatile
+    private var lastStatsSyncAttemptMs: Long = 0L
+
     private val rejectedSessionKeys = ConcurrentHashMap.newKeySet<String>()
     private val rateLimitedUntilMs = ConcurrentHashMap<String, Long>()
+    private val memoryWorkingRoutes = ConcurrentHashMap<String, Pair<String, String>>() // keyHash -> (baseUrl, model)
+
+    data class AiKeyMetrics(
+        val keyId: String = "",
+        val maskedPreview: String = "",
+        val providerLabel: String = "",
+        val requests: Long = 0L,
+        val successes: Long = 0L,
+        val quota429s: Long = 0L,
+        val authErrors: Long = 0L,
+        val otherErrors: Long = 0L,
+        val lastHttpCode: Int = 0,
+        val lastEndpointLabel: String = "",
+        val lastModel: String = "",
+        val lastDiagnostic: String = "",
+        val lastUsedAt: Long = 0L,
+        val lastSuccessAt: Long = 0L
+    )
+
+    data class AiTelemetrySummary(
+        val totalRequests: Long = 0L,
+        val totalSuccesses: Long = 0L,
+        val totalQuota429s: Long = 0L,
+        val totalErrors: Long = 0L,
+        val perKeyMetrics: List<AiKeyMetrics> = emptyList(),
+        val updatedAt: Long = 0L,
+        val isCloudMerged: Boolean = false
+    )
 
     data class KeyHealthInfo(
         val rawKey: String,
         val maskedPreview: String,
         val providerLabel: String,
-        val status: KeyStatus
+        val status: KeyStatus,
+        val metrics: AiKeyMetrics = AiKeyMetrics()
+    )
+
+    data class KeyDiagnosticResult(
+        val keyId: String,
+        val maskedPreview: String,
+        val providerLabel: String,
+        val working: Boolean,
+        val httpCode: Int,
+        val endpointLabel: String,
+        val modelName: String,
+        val latencyMs: Long,
+        val diagnosticMessage: String
     )
 
     enum class KeyStatus {
@@ -86,6 +144,34 @@ object RemoteApiKeyManager {
             .writeTimeout(NETWORK_TIMEOUT_SEC, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
+    }
+
+    internal fun keyHashId(apiKey: String): String {
+        val clean = apiKey.trim()
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.digest(clean.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(16)
+        } catch (_: Throwable) {
+            clean.hashCode().toUInt().toString(16)
+        }
+    }
+
+    fun maskKeyPreview(apiKey: String): String {
+        val clean = apiKey.trim()
+        return if (clean.length > 12) {
+            "${clean.take(6)}...${clean.takeLast(4)}"
+        } else {
+            "***${clean.takeLast(4)}"
+        }
+    }
+
+    fun endpointLabel(baseUrl: String): String = when {
+        baseUrl.contains("aiplatform.googleapis.com/v1beta1") -> "Vertex v1beta1"
+        baseUrl.contains("aiplatform.googleapis.com/v1") -> "Vertex v1"
+        baseUrl.contains("generativelanguage.googleapis.com") -> "Gemini v1beta"
+        else -> "REST"
     }
 
     internal fun isUsableApiKey(candidate: String?): Boolean {
@@ -129,7 +215,6 @@ object RemoteApiKeyManager {
         val collected = LinkedHashSet<String>()
         var nextUrl: String? = null
 
-        // 1) JSON array: ["key1", "key2"]
         if (trimmed.startsWith("[")) {
             runCatching {
                 val arr = JSONArray(trimmed)
@@ -141,7 +226,6 @@ object RemoteApiKeyManager {
             return ParsedRemoteConfig(collected.toList())
         }
 
-        // 2) JSON object: { "keys": [...], "apiKeys": [...], "keys_b64": "...", "remoteConfigUrl": "..." }
         if (trimmed.startsWith("{")) {
             runCatching {
                 val obj = JSONObject(trimmed)
@@ -185,7 +269,6 @@ object RemoteApiKeyManager {
             }
         }
 
-        // 3) Plain text lines / comma-separated fallback
         collected.addAll(splitAndFilterKeys(trimmed))
         return ParsedRemoteConfig(collected.toList(), nextUrl)
     }
@@ -259,13 +342,34 @@ object RemoteApiKeyManager {
             .apply()
     }
 
-    /**
-     * Returns all candidate keys ordered by health and freshness (<1ms, zero network I/O):
-     * - Healthy remote keys (GitHub / Firestore)
-     * - Healthy BuildConfig key(s)
-     * - Keys currently in 429 cooldown (last resort if no healthy key remains)
-     * Rejected (401/403) keys are excluded for this session.
-     */
+    fun getWorkingRouteForKey(context: Context?, apiKey: String): Pair<String, String>? {
+        val hash = keyHashId(apiKey)
+        memoryWorkingRoutes[hash]?.let { return it }
+        val appCtx = context?.applicationContext ?: context ?: return null
+        val saved = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("$KEY_WORKING_ROUTE_PREFIX$hash", null)
+            ?.trim()
+            ?: return null
+        val parts = saved.split("|")
+        if (parts.size == 2 && parts[0].startsWith("https://") && parts[1].isNotBlank()) {
+            val pair = parts[0] to parts[1]
+            memoryWorkingRoutes[hash] = pair
+            return pair
+        }
+        return null
+    }
+
+    fun rememberWorkingRouteForKey(context: Context?, apiKey: String, baseUrl: String, modelName: String) {
+        if (apiKey.isBlank() || !baseUrl.startsWith("https://") || modelName.isBlank()) return
+        val hash = keyHashId(apiKey)
+        val pair = baseUrl.trim() to modelName.trim()
+        memoryWorkingRoutes[hash] = pair
+        val appCtx = context?.applicationContext ?: context ?: return
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("$KEY_WORKING_ROUTE_PREFIX$hash", "${pair.first}|${pair.second}")
+            .apply()
+    }
+
     fun getOrderedCandidateKeys(
         context: Context?,
         nowMillis: Long = System.currentTimeMillis()
@@ -274,9 +378,8 @@ object RemoteApiKeyManager {
         val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY)
 
         val combined = LinkedHashSet<String>()
-        // Remote keys come first so live GitHub/Firestore edits override stale baked keys immediately
-        combined.addAll(remoteKeys)
         combined.addAll(buildKeys)
+        combined.addAll(remoteKeys)
 
         val healthy = mutableListOf<String>()
         val coolingDown = mutableListOf<String>()
@@ -293,31 +396,39 @@ object RemoteApiKeyManager {
         return healthy + coolingDown
     }
 
+    fun getAllConfiguredKeys(context: Context?): List<String> {
+        val remoteKeys = readCachedRemoteKeys(context)
+        val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY)
+        return (buildKeys + remoteKeys).distinct()
+    }
+
     fun getKeyHealthStatus(
         context: Context?,
         nowMillis: Long = System.currentTimeMillis()
     ): List<KeyHealthInfo> {
-        val remoteKeys = readCachedRemoteKeys(context)
-        val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY)
-        val allKeys = (remoteKeys + buildKeys).distinct()
+        val allKeys = getAllConfiguredKeys(context)
+        val metricsById = getTelemetrySummary(context).perKeyMetrics.associateBy { it.keyId }
 
         return allKeys.map { key ->
-            val masked = if (key.length > 12) {
-                "${key.take(6)}...${key.takeLast(4)}"
-            } else {
-                "***${key.takeLast(4)}"
-            }
+            val keyId = keyHashId(key)
+            val masked = maskKeyPreview(key)
             val provider = if (key.startsWith("AQ.")) "Vertex Express" else "Gemini AI"
             val status = when {
                 rejectedSessionKeys.contains(key) -> KeyStatus.REJECTED
                 (rateLimitedUntilMs[key] ?: 0L) > nowMillis -> KeyStatus.COOLDOWN_429
                 else -> KeyStatus.ACTIVE
             }
+            val metric = metricsById[keyId] ?: AiKeyMetrics(
+                keyId = keyId,
+                maskedPreview = masked,
+                providerLabel = provider
+            )
             KeyHealthInfo(
                 rawKey = key,
                 maskedPreview = masked,
                 providerLabel = provider,
-                status = status
+                status = status,
+                metrics = metric
             )
         }
     }
@@ -357,6 +468,424 @@ object RemoteApiKeyManager {
         rateLimitedUntilMs.clear()
         memoryRemoteKeys = null
         memoryCustomUrl = null
+        memoryWorkingRoutes.clear()
+        lastStatsSyncAttemptMs = 0L
+    }
+
+    // -------------------------------------------------------------
+    // REQUEST & QUOTA TELEMETRY (LOCAL + CLOUD MERGE FOR ADMIN)
+    // -------------------------------------------------------------
+
+    private fun parseTelemetrySummaryJson(raw: String, isCloudMerged: Boolean): AiTelemetrySummary {
+        if (raw.isBlank()) return AiTelemetrySummary(isCloudMerged = isCloudMerged)
+        return runCatching {
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("perKeyMetrics") ?: JSONArray()
+            val list = mutableListOf<AiKeyMetrics>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                list.add(
+                    AiKeyMetrics(
+                        keyId = item.optString("keyId", ""),
+                        maskedPreview = item.optString("maskedPreview", ""),
+                        providerLabel = item.optString("providerLabel", ""),
+                        requests = item.optLong("requests", 0L),
+                        successes = item.optLong("successes", 0L),
+                        quota429s = item.optLong("quota429s", 0L),
+                        authErrors = item.optLong("authErrors", 0L),
+                        otherErrors = item.optLong("otherErrors", 0L),
+                        lastHttpCode = item.optInt("lastHttpCode", 0),
+                        lastEndpointLabel = item.optString("lastEndpointLabel", ""),
+                        lastModel = item.optString("lastModel", ""),
+                        lastDiagnostic = item.optString("lastDiagnostic", ""),
+                        lastUsedAt = item.optLong("lastUsedAt", 0L),
+                        lastSuccessAt = item.optLong("lastSuccessAt", 0L)
+                    )
+                )
+            }
+            AiTelemetrySummary(
+                totalRequests = obj.optLong("totalRequests", 0L),
+                totalSuccesses = obj.optLong("totalSuccesses", 0L),
+                totalQuota429s = obj.optLong("totalQuota429s", 0L),
+                totalErrors = obj.optLong("totalErrors", 0L),
+                perKeyMetrics = list,
+                updatedAt = obj.optLong("updatedAt", 0L),
+                isCloudMerged = isCloudMerged
+            )
+        }.getOrDefault(AiTelemetrySummary(isCloudMerged = isCloudMerged))
+    }
+
+    private fun serializeTelemetrySummary(summary: AiTelemetrySummary): JSONObject {
+        val arr = JSONArray()
+        summary.perKeyMetrics.forEach { m ->
+            arr.put(
+                JSONObject().apply {
+                    put("keyId", m.keyId)
+                    put("maskedPreview", m.maskedPreview)
+                    put("providerLabel", m.providerLabel)
+                    put("requests", m.requests)
+                    put("successes", m.successes)
+                    put("quota429s", m.quota429s)
+                    put("authErrors", m.authErrors)
+                    put("otherErrors", m.otherErrors)
+                    put("lastHttpCode", m.lastHttpCode)
+                    put("lastEndpointLabel", m.lastEndpointLabel)
+                    put("lastModel", m.lastModel)
+                    put("lastDiagnostic", m.lastDiagnostic)
+                    put("lastUsedAt", m.lastUsedAt)
+                    put("lastSuccessAt", m.lastSuccessAt)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("totalRequests", summary.totalRequests)
+            put("totalSuccesses", summary.totalSuccesses)
+            put("totalQuota429s", summary.totalQuota429s)
+            put("totalErrors", summary.totalErrors)
+            put("perKeyMetrics", arr)
+            put("updatedAt", summary.updatedAt)
+        }
+    }
+
+    private fun mergeSummaries(base: AiTelemetrySummary, delta: AiTelemetrySummary): AiTelemetrySummary {
+        val mergedMap = LinkedHashMap<String, AiKeyMetrics>()
+        for (m in base.perKeyMetrics) {
+            if (m.keyId.isNotBlank()) mergedMap[m.keyId] = m
+        }
+        for (d in delta.perKeyMetrics) {
+            if (d.keyId.isBlank()) continue
+            val prev = mergedMap[d.keyId]
+            if (prev == null) {
+                mergedMap[d.keyId] = d
+            } else {
+                val useDeltaMeta = d.lastUsedAt >= prev.lastUsedAt
+                mergedMap[d.keyId] = AiKeyMetrics(
+                    keyId = prev.keyId,
+                    maskedPreview = d.maskedPreview.ifBlank { prev.maskedPreview },
+                    providerLabel = d.providerLabel.ifBlank { prev.providerLabel },
+                    requests = prev.requests + d.requests,
+                    successes = prev.successes + d.successes,
+                    quota429s = prev.quota429s + d.quota429s,
+                    authErrors = prev.authErrors + d.authErrors,
+                    otherErrors = prev.otherErrors + d.otherErrors,
+                    lastHttpCode = if (useDeltaMeta && d.lastHttpCode != 0) d.lastHttpCode else prev.lastHttpCode,
+                    lastEndpointLabel = if (useDeltaMeta && d.lastEndpointLabel.isNotBlank()) d.lastEndpointLabel else prev.lastEndpointLabel,
+                    lastModel = if (useDeltaMeta && d.lastModel.isNotBlank()) d.lastModel else prev.lastModel,
+                    lastDiagnostic = if (useDeltaMeta && d.lastDiagnostic.isNotBlank()) d.lastDiagnostic else prev.lastDiagnostic,
+                    lastUsedAt = maxOf(prev.lastUsedAt, d.lastUsedAt),
+                    lastSuccessAt = maxOf(prev.lastSuccessAt, d.lastSuccessAt)
+                )
+            }
+        }
+        return AiTelemetrySummary(
+            totalRequests = base.totalRequests + delta.totalRequests,
+            totalSuccesses = base.totalSuccesses + delta.totalSuccesses,
+            totalQuota429s = base.totalQuota429s + delta.totalQuota429s,
+            totalErrors = base.totalErrors + delta.totalErrors,
+            perKeyMetrics = mergedMap.values.toList(),
+            updatedAt = maxOf(base.updatedAt, delta.updatedAt, System.currentTimeMillis()),
+            isCloudMerged = base.isCloudMerged || delta.isCloudMerged
+        )
+    }
+
+    private fun applyAttemptToSummary(
+        summary: AiTelemetrySummary,
+        apiKey: String,
+        httpCode: Int,
+        endpointLabel: String,
+        modelName: String,
+        succeeded: Boolean,
+        diagnostic: String,
+        now: Long
+    ): AiTelemetrySummary {
+        val keyId = keyHashId(apiKey)
+        val masked = maskKeyPreview(apiKey)
+        val provider = if (apiKey.trim().startsWith("AQ.")) "Vertex Express" else "Gemini AI"
+        val cleanDiag = AppErrorReporter.sanitizeSensitiveText(diagnostic).take(200)
+        val is429 = !succeeded && httpCode == 429
+        val isAuth = !succeeded && (httpCode == 401 || httpCode == 403)
+        val isOther = !succeeded && !is429 && !isAuth
+
+        val list = summary.perKeyMetrics.toMutableList()
+        val idx = list.indexOfFirst { it.keyId == keyId }
+        val prev = if (idx >= 0) list[idx] else AiKeyMetrics(keyId = keyId, maskedPreview = masked, providerLabel = provider)
+        val updatedMetric = prev.copy(
+            maskedPreview = masked,
+            providerLabel = provider,
+            requests = prev.requests + 1L,
+            successes = prev.successes + if (succeeded) 1L else 0L,
+            quota429s = prev.quota429s + if (is429) 1L else 0L,
+            authErrors = prev.authErrors + if (isAuth) 1L else 0L,
+            otherErrors = prev.otherErrors + if (isOther) 1L else 0L,
+            lastHttpCode = if (httpCode > 0) httpCode else prev.lastHttpCode,
+            lastEndpointLabel = endpointLabel.ifBlank { prev.lastEndpointLabel },
+            lastModel = modelName.ifBlank { prev.lastModel },
+            lastDiagnostic = if (succeeded) "OK ($endpointLabel • $modelName)" else cleanDiag.ifBlank { prev.lastDiagnostic },
+            lastUsedAt = now,
+            lastSuccessAt = if (succeeded) now else prev.lastSuccessAt
+        )
+        if (idx >= 0) list[idx] = updatedMetric else list.add(updatedMetric)
+
+        return summary.copy(
+            totalRequests = summary.totalRequests + 1L,
+            totalSuccesses = summary.totalSuccesses + if (succeeded) 1L else 0L,
+            totalQuota429s = summary.totalQuota429s + if (is429) 1L else 0L,
+            totalErrors = summary.totalErrors + if (!succeeded && !is429) 1L else 0L,
+            perKeyMetrics = list,
+            updatedAt = now
+        )
+    }
+
+    fun recordAttemptResult(
+        context: Context?,
+        apiKey: String,
+        httpCode: Int,
+        endpointLabel: String,
+        modelName: String,
+        succeeded: Boolean,
+        diagnostic: String = ""
+    ) {
+        if (apiKey.isBlank()) return
+        val appCtx = context?.applicationContext ?: context ?: return
+        val now = System.currentTimeMillis()
+        synchronized(telemetryLock) {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val local = parseTelemetrySummaryJson(prefs.getString(KEY_LOCAL_TELEMETRY_JSON, "").orEmpty(), false)
+            val unsynced = parseTelemetrySummaryJson(prefs.getString(KEY_UNSYNCED_DELTAS_JSON, "").orEmpty(), false)
+
+            val nextLocal = applyAttemptToSummary(local, apiKey, httpCode, endpointLabel, modelName, succeeded, diagnostic, now)
+            val nextUnsynced = applyAttemptToSummary(unsynced, apiKey, httpCode, endpointLabel, modelName, succeeded, diagnostic, now)
+
+            prefs.edit()
+                .putString(KEY_LOCAL_TELEMETRY_JSON, serializeTelemetrySummary(nextLocal).toString())
+                .putString(KEY_UNSYNCED_DELTAS_JSON, serializeTelemetrySummary(nextUnsynced).toString())
+                .apply()
+        }
+        if (now - lastStatsSyncAttemptMs >= STATS_SYNC_COOLDOWN_MS) {
+            lastStatsSyncAttemptMs = now
+            backgroundScope.launch {
+                runCatching { syncCloudAiStatsInternal(appCtx) }
+            }
+        }
+    }
+
+    fun getTelemetrySummary(context: Context?): AiTelemetrySummary {
+        val appCtx = context?.applicationContext ?: context ?: return AiTelemetrySummary()
+        synchronized(telemetryLock) {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val cloudRaw = prefs.getString(KEY_CLOUD_TELEMETRY_JSON, "").orEmpty()
+            val localRaw = prefs.getString(KEY_LOCAL_TELEMETRY_JSON, "").orEmpty()
+            val unsyncedRaw = prefs.getString(KEY_UNSYNCED_DELTAS_JSON, "").orEmpty()
+            return if (cloudRaw.isNotBlank()) {
+                val cloud = parseTelemetrySummaryJson(cloudRaw, isCloudMerged = true)
+                val unsynced = parseTelemetrySummaryJson(unsyncedRaw, isCloudMerged = false)
+                mergeSummaries(cloud, unsynced).copy(isCloudMerged = true)
+            } else {
+                parseTelemetrySummaryJson(localRaw, isCloudMerged = false)
+            }
+        }
+    }
+
+    suspend fun refreshCloudAiStats(context: Context?): AiTelemetrySummary = withContext(Dispatchers.IO) {
+        val appCtx = context?.applicationContext ?: context ?: return@withContext AiTelemetrySummary()
+        syncCloudAiStatsInternal(appCtx)
+        getTelemetrySummary(appCtx)
+    }
+
+    private suspend fun syncCloudAiStatsInternal(context: Context) {
+        statsSyncMutex.withLock {
+            if (!NetworkHelper.isOnline(context)) return
+            val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(context) ?: return
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_AI_STATS?key=$apiKey"
+
+            val cloudSnapshot = runCatching {
+                val raw = fetchUrlText(endpoint) ?: return@runCatching null
+                val fields = JSONObject(raw).optJSONObject("fields") ?: return@runCatching null
+                val totalReq = fields.optJSONObject("totalRequests")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                val totalOk = fields.optJSONObject("totalSuccesses")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                val total429 = fields.optJSONObject("totalQuota429s")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                val totalErr = fields.optJSONObject("totalErrors")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                val updated = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                val perKeyJson = fields.optJSONObject("keyMetricsJson")?.optString("stringValue").orEmpty()
+                val wrapper = JSONObject().apply {
+                    put("totalRequests", totalReq)
+                    put("totalSuccesses", totalOk)
+                    put("totalQuota429s", total429)
+                    put("totalErrors", totalErr)
+                    put("updatedAt", updated)
+                    put("perKeyMetrics", runCatching { JSONArray(perKeyJson) }.getOrDefault(JSONArray()))
+                }
+                parseTelemetrySummaryJson(wrapper.toString(), isCloudMerged = true)
+            }.getOrNull()
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val unsyncedToPush: AiTelemetrySummary
+            val mergedForCloud: AiTelemetrySummary
+            synchronized(telemetryLock) {
+                unsyncedToPush = parseTelemetrySummaryJson(prefs.getString(KEY_UNSYNCED_DELTAS_JSON, "").orEmpty(), false)
+                val base = cloudSnapshot ?: parseTelemetrySummaryJson(prefs.getString(KEY_CLOUD_TELEMETRY_JSON, "").orEmpty(), true)
+                mergedForCloud = if (unsyncedToPush.totalRequests > 0L) {
+                    mergeSummaries(base, unsyncedToPush).copy(isCloudMerged = true)
+                } else {
+                    base.copy(isCloudMerged = true)
+                }
+                prefs.edit().putString(KEY_CLOUD_TELEMETRY_JSON, serializeTelemetrySummary(mergedForCloud).toString()).apply()
+            }
+
+            if (unsyncedToPush.totalRequests <= 0L) return
+
+            val serialized = serializeTelemetrySummary(mergedForCloud)
+            val perKeyArrStr = serialized.optJSONArray("perKeyMetrics")?.toString().orEmpty().take(48_000)
+            val now = System.currentTimeMillis()
+            val fields = JSONObject()
+                .put("totalRequests", JSONObject().put("integerValue", mergedForCloud.totalRequests.toString()))
+                .put("totalSuccesses", JSONObject().put("integerValue", mergedForCloud.totalSuccesses.toString()))
+                .put("totalQuota429s", JSONObject().put("integerValue", mergedForCloud.totalQuota429s.toString()))
+                .put("totalErrors", JSONObject().put("integerValue", mergedForCloud.totalErrors.toString()))
+                .put("keyMetricsJson", JSONObject().put("stringValue", perKeyArrStr))
+                .put("updatedAt", JSONObject().put("integerValue", now.toString()))
+            val body = JSONObject().put("fields", fields).toString()
+
+            val pushed = runCatching {
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    .build()
+                fastHttpClient.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+
+            if (pushed) {
+                synchronized(telemetryLock) {
+                    prefs.edit()
+                        .remove(KEY_UNSYNCED_DELTAS_JSON)
+                        .putString(KEY_CLOUD_TELEMETRY_JSON, serializeTelemetrySummary(mergedForCloud.copy(updatedAt = now)).toString())
+                        .apply()
+                }
+            }
+        }
+    }
+
+    /**
+     * Tests every configured key live in Admin dashboard across candidate endpoints
+     * (`aiplatform v1`, `aiplatform v1beta1`, `generativelanguage v1beta`) and caches
+     * the working route immediately so student chat uses the fastest valid endpoint.
+     */
+    suspend fun diagnoseAllKeys(context: Context): List<KeyDiagnosticResult> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext ?: context
+        val keys = getAllConfiguredKeys(appCtx)
+        if (keys.isEmpty()) return@withContext emptyList()
+
+        val probePayload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", "OK")))
+                )
+            )
+            put("generationConfig", JSONObject().put("maxOutputTokens", 4).put("temperature", 0.0))
+        }.toString()
+
+        val results = mutableListOf<KeyDiagnosticResult>()
+        for (rawKey in keys) {
+            val cleanKey = rawKey.trim()
+            val keyId = keyHashId(cleanKey)
+            val masked = maskKeyPreview(cleanKey)
+            val provider = if (cleanKey.startsWith("AQ.")) "Vertex Express" else "Gemini AI"
+
+            val cachedRoute = getWorkingRouteForKey(appCtx, cleanKey)
+            val baseCandidates = buildList {
+                cachedRoute?.first?.let { add(it) }
+                add(ENDPOINT_GEMINI_V1BETA)
+                add(ENDPOINT_VERTEX_V1)
+                if (cleanKey.startsWith("AQ.")) {
+                    add(ENDPOINT_VERTEX_V1BETA1)
+                }
+            }.distinct()
+
+            val modelCandidates = buildList {
+                cachedRoute?.second?.let { add(it) }
+                add("gemini-3.5-flash")
+                add("gemini-3.5-flash-lite")
+                add("gemini-flash-lite-latest")
+                add("gemini-3.8-flash")
+                add("gemini-2.5-flash")
+            }.distinct()
+
+            val startMs = System.currentTimeMillis()
+            var foundWorking = false
+            var bestCode = 0
+            var bestEndpoint = endpointLabel(baseCandidates.first())
+            var bestModel = modelCandidates.first()
+            var bestMsg = "Aucune réponse"
+
+            outer@ for (baseUrl in baseCandidates) {
+                val epLabel = endpointLabel(baseUrl)
+                for (model in modelCandidates) {
+                    val url = "$baseUrl/$model:generateContent"
+                    try {
+                        val req = Request.Builder()
+                            .url(url)
+                            .post(probePayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                            .header("x-goog-api-key", cleanKey)
+                            .build()
+                        fastHttpClient.newCall(req).execute().use { resp ->
+                            bestCode = resp.code
+                            bestEndpoint = epLabel
+                            bestModel = model
+                            if (resp.isSuccessful) {
+                                foundWorking = true
+                                bestMsg = "Opérationnelle ($epLabel • $model)"
+                                markKeySucceeded(cleanKey)
+                                rememberWorkingRouteForKey(appCtx, cleanKey, baseUrl, model)
+                                recordAttemptResult(appCtx, cleanKey, resp.code, epLabel, model, true, bestMsg)
+                                break@outer
+                            } else {
+                                val errBody = resp.body?.string().orEmpty()
+                                val apiErrMsg = runCatching {
+                                    JSONObject(errBody).optJSONObject("error")?.optString("message", "").orEmpty()
+                                }.getOrDefault("")
+                                bestMsg = "HTTP ${resp.code}: ${apiErrMsg.ifBlank { resp.message }.take(140)}"
+                                if (resp.code == 429) {
+                                    markKeyFailed(appCtx, cleanKey, 429)
+                                    recordAttemptResult(appCtx, cleanKey, 429, epLabel, model, false, bestMsg)
+                                    break@outer
+                                }
+                                if (resp.code == 401 || resp.code == 403) {
+                                    // Try next baseUrl for this same key before failing the key
+                                    continue@outer
+                                }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        bestMsg = t.message?.take(120) ?: "Erreur réseau"
+                    }
+                }
+            }
+
+            if (!foundWorking && bestCode != 429) {
+                if (bestCode == 401 || bestCode == 403) {
+                    markKeyFailed(appCtx, cleanKey, bestCode)
+                }
+                recordAttemptResult(appCtx, cleanKey, bestCode, bestEndpoint, bestModel, false, bestMsg)
+            }
+
+            results.add(
+                KeyDiagnosticResult(
+                    keyId = keyId,
+                    maskedPreview = masked,
+                    providerLabel = provider,
+                    working = foundWorking,
+                    httpCode = bestCode,
+                    endpointLabel = bestEndpoint,
+                    modelName = bestModel,
+                    latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                    diagnosticMessage = bestMsg
+                )
+            )
+        }
+        results
     }
 
     fun prefetchIfNeeded(context: Context?) {
@@ -381,10 +910,6 @@ object RemoteApiKeyManager {
         }
     }
 
-    /**
-     * Immediately fetches remote keys (GitHub + Firestore) with a short timeout.
-     * Called ONLY on demand when existing keys are exhausted or invalid, or from Admin UI.
-     */
     suspend fun forceRefreshNow(context: Context?): List<String> = withContext(Dispatchers.IO) {
         if (context == null) return@withContext emptyList()
         val appCtx = context.applicationContext ?: context
@@ -410,7 +935,6 @@ object RemoteApiKeyManager {
             var discoveredConfigUrl: String? = null
             var receivedAuthoritativeResponse = false
 
-            // 1) Fetch from configured GitHub raw / relay URL
             val candidateUrls = LinkedHashSet<String>()
             val primaryUrl = getCustomGithubConfigUrl(context)
             if (primaryUrl.startsWith("https://")) {
@@ -432,7 +956,6 @@ object RemoteApiKeyManager {
                 }
             }
 
-            // 2) Fetch from Firestore `bibliobf_meta/ai_config` via lightweight REST (immune to gRPC hangs)
             val firestoreCfg = fetchFromFirestoreRest(context)
             if (firestoreCfg != null) {
                 receivedAuthoritativeResponse = true
@@ -451,7 +974,6 @@ object RemoteApiKeyManager {
                 }
             }
 
-            // Update timestamp regardless of emptiness so we don't spam offline/404 endpoints every second
             val editor = prefs.edit().putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
 
             val mergedList = collected.toList()
@@ -460,7 +982,6 @@ object RemoteApiKeyManager {
                 editor.putString(KEY_CACHED_REMOTE_KEYS, jsonArr)
                 memoryRemoteKeys = mergedList
 
-                // Any newly introduced key shouldn't remain blocked if list rotated remotely
                 val newlyAdded = mergedList.filter { it !in previousKeys }
                 newlyAdded.forEach { newKey ->
                     rejectedSessionKeys.remove(newKey)
@@ -528,10 +1049,6 @@ object RemoteApiKeyManager {
         }.getOrNull()
     }
 
-    /**
-     * Allows the admin to save API keys or a custom GitHub raw URL directly to Firestore `bibliobf_meta/ai_config`
-     * so every installed user app picks it up automatically without an APK update.
-     */
     suspend fun publishCloudAiConfig(
         context: Context,
         rawKeysInput: String,
@@ -543,7 +1060,6 @@ object RemoteApiKeyManager {
             return@withContext Result.failure(Exception("Ajoutez au moins une clé API valide ou une URL HTTPS (api-keys.json)."))
         }
 
-        // Apply immediately on this device too
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val editor = prefs.edit()
@@ -563,7 +1079,6 @@ object RemoteApiKeyManager {
             "updatedAt" to now
         )
 
-        // 1) Try Firestore SDK
         try {
             val dbId = try {
                 appCtx.getString(R.string.firestore_database_id).trim()
@@ -585,7 +1100,6 @@ object RemoteApiKeyManager {
             Log.w(TAG, "Firestore SDK ai_config write failed: ${e.message}")
         }
 
-        // 2) REST PATCH fallback
         val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(appCtx)
             ?: return@withContext Result.failure(Exception("Configuration Firestore indisponible."))
         val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_AI_CONFIG?key=$apiKey"

@@ -261,7 +261,17 @@ fun PdfReaderScreen(
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
-                snackbarHostState.showSnackbar("Erreur lors de la préparation du quiz : ${t.message ?: "réessayez"}")
+                com.example.util.AppErrorReporter.reportNonFatal(
+                    context = context,
+                    category = "DOCUMENT",
+                    title = "Échec préparation quiz depuis document",
+                    details = t.message ?: t.javaClass.simpleName,
+                    docId = doc.id,
+                    docTitle = doc.title,
+                    screen = "PdfReaderQuiz",
+                    userGrade = doc.gradeLevel
+                )
+                snackbarHostState.showSnackbar("Impossible de préparer le quiz pour le moment. Réessayez.")
             } finally {
                 isGeneratingQuiz = false
             }
@@ -309,6 +319,16 @@ fun PdfReaderScreen(
                 }
 
                 if (file == null || !file.exists()) {
+                    com.example.util.AppErrorReporter.reportNonFatal(
+                        context = context,
+                        category = "DOCUMENT",
+                        title = "Fichier PDF introuvable ou téléchargement échoué",
+                        details = "pdfUrl=${doc.pdfUrl ?: "null"}",
+                        docId = doc.id,
+                        docTitle = doc.title,
+                        screen = "PdfReader",
+                        userGrade = doc.gradeLevel
+                    )
                     withContext(Dispatchers.Main) {
                         readerState = PdfReaderUiState.Error("Le fichier PDF n'est pas disponible pour le moment.")
                     }
@@ -343,6 +363,16 @@ fun PdfReaderScreen(
                     }
                 } else {
                     renderer.close()
+                    com.example.util.AppErrorReporter.reportNonFatal(
+                        context = context,
+                        category = "DOCUMENT",
+                        title = "PDF illisible (0 page rendue)",
+                        details = "fileSize=${file.length()} pdfUrl=${doc.pdfUrl ?: "null"}",
+                        docId = doc.id,
+                        docTitle = doc.title,
+                        screen = "PdfReader",
+                        userGrade = doc.gradeLevel
+                    )
                     withContext(Dispatchers.Main) {
                         localFile = file
                         readerState = PdfReaderUiState.Error(
@@ -352,9 +382,19 @@ fun PdfReaderScreen(
                     }
                 }
             } catch (e: Exception) {
+                com.example.util.AppErrorReporter.reportNonFatal(
+                    context = context,
+                    category = "DOCUMENT",
+                    title = "Erreur ouverture PDF : ${e.javaClass.simpleName}",
+                    details = "${e.message}\npdfUrl=${doc.pdfUrl ?: "null"}",
+                    docId = doc.id,
+                    docTitle = doc.title,
+                    screen = "PdfReader",
+                    userGrade = doc.gradeLevel
+                )
                 withContext(Dispatchers.Main) {
                     readerState = PdfReaderUiState.Error(
-                        message = "Erreur lors du chargement du document : ${e.message ?: "inconnue"}",
+                        message = "Impossible d'ouvrir ce document pour le moment. Vérifiez votre connexion et réessayez.",
                         file = localFile
                     )
                 }

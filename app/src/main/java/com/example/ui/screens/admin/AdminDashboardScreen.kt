@@ -76,7 +76,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AdminDashboardScreen(
     repository: BibliobfRepository,
@@ -110,7 +110,38 @@ fun AdminDashboardScreen(
     var requestToDelete by remember { mutableStateOf<com.example.data.model.DocumentRequestEntity?>(null) }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Vue d'ensemble", "Demandes reçues", "Élèves & Temps", "Notifications", "Documents", "Import Massif PDF", "Matières & Séries", "Signalements", "Outils d'Apprentissage")
+    val tabTitles = listOf(
+        "Vue d'ensemble",
+        "Demandes reçues",
+        "Élèves & Temps",
+        "Notifications",
+        "APIs IA & Quota",
+        "Erreurs App",
+        "Documents",
+        "Import Massif PDF",
+        "Matières & Séries",
+        "Signalements",
+        "Outils d'Apprentissage"
+    )
+    val firebaseService = remember(context) { com.example.data.firebase.FirebaseService(context) }
+
+    // --- App Errors & Crash Telemetry State ---
+    var appErrorsList by remember { mutableStateOf<List<com.example.util.AppErrorReport>>(emptyList()) }
+    var isLoadingAppErrors by remember { mutableStateOf(false) }
+    var appErrorCategoryFilter by remember { mutableStateOf("ALL") }
+    var appErrorStatusFilter by remember { mutableStateOf("OPEN") }
+    var expandedErrorIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val openErrorsCount = remember(appErrorsList) { appErrorsList.count { !it.status.equals("RESOLVED", ignoreCase = true) } }
+
+    // --- Admin Thumbnail Batch Repair State ---
+    var isRepairingThumbnails by remember { mutableStateOf(false) }
+    var thumbRepairCurrent by remember { mutableIntStateOf(0) }
+    var thumbRepairTotal by remember { mutableIntStateOf(0) }
+    var thumbRepairSucceeded by remember { mutableIntStateOf(0) }
+    var thumbRepairCurrentTitle by remember { mutableStateOf("") }
+    val docsNeedingThumbRepair = remember(allDocs) {
+        allDocs.filter { !PdfThumbnailHelper.isCoverOnGithubOrRelay(it.coverUrl) }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val classifier = remember { AiDocClassifier() }
@@ -245,11 +276,21 @@ fun AdminDashboardScreen(
         }
     }
 
-    // Refresh users & stats from cloud on entry
+    // Refresh users, stats, AI stats & app error reports from cloud on entry
     LaunchedEffect(Unit) {
         try {
             repository.syncUsersFromCloud()
             repository.syncFromCloud()
+        } catch (_: Exception) {}
+        try {
+            isLoadingAppErrors = true
+            appErrorsList = firebaseService.fetchAppErrors(120)
+        } catch (_: Exception) {
+        } finally {
+            isLoadingAppErrors = false
+        }
+        try {
+            com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
         } catch (_: Exception) {}
     }
 
@@ -356,67 +397,131 @@ fun AdminDashboardScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = Color.Transparent,
             topBar = {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = onNavigateBack,
+                        Row(
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
-                                .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
-                                .testTag("btn_admin_back")
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Filled.ArrowBack,
-                                contentDescription = "Retour",
-                                tint = if (isDark) DarkTextPrimary else LightTextPrimary
-                            )
-                        }
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
+                                    .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
+                                    .testTag("btn_admin_back")
+                            ) {
+                                Icon(
+                                    Icons.Filled.ArrowBack,
+                                    contentDescription = "Retour",
+                                    tint = if (isDark) DarkTextPrimary else LightTextPrimary
+                                )
+                            }
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(17.dp))
-                                Spacer(modifier = Modifier.width(5.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Espace Admin",
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
-                                    text = "Administration",
-                                    fontSize = 16.5.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                    text = "Supervision, APIs IA & Catalogue",
+                                    fontSize = 11.sp,
+                                    color = ElectricBlueGlow,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = "Contrôle élèves & Importation réelle",
-                                fontSize = 10.sp,
-                                color = ElectricBlueGlow,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        repository.syncUsersFromCloud()
+                                        val docCount = repository.syncFromCloud()
+                                        appErrorsList = firebaseService.fetchAppErrors(120)
+                                        com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
+                                        snackbarHostState.showSnackbar("Synchronisé ($docCount documents, ${appErrorsList.size} erreurs).")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
+                                    .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
+                            ) {
+                                Icon(Icons.Filled.Sync, contentDescription = "Actualiser", tint = ElectricBlueGlow, modifier = Modifier.size(17.dp))
+                            }
+
+                            IconButton(
+                                onClick = { showLogoutDialog = true },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(BibliobfRed.copy(alpha = 0.15f))
+                                    .border(1.dp, BibliobfRed.copy(alpha = 0.6f), CircleShape)
+                            ) {
+                                Icon(Icons.Filled.Logout, contentDescription = "Se déconnecter", tint = BibliobfRed, modifier = Modifier.size(17.dp))
+                            }
                         }
                     }
 
-                    // Action buttons in TopBar: Personal Account, Sync & Logout
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Alert badge exclusively for admin for pending document requests
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElectricBluePrimary.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, ElectricBluePrimary),
+                            modifier = Modifier.clickable { onNavigateToPersonalAccount() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.School, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Mon Espace",
+                                    color = ElectricBlueGlow,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
                         if (pendingRequestsCount > 0) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -425,20 +530,15 @@ fun AdminDashboardScreen(
                                 modifier = Modifier.clickable { selectedTab = 1 }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.NotificationsActive,
-                                        contentDescription = null,
-                                        tint = Color(0xFFEF4444),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = "$pendingRequestsCount req.",
+                                        text = "$pendingRequestsCount demande(s)",
                                         color = Color(0xFFEF4444),
-                                        fontSize = 10.5.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false
@@ -447,58 +547,52 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        // Switch to personal student account
+                        if (openErrorsCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = BibliobfOrange.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, BibliobfOrange),
+                                modifier = Modifier.clickable { selectedTab = 5 }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.BugReport, contentDescription = null, tint = BibliobfOrange, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "$openErrorsCount erreur(s)",
+                                        color = BibliobfOrange,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = ElectricBluePrimary.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, ElectricBluePrimary),
-                            modifier = Modifier.clickable { onNavigateToPersonalAccount() }
+                            color = BibliobfPurple.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, BibliobfPurple.copy(alpha = 0.7f)),
+                            modifier = Modifier.clickable { selectedTab = 4 }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.School, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(13.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(Icons.Filled.VpnKey, contentDescription = null, tint = BibliobfPurple, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "Mon Espace",
-                                    color = ElectricBlueGlow,
-                                    fontSize = 10.5.sp,
+                                    text = "APIs IA",
+                                    color = BibliobfPurple,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false
                                 )
                             }
-                        }
-
-                        // Sync button
-                        IconButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    repository.syncUsersFromCloud()
-                                    val docCount = repository.syncFromCloud()
-                                    snackbarHostState.showSnackbar("Base synchronisée avec succès ($docCount documents).")
-                                }
-                            },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (isDark) Color(0x331E293B) else Color(0x44FFFFFF))
-                                .border(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder, CircleShape)
-                        ) {
-                            Icon(Icons.Filled.Sync, contentDescription = "Actualiser", tint = ElectricBlueGlow, modifier = Modifier.size(16.dp))
-                        }
-
-                        // Logout button
-                        IconButton(
-                            onClick = { showLogoutDialog = true },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(BibliobfRed.copy(alpha = 0.15f))
-                                .border(1.dp, BibliobfRed.copy(alpha = 0.6f), CircleShape)
-                        ) {
-                            Icon(Icons.Filled.Logout, contentDescription = "Se déconnecter", tint = BibliobfRed, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -539,11 +633,13 @@ fun AdminDashboardScreen(
                                         1 -> Icons.Filled.ContactSupport
                                         2 -> Icons.Filled.People
                                         3 -> Icons.Filled.NotificationsActive
-                                        4 -> Icons.Filled.LibraryBooks
-                                        5 -> Icons.Filled.UploadFile
-                                        6 -> Icons.Filled.MenuBook
-                                        7 -> Icons.Filled.Report
-                                        8 -> Icons.Filled.School
+                                        4 -> Icons.Filled.VpnKey
+                                        5 -> Icons.Filled.BugReport
+                                        6 -> Icons.Filled.LibraryBooks
+                                        7 -> Icons.Filled.UploadFile
+                                        8 -> Icons.Filled.MenuBook
+                                        9 -> Icons.Filled.Report
+                                        10 -> Icons.Filled.School
                                         else -> Icons.Filled.Report
                                     }
                                     Icon(
@@ -568,6 +664,21 @@ fun AdminDashboardScreen(
                                         ) {
                                             Text(
                                                 text = "$pendingRequestsCount",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    if (index == 5 && openErrorsCount > 0) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = BibliobfOrange
+                                        ) {
+                                            Text(
+                                                text = "$openErrorsCount",
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = Color.White,
@@ -743,7 +854,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             selectedDocTypeFilter = "Romans"
-                                            selectedTab = 4
+                                            selectedTab = 6
                                         }
                                     )
                                     AdminGlassStatCard(
@@ -754,7 +865,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             selectedDocTypeFilter = "Sujets"
-                                            selectedTab = 4
+                                            selectedTab = 6
                                         }
                                     )
                                 }
@@ -773,7 +884,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             selectedDocTypeFilter = "Cours"
-                                            selectedTab = 4
+                                            selectedTab = 6
                                         }
                                     )
                                     AdminGlassStatCard(
@@ -784,7 +895,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             selectedDocTypeFilter = "Exercices"
-                                            selectedTab = 4
+                                            selectedTab = 6
                                         }
                                     )
                                 }
@@ -803,7 +914,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             selectedDocTypeFilter = "Devoirs"
-                                            selectedTab = 4
+                                            selectedTab = 6
                                         }
                                     )
                                     AdminGlassStatCard(
@@ -814,7 +925,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             selectedDocTypeFilter = "Scannés"
-                                            selectedTab = 4
+                                            selectedTab = 6
                                         }
                                     )
                                 }
@@ -974,45 +1085,42 @@ fun AdminDashboardScreen(
                                         color = if (isDark) DarkTextPrimary else LightTextPrimary
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         OutlinedButton(
                                             onClick = { selectedTab = 1 },
-                                            modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
                                             Icon(Icons.Filled.ContactSupport, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Demandes", fontSize = 11.5.sp)
+                                            Text("Demandes", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
-                                            onClick = { selectedTab = 2 },
-                                            modifier = Modifier.weight(1f),
+                                            onClick = { selectedTab = 4 },
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
-                                            Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Élèves", fontSize = 11.5.sp)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { selectedTab = 3 },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Notifier", fontSize = 11.5.sp)
+                                            Text("APIs IA", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             onClick = { selectedTab = 5 },
-                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Filled.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Erreurs App", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { selectedTab = 7 },
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
                                             Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Import", fontSize = 11.5.sp)
+                                            Text("Import PDF", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -2308,140 +2416,288 @@ fun AdminDashboardScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    4 -> {
+                        // TAB 4: APIS IA, REQUÊTES, QUOTAS & DIAGNOSTIC EN DIRECT
+                        var remoteKeysText by remember {
+                            mutableStateOf(
+                                com.example.data.ai.RemoteApiKeyManager
+                                    .getAllConfiguredKeys(context)
+                                    .joinToString("\n")
+                            )
+                        }
+                        var hasEditedKeys by remember { mutableStateOf(false) }
+                        var githubJsonUrlText by remember {
+                            mutableStateOf(
+                                com.example.data.ai.RemoteApiKeyManager
+                                    .getCustomGithubConfigUrl(context)
+                            )
+                        }
+                        var showAdvancedUrl by remember { mutableStateOf(false) }
+                        var isSavingAiKeys by remember { mutableStateOf(false) }
+                        var isTestingKeys by remember { mutableStateOf(false) }
+                        var isRefreshingStats by remember { mutableStateOf(false) }
+                        var keyHealthList by remember {
+                            mutableStateOf(com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context))
+                        }
+                        var telemetrySummary by remember {
+                            mutableStateOf(com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context))
+                        }
+                        var diagnosticResults by remember {
+                            mutableStateOf<Map<String, com.example.data.ai.RemoteApiKeyManager.KeyDiagnosticResult>>(emptyMap())
+                        }
+
+                        LaunchedEffect(Unit) {
+                            com.example.data.ai.RemoteApiKeyManager.forceRefreshNow(context)
+                            val allConfigured = com.example.data.ai.RemoteApiKeyManager.getAllConfiguredKeys(context)
+                            if (!hasEditedKeys && allConfigured.isNotEmpty()) {
+                                remoteKeysText = allConfigured.joinToString("\n")
+                            }
+                            val latestUrl = com.example.data.ai.RemoteApiKeyManager.getCustomGithubConfigUrl(context)
+                            if (latestUrl.isNotBlank()) {
+                                githubJsonUrlText = latestUrl
+                            }
+                            telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
+                            keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                        }
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.VpnKey, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(22.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                "Pool de Clés API IA & Quotas",
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 16.sp,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                            )
+                                        }
+                                        Text(
+                                            "Gérez vos clés Gemini (AIza...) et Vertex Express (AQ....) sans mise à jour APK. En cas de quota 429 ou d'erreur, l'application bascule automatiquement et reste silencieuse côté élève.",
+                                            fontSize = 11.5.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        )
+                                    }
+                                }
+                            }
 
                             item {
-                                var remoteKeysText by remember {
-                                    mutableStateOf(
-                                        com.example.data.ai.RemoteApiKeyManager
-                                            .getOrderedCandidateKeys(context)
-                                            .joinToString("\n")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Requêtes IA",
+                                        value = "${telemetrySummary.totalRequests}",
+                                        color = ElectricBlueGlow,
+                                        icon = Icons.Filled.Bolt,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Réussites",
+                                        value = "${telemetrySummary.totalSuccesses}",
+                                        color = Color(0xFF10B981),
+                                        icon = Icons.Filled.CheckCircle,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
-                                var hasEditedKeys by remember { mutableStateOf(false) }
-                                var githubJsonUrlText by remember {
-                                    mutableStateOf(
-                                        com.example.data.ai.RemoteApiKeyManager
-                                            .getCustomGithubConfigUrl(context)
-                                    )
-                                }
-                                var showAdvancedUrl by remember { mutableStateOf(false) }
-                                var isSavingAiKeys by remember { mutableStateOf(false) }
-                                var keyHealthList by remember {
-                                    mutableStateOf(
-                                        com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
-                                    )
-                                }
+                            }
 
-                                LaunchedEffect(Unit) {
-                                    val refreshed = com.example.data.ai.RemoteApiKeyManager.forceRefreshNow(context)
-                                    if (!hasEditedKeys && refreshed.isNotEmpty()) {
-                                        remoteKeysText = refreshed.joinToString("\n")
-                                    }
-                                    val latestUrl = com.example.data.ai.RemoteApiKeyManager.getCustomGithubConfigUrl(context)
-                                    if (latestUrl.isNotBlank()) {
-                                        githubJsonUrlText = latestUrl
-                                    }
-                                    keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
+                                        title = "Quotas atteints (429)",
+                                        value = "${telemetrySummary.totalQuota429s}",
+                                        color = BibliobfOrange,
+                                        icon = Icons.Filled.Speed,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Erreurs / Refus",
+                                        value = "${telemetrySummary.totalErrors}",
+                                        color = BibliobfRed,
+                                        icon = Icons.Filled.ErrorOutline,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
+                            }
 
-                                LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.VpnKey,
-                                                    contentDescription = null,
-                                                    tint = ElectricBlueGlow,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Column {
-                                                    Text(
-                                                        text = "Clés API IA (Bascule auto multi-clés)",
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                                    )
-                                                    Text(
-                                                        text = "Mettez plusieurs clés (AIza... ou AQ....) : si une clé atteint son quota ou échoue, l'app bascule instantanément sans mise à jour APK.",
-                                                        fontSize = 11.sp,
-                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                    )
-                                                }
+                            item {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            if (isTestingKeys) return@Button
+                                            isTestingKeys = true
+                                            coroutineScope.launch {
+                                                val res = com.example.data.ai.RemoteApiKeyManager.diagnoseAllKeys(context)
+                                                diagnosticResults = res.associateBy { it.keyId }
+                                                keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+                                                isTestingKeys = false
+                                                val okCount = res.count { it.working }
+                                                snackbarHostState.showSnackbar("Test terminé : $okCount/${res.size} clé(s) opérationnelle(s).")
                                             }
-                                            if (keyHealthList.isNotEmpty()) {
-                                                val activeCount = keyHealthList.count {
-                                                    it.status == com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE
+                                        },
+                                        enabled = !isTestingKeys,
+                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("admin_test_ai_keys_button")
+                                    ) {
+                                        if (isTestingKeys) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                        } else {
+                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (isTestingKeys) "Test en cours..." else "Tester mes clés", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isRefreshingStats) return@OutlinedButton
+                                            isRefreshingStats = true
+                                            coroutineScope.launch {
+                                                telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
+                                                keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                                isRefreshingStats = false
+                                                snackbarHostState.showSnackbar("Statistiques Cloud actualisées.")
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(if (isRefreshingStats) "Sync..." else "Actualiser stats", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            com.example.data.ai.RemoteApiKeyManager.clearSessionHealth()
+                                            keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("Toutes les clés ont été réactivées.")
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("admin_reset_key_health_button")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Réactiver toutes", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+
+                            if (keyHealthList.isNotEmpty()) {
+                                itemsIndexed(keyHealthList, key = { idx, item -> "${idx}_${item.metrics.keyId}_${item.maskedPreview}" }) { idx, info ->
+                                    val diag = diagnosticResults[info.metrics.keyId]
+                                    val (badgeLabel, badgeColor) = when (info.status) {
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE -> "Active" to Color(0xFF10B981)
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429 -> "Pause quota (429)" to BibliobfOrange
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED -> "Refusée" to BibliobfRed
+                                    }
+                                    LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(
+                                                        text = "${idx + 1}. ${info.maskedPreview}",
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 13.5.sp,
+                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = info.providerLabel + (if (info.metrics.lastEndpointLabel.isNotBlank()) " • ${info.metrics.lastEndpointLabel}" else "") + (if (info.metrics.lastModel.isNotBlank()) " • ${info.metrics.lastModel}" else ""),
+                                                        fontSize = 11.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = if (activeCount > 0) Color(0xFF10B981).copy(alpha = 0.16f) else Color(0xFFEF4444).copy(alpha = 0.16f)
+                                                    color = badgeColor.copy(alpha = 0.16f)
                                                 ) {
                                                     Text(
-                                                        text = "$activeCount/${keyHealthList.size} OK",
+                                                        text = badgeLabel,
                                                         fontSize = 10.5.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (activeCount > 0) Color(0xFF10B981) else Color(0xFFEF4444),
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                        color = badgeColor,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                     )
                                                 }
                                             }
-                                        }
 
-                                        if (keyHealthList.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                keyHealthList.forEachIndexed { idx, info ->
-                                                    val (badgeLabel, badgeColor) = when (info.status) {
-                                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE ->
-                                                            "Active" to Color(0xFF10B981)
-                                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429 ->
-                                                            "Pause quota (429)" to Color(0xFFF59E0B)
-                                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED ->
-                                                            "Refusée (403)" to Color(0xFFEF4444)
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
-                                                        border = BorderStroke(0.6.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            Text(
-                                                                text = "${idx + 1}. ${info.maskedPreview} • ${info.providerLabel}",
-                                                                fontSize = 11.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                            Spacer(modifier = Modifier.width(6.dp))
-                                                            Text(
-                                                                text = badgeLabel,
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = badgeColor
-                                                            )
-                                                        }
-                                                    }
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text("Req: ${info.metrics.requests}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ElectricBlueGlow)
+                                                Text("OK: ${info.metrics.successes}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF10B981))
+                                                Text("429: ${info.metrics.quota429s}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BibliobfOrange)
+                                                Text("Err: ${info.metrics.authErrors + info.metrics.otherErrors}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BibliobfRed)
+                                                if (info.metrics.lastHttpCode > 0) {
+                                                    Text("HTTP ${info.metrics.lastHttpCode}", fontSize = 11.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
                                                 }
                                             }
+
+                                            if (diag != null) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = (if (diag.working) Color(0xFF10B981) else BibliobfRed).copy(alpha = 0.12f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = "${if (diag.working) "OK" else "Échec"} (${diag.latencyMs}ms) • ${diag.diagnosticMessage}",
+                                                        fontSize = 11.sp,
+                                                        color = if (diag.working) Color(0xFF10B981) else BibliobfRed,
+                                                        modifier = Modifier.padding(8.dp)
+                                                    )
+                                                }
+                                            } else if (info.metrics.lastDiagnostic.isNotBlank()) {
+                                                Text(
+                                                    text = info.metrics.lastDiagnostic,
+                                                    fontSize = 10.5.sp,
+                                                    color = if (isDark) DarkTextTertiary else LightTextTertiary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
+                                    }
+                                }
+                            }
 
-                                        Spacer(modifier = Modifier.height(12.dp))
-
+                            item {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            "Ajouter / Mettre à jour les clés",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                        )
                                         OutlinedTextField(
                                             value = remoteKeysText,
                                             onValueChange = {
@@ -2451,55 +2707,31 @@ fun AdminDashboardScreen(
                                             label = { Text("Clés API (1 par ligne ou séparées par virgule)") },
                                             placeholder = { Text("AIza...\nAQ....") },
                                             minLines = 3,
-                                            maxLines = 6,
+                                            maxLines = 7,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("admin_ai_keys_input"),
                                             shape = RoundedCornerShape(10.dp)
                                         )
 
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        TextButton(
+                                            onClick = { showAdvancedUrl = !showAdvancedUrl },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                                         ) {
-                                            TextButton(
-                                                onClick = { showAdvancedUrl = !showAdvancedUrl },
-                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (showAdvancedUrl) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    text = if (showAdvancedUrl) "Masquer URL JSON externe" else "Optionnel : URL JSON privée",
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                            if (keyHealthList.any { it.status != com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE }) {
-                                                TextButton(
-                                                    onClick = {
-                                                        com.example.data.ai.RemoteApiKeyManager.clearSessionHealth()
-                                                        keyHealthList = com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
-                                                        coroutineScope.launch {
-                                                            snackbarHostState.showSnackbar("Toutes les clés ont été réactivées pour test.")
-                                                        }
-                                                    },
-                                                    modifier = Modifier.testTag("admin_reset_key_health_button"),
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text("Réactiver toutes", fontSize = 11.sp)
-                                                }
-                                            }
+                                            Icon(
+                                                imageVector = if (showAdvancedUrl) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (showAdvancedUrl) "Masquer URL JSON externe" else "Optionnel : URL JSON privée",
+                                                fontSize = 11.5.sp
+                                            )
                                         }
 
                                         AnimatedVisibility(visible = showAdvancedUrl) {
                                             Column {
-                                                Spacer(modifier = Modifier.height(6.dp))
                                                 OutlinedTextField(
                                                     value = githubJsonUrlText,
                                                     onValueChange = { githubJsonUrlText = it },
@@ -2510,15 +2742,13 @@ fun AdminDashboardScreen(
                                                     shape = RoundedCornerShape(10.dp)
                                                 )
                                                 Text(
-                                                    text = "Laissez vide ou laissez l'URL par défaut si vous gérez vos clés uniquement ici (recommandé pour un dépôt GitHub public).",
+                                                    text = "Recommandé pour garder votre dépôt GitHub public sans exposer de clés.",
                                                     fontSize = 10.sp,
                                                     color = if (isDark) DarkTextSecondary else LightTextSecondary,
                                                     modifier = Modifier.padding(top = 4.dp)
                                                 )
                                             }
                                         }
-
-                                        Spacer(modifier = Modifier.height(10.dp))
 
                                         LiquidGlassButton(
                                             text = if (isSavingAiKeys) "Synchronisation..." else "Publier les clés IA dans le Cloud",
@@ -2537,7 +2767,7 @@ fun AdminDashboardScreen(
                                                         onSuccess = { count ->
                                                             hasEditedKeys = false
                                                             remoteKeysText = com.example.data.ai.RemoteApiKeyManager
-                                                                .getOrderedCandidateKeys(context)
+                                                                .getAllConfiguredKeys(context)
                                                                 .joinToString("\n")
                                                             keyHealthList = com.example.data.ai.RemoteApiKeyManager
                                                                 .getKeyHealthStatus(context)
@@ -2559,8 +2789,293 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    4 -> {
-                        // TAB 4: GESTION COMPLÈTE & SUPPRESSION DES PDF
+                    5 -> {
+                        // TAB 5: CENTRE DE SURVEILLANCE DES ERREURS & CRASHS (SILENCIEUX CÔTÉ ÉLÈVE)
+                        val filteredErrors = remember(appErrorsList, appErrorCategoryFilter, appErrorStatusFilter) {
+                            appErrorsList.filter { err ->
+                                val matchesStatus = when (appErrorStatusFilter) {
+                                    "OPEN" -> !err.status.equals("RESOLVED", ignoreCase = true)
+                                    "RESOLVED" -> err.status.equals("RESOLVED", ignoreCase = true)
+                                    else -> true
+                                }
+                                val matchesCategory = appErrorCategoryFilter == "ALL" ||
+                                    err.category.equals(appErrorCategoryFilter, ignoreCase = true)
+                                matchesStatus && matchesCategory
+                            }
+                        }
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Filled.BugReport, contentDescription = null, tint = BibliobfOrange, modifier = Modifier.size(20.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    "Analyseur d'Erreurs & Crashs",
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 15.5.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                            }
+                                            Text(
+                                                "${openErrorsCount} ouverte(s) • ${appErrorsList.size - openErrorsCount} résolue(s). Détectés automatiquement chez les élèves sans afficher d'erreur technique.",
+                                                fontSize = 11.sp,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (isLoadingAppErrors) return@IconButton
+                                                isLoadingAppErrors = true
+                                                coroutineScope.launch {
+                                                    appErrorsList = firebaseService.fetchAppErrors(120)
+                                                    isLoadingAppErrors = false
+                                                }
+                                            }
+                                        ) {
+                                            if (isLoadingAppErrors) {
+                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Filled.Refresh, contentDescription = "Actualiser erreurs", tint = ElectricBlueGlow)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val statuses = listOf("OPEN" to "Ouvertes", "RESOLVED" to "Résolues", "ALL" to "Toutes")
+                                        items(statuses) { (code, label) ->
+                                            FilterChip(
+                                                selected = appErrorStatusFilter == code,
+                                                onClick = { appErrorStatusFilter = code },
+                                                label = { Text(label, fontSize = 11.5.sp) }
+                                            )
+                                        }
+                                    }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val cats = listOf(
+                                            "ALL" to "Toutes",
+                                            "CRASH" to "Crashs",
+                                            "DOCUMENT" to "Documents",
+                                            "AI" to "IA",
+                                            "THUMBNAIL" to "Miniatures",
+                                            "NETWORK" to "Réseau"
+                                        )
+                                        items(cats) { (code, label) ->
+                                            FilterChip(
+                                                selected = appErrorCategoryFilter == code,
+                                                onClick = { appErrorCategoryFilter = code },
+                                                label = { Text(label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (filteredErrors.isEmpty()) {
+                                item {
+                                    EmptyStateView(
+                                        icon = Icons.Filled.CheckCircle,
+                                        title = "Aucune erreur dans cette vue",
+                                        description = "L'analyseur remontera automatiquement ici tout crash, PDF illisible, miniature morte ou panne IA."
+                                    )
+                                }
+                            } else {
+                                items(filteredErrors, key = { "err_${it.id}" }) { err ->
+                                    val isResolved = err.status.equals("RESOLVED", ignoreCase = true)
+                                    val catColor = when (err.category.uppercase()) {
+                                        "CRASH" -> BibliobfRed
+                                        "DOCUMENT" -> BibliobfOrange
+                                        "AI" -> BibliobfPurple
+                                        "THUMBNAIL" -> ElectricBlueGlow
+                                        else -> Color(0xFF14B8A6)
+                                    }
+                                    val isExpanded = expandedErrorIds.contains(err.id)
+
+                                    LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = catColor.copy(alpha = 0.16f)
+                                                    ) {
+                                                        Text(
+                                                            err.category,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = catColor,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = (if (isResolved) Color(0xFF10B981) else BibliobfRed).copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            if (isResolved) "Résolue" else "Ouverte",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (isResolved) Color(0xFF10B981) else BibliobfRed,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = ElectricBluePrimary.copy(alpha = 0.15f)
+                                                ) {
+                                                    Text(
+                                                        text = "×${err.occurrences}",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = ElectricBlueGlow,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Text(
+                                                text = err.title,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                            )
+
+                                            if (err.docTitle.isNotBlank() || err.docId.isNotBlank()) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Document : ${err.docTitle.ifBlank { err.docId }}",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = ElectricBlueGlow,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                                    )
+                                                    if (err.docId.isNotBlank()) {
+                                                        TextButton(
+                                                            onClick = { onNavigateToDetail(err.docId) },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text("Ouvrir doc", fontSize = 11.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            val metaLine = listOfNotNull(
+                                                err.screen.takeIf { it.isNotBlank() }?.let { "Écran: $it" },
+                                                err.deviceModel.takeIf { it.isNotBlank() },
+                                                err.androidVersion.takeIf { it.isNotBlank() },
+                                                err.appVersion.takeIf { it.isNotBlank() }?.let { "v$it" },
+                                                err.userGrade.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • ")
+                                            if (metaLine.isNotBlank()) {
+                                                Text(
+                                                    text = metaLine,
+                                                    fontSize = 10.5.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+
+                                            if (err.details.isNotBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            expandedErrorIds = if (isExpanded) expandedErrorIds - err.id else expandedErrorIds + err.id
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = err.details,
+                                                        fontSize = 10.5.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                        maxLines = if (isExpanded) 25 else 3,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(8.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        coroutineScope.launch {
+                                                            val ok = firebaseService.deleteAppError(err.id)
+                                                            if (ok) {
+                                                                appErrorsList = appErrorsList.filterNot { it.id == err.id }
+                                                            }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Text("Supprimer", color = BibliobfRed, fontSize = 11.5.sp)
+                                                }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Button(
+                                                    onClick = {
+                                                        val targetStatus = if (isResolved) "OPEN" else "RESOLVED"
+                                                        coroutineScope.launch {
+                                                            val ok = firebaseService.updateAppErrorStatus(err.id, targetStatus)
+                                                            if (ok) {
+                                                                appErrorsList = appErrorsList.map {
+                                                                    if (it.id == err.id) it.copy(status = targetStatus) else it
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = if (isResolved) BibliobfOrange else Color(0xFF10B981)
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(
+                                                        if (isResolved) "Rouvrir" else "Marquer résolue",
+                                                        color = Color.White,
+                                                        fontSize = 11.5.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    6 -> {
+                        // TAB 6: GESTION COMPLÈTE, RÉPARATION MINIATURES & SUPPRESSION DES PDF (was 4)
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -2668,6 +3183,89 @@ fun AdminDashboardScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
+                            if (docsNeedingThumbRepair.isNotEmpty() || isRepairingThumbnails) {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    "Migration / Réparation Miniatures GitHub",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                )
+                                                Text(
+                                                    "${docsNeedingThumbRepair.size} document(s) sans vignette WebP GitHub.",
+                                                    fontSize = 11.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    if (isRepairingThumbnails) return@Button
+                                                    val targets = docsNeedingThumbRepair.toList()
+                                                    if (targets.isEmpty()) return@Button
+                                                    isRepairingThumbnails = true
+                                                    thumbRepairTotal = targets.size
+                                                    thumbRepairCurrent = 0
+                                                    thumbRepairSucceeded = 0
+                                                    coroutineScope.launch {
+                                                        for (targetDoc in targets) {
+                                                            thumbRepairCurrent++
+                                                            thumbRepairCurrentTitle = targetDoc.title
+                                                            val res = PdfThumbnailHelper.repairAndUploadThumbnailForAdmin(
+                                                                context = context,
+                                                                doc = targetDoc,
+                                                                firebaseService = firebaseService,
+                                                                repository = repository
+                                                            )
+                                                            if (res.isSuccess) {
+                                                                thumbRepairSucceeded++
+                                                            }
+                                                        }
+                                                        isRepairingThumbnails = false
+                                                        snackbarHostState.showSnackbar("Miniatures réparées : $thumbRepairSucceeded / $thumbRepairTotal vers GitHub.")
+                                                    }
+                                                },
+                                                enabled = !isRepairingThumbnails,
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    if (isRepairingThumbnails) "En cours..." else "Réparer vers GitHub",
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+
+                                        if (isRepairingThumbnails) {
+                                            LinearProgressIndicator(
+                                                progress = { if (thumbRepairTotal > 0) thumbRepairCurrent.toFloat() / thumbRepairTotal else 0f },
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                                color = ElectricBluePrimary
+                                            )
+                                            Text(
+                                                text = "$thumbRepairCurrent / $thumbRepairTotal : $thumbRepairCurrentTitle",
+                                                fontSize = 10.5.sp,
+                                                color = ElectricBlueGlow,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+
                             if (filteredDocs.isEmpty()) {
                                 EmptyStateView(
                                     icon = Icons.Filled.SearchOff,
@@ -2680,46 +3278,81 @@ fun AdminDashboardScreen(
                                     modifier = Modifier.fillMaxSize()
                                 ) {
                                     items(filteredDocs, key = { "mng_${it.id}" }) { doc ->
+                                        val isGithubThumb = PdfThumbnailHelper.isCoverOnGithubOrRelay(doc.coverUrl)
+                                        val hasCover = !doc.coverUrl.isNullOrBlank()
+                                        val cleanDocTitle = doc.title.replace(Regex("\\s+"), " ").trim()
+
                                         LiquidGlassCard(
                                             modifier = Modifier.fillMaxWidth(),
                                             cornerRadius = 14.dp
                                         ) {
-                                            Row(
+                                            Column(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
                                                     Text(
-                                                        doc.title,
+                                                        cleanDocTitle,
                                                         fontWeight = FontWeight.Bold,
-                                                        fontSize = 13.sp,
+                                                        fontSize = 13.5.sp,
                                                         color = if (isDark) DarkTextPrimary else LightTextPrimary,
                                                         maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                                                     )
-                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Surface(
-                                                            shape = RoundedCornerShape(6.dp),
-                                                            color = ElectricBluePrimary.copy(alpha = 0.2f)
-                                                        ) {
-                                                            Text(
-                                                                text = doc.gradeLevel,
-                                                                fontSize = 10.sp,
-                                                                color = ElectricBlueGlow,
-                                                                fontWeight = FontWeight.Bold,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                            )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = when {
+                                                            isGithubThumb -> Color(0xFF10B981).copy(alpha = 0.16f)
+                                                            hasCover -> ElectricBluePrimary.copy(alpha = 0.16f)
+                                                            else -> BibliobfOrange.copy(alpha = 0.16f)
                                                         }
-                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                    ) {
                                                         Text(
-                                                            "${doc.subject} • ${doc.year} • ${doc.docType}",
-                                                            fontSize = 11.sp,
-                                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                            text = when {
+                                                                isGithubThumb -> "GitHub OK"
+                                                                hasCover -> "Vignette"
+                                                                else -> "Sans vignette"
+                                                            },
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = when {
+                                                                isGithubThumb -> Color(0xFF10B981)
+                                                                hasCover -> ElectricBlueGlow
+                                                                else -> BibliobfOrange
+                                                            },
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            maxLines = 1,
+                                                            softWrap = false
                                                         )
                                                     }
-                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                }
+
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = ElectricBluePrimary.copy(alpha = 0.2f)
+                                                    ) {
+                                                        Text(
+                                                            text = doc.gradeLevel,
+                                                            fontSize = 10.sp,
+                                                            color = ElectricBlueGlow,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        "${doc.subject} • ${doc.year} • ${doc.docType}",
+                                                        fontSize = 11.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    )
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                                         Icon(
                                                             imageVector = if (doc.rating > 0f) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -2727,36 +3360,51 @@ fun AdminDashboardScreen(
                                                             tint = if (doc.rating > 0f) BibliobfYellow else (if (isDark) DarkTextTertiary else LightTextTertiary),
                                                             modifier = Modifier.size(12.dp)
                                                         )
-                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Spacer(modifier = Modifier.width(2.dp))
                                                         Text(
                                                             text = if (doc.rating > 0f) String.format(java.util.Locale.US, "%.1f/5", doc.rating) else "-",
                                                             fontSize = 10.5.sp,
                                                             fontWeight = FontWeight.Bold,
                                                             color = if (doc.rating > 0f) (if (isDark) Color(0xFFFDE047) else Color(0xFFB45309)) else (if (isDark) DarkTextTertiary else LightTextTertiary)
                                                         )
-                                                        Spacer(modifier = Modifier.width(10.dp))
-                                                        Icon(
-                                                            imageVector = Icons.Filled.Download,
-                                                            contentDescription = null,
-                                                            tint = SkyBlueLight,
-                                                            modifier = Modifier.size(12.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(3.dp))
-                                                        Text(
-                                                            text = "${doc.downloadCount} téléch.",
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                        )
                                                     }
+                                                    Text(
+                                                        text = "• ${doc.downloadCount} téléch.",
+                                                        fontSize = 10.5.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    )
                                                 }
 
-                                                Row {
+                                                HorizontalDivider(
+                                                    color = (if (isDark) DarkGlassBorder else LightGlassBorder).copy(alpha = 0.5f)
+                                                )
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
                                                     IconButton(onClick = { onNavigateToDetail(doc.id) }) {
                                                         Icon(Icons.Filled.Visibility, contentDescription = "Consulter", tint = ElectricBlueGlow)
                                                     }
                                                     IconButton(onClick = { documentToEdit = doc }) {
                                                         Icon(Icons.Filled.Edit, contentDescription = "Modifier", tint = BibliobfPurple)
+                                                    }
+                                                    IconButton(onClick = {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar("Extraction de la vignette...")
+                                                            val res = PdfThumbnailHelper.repairAndUploadThumbnailForAdmin(
+                                                                context = context,
+                                                                doc = doc,
+                                                                firebaseService = firebaseService,
+                                                                repository = repository
+                                                            )
+                                                            snackbarHostState.showSnackbar(
+                                                                if (res.isSuccess) "Vignette générée et liée sur GitHub !" else (res.exceptionOrNull()?.message ?: "Échec vignette")
+                                                            )
+                                                        }
+                                                    }) {
+                                                        Icon(Icons.Filled.Image, contentDescription = "Réparer miniature", tint = Color(0xFF10B981))
                                                     }
                                                     IconButton(onClick = {
                                                         coroutineScope.launch {
@@ -2782,8 +3430,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    5 -> {
-                        // TAB 5: IMPORTATION MASSIVE DE VRAIS FICHIERS PDF DU TÉLÉPHONE
+                    7 -> {
+                        // TAB 7: IMPORTATION MASSIVE DE VRAIS FICHIERS PDF DU TÉLÉPHONE (was 5)
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -2930,7 +3578,7 @@ fun AdminDashboardScreen(
                                                     isProcessingBatchImport = false
                                                     batchList.clear()
                                                     snackbarHostState.showSnackbar("Succès ! $successCount document(s) PDF réel(s) envoyés et indexés.")
-                                                    selectedTab = 4
+                                                    selectedTab = 6
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
@@ -2941,8 +3589,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    6 -> {
-                        // TAB 6: GESTION DES MATIÈRES & PROGRAMMES SCOLAIRES / TECHNIQUES
+                    8 -> {
+                        // TAB 8: GESTION DES MATIÈRES & PROGRAMMES SCOLAIRES / TECHNIQUES (was 6)
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -2959,15 +3607,21 @@ fun AdminDashboardScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Column {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 10.dp)
+                                            ) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     Icon(Icons.Filled.MenuBook, contentDescription = null, tint = ElectricBlueGlow, modifier = Modifier.size(20.dp))
                                                     Spacer(modifier = Modifier.width(8.dp))
                                                     Text(
                                                         "Programmes & Matières",
-                                                        fontSize = 17.sp,
+                                                        fontSize = 16.5.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                                 Text(
@@ -2980,6 +3634,7 @@ fun AdminDashboardScreen(
                                             Button(
                                                 onClick = { showAddSubjectForm = !showAddSubjectForm },
                                                 shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 colors = ButtonDefaults.buttonColors(
                                                     containerColor = if (showAddSubjectForm) BibliobfRed.copy(alpha = 0.85f) else ElectricBluePrimary
                                                 )
@@ -2990,7 +3645,12 @@ fun AdminDashboardScreen(
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text(if (showAddSubjectForm) "Fermer" else "Nouvelle Matière", fontSize = 12.sp)
+                                                Text(
+                                                    if (showAddSubjectForm) "Fermer" else "Nouvelle Matière",
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
                                             }
                                         }
 
@@ -3399,8 +4059,8 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    7 -> {
-                        // TAB 7: SIGNALEMENTS & MODÉRATION (was 6)
+                    9 -> {
+                        // TAB 9: SIGNALEMENTS & MODÉRATION (was 7)
                         if (reports.isEmpty()) {
                             EmptyStateView(
                                 icon = Icons.Filled.CheckCircle,
@@ -3570,8 +4230,8 @@ fun AdminDashboardScreen(
                             }
                         }
                     }
-                    8 -> {
-                        // TAB 8: OUTILS D'APPRENTISSAGE (ASTUCES, FLASHCARDS, QUIZ)
+                    10 -> {
+                        // TAB 10: OUTILS D'APPRENTISSAGE (ASTUCES, FLASHCARDS, QUIZ) (was 8)
                     AdminLearningToolsManagementView(
                         repository = repository,
                         snackbarHostState = snackbarHostState
