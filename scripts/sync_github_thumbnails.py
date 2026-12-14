@@ -28,9 +28,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF >= 1.24
 except ImportError:  # pragma: no cover
-    fitz = None  # type: ignore[assignment]
+    try:
+        import fitz  # PyMuPDF fallback
+    except ImportError:  # pragma: no cover
+        fitz = None  # type: ignore[assignment]
 
 try:
     import requests
@@ -168,6 +171,24 @@ def parse_firestore_doc(raw_doc: Dict[str, Any]) -> Dict[str, Any]:
     return parsed
 
 
+class FirestoreAuthError(RuntimeError):
+    """Raised when Firestore rejects credentials or lacks permissions."""
+
+
+def _extract_firestore_error_detail(resp: Any) -> str:
+    try:
+        payload = resp.json()
+        err = payload.get("error", {}) if isinstance(payload, dict) else {}
+        status = str(err.get("status", "")).strip()
+        msg = str(err.get("message", "")).strip()
+        if status or msg:
+            return f"{status}: {msg}".strip(": ")
+    except Exception:
+        pass
+    text = getattr(resp, "text", "") or ""
+    return text.strip()[:240]
+
+
 class FirestoreClient:
     def __init__(self, project_id: str, db_id: str, api_key: str, sa_headers: Optional[Dict[str, str]]):
         self.project_id = project_id
@@ -177,6 +198,14 @@ class FirestoreClient:
         self.base_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/{db_id}/documents"
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": USER_AGENT})
+
+    @property
+    def auth_mode(self) -> str:
+        if self.sa_headers:
+            return "service-account-oauth"
+        if self.api_key:
+            return "web-api-key"
+        return "none"
 
     def _auth_params_headers(self) -> Tuple[Dict[str, str], Dict[str, str]]:
         if self.sa_headers:
@@ -195,6 +224,19 @@ class FirestoreClient:
             if page_token:
                 params["pageToken"] = page_token
             resp = self.session.get(f"{self.base_url}/{collection}", params=params, headers=headers, timeout=25)
+            if resp.status_code in (401, 403):
+                detail = _extract_firestore_error_detail(resp)
+                hint = (
+                    "Ajoutez le secret GitHub `FIREBASE_SERVICE_ACCOUNT_JSON` (clé privée du compte de service Firebase) "
+                    "car l'API REST Firestore refuse les appels sans jeton OAuth administrateur."
+                    if self.auth_mode != "service-account-oauth"
+                    else "Vérifiez que le compte de service de `FIREBASE_SERVICE_ACCOUNT_JSON` possède le rôle "
+                         "`Cloud Datastore User` / `Firebase Admin` sur le projet."
+                )
+                raise FirestoreAuthError(
+                    f"HTTP {resp.status_code} lors de la lecture de `{collection}` "
+                    f"(auth={self.auth_mode}, détail={detail or 'Forbidden'}). {hint}"
+                )
             resp.raise_for_status()
             payload = resp.json()
             for item in payload.get("documents", []):
@@ -478,11 +520,35 @@ def main() -> int:
     sa_headers = get_service_account_headers()
     fs = FirestoreClient(project_id, db_id, api_key, sa_headers)
 
+    if fs.auth_mode == "none":
+        print(
+            "[ERROR] Aucun identifiant Firebase trouvé : définissez le secret GitHub "
+            "`FIREBASE_SERVICE_ACCOUNT_JSON` (recommandé pour lecture/écriture Firestore), "
+            "ou à défaut `GOOGLE_SERVICES_JSON` / `FIREBASE_WEB_API_KEY`.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if fs.auth_mode == "web-api-key":
+        print(
+            "[WARN] Authentification par clé API Web uniquement (`FIREBASE_SERVICE_ACCOUNT_JSON` absent) : "
+            "les écritures Firestore (`coverUrl`) et les lectures si les règles exigent une auth risquent "
+            "de renvoyer HTTP 403 PERMISSION_DENIED.",
+            file=sys.stderr,
+        )
+
     media_session = requests.Session()
     media_session.headers.update({"User-Agent": USER_AGENT})
 
-    print(f"[INFO] Scanning Firestore '{project_id}' / '{db_id}' (max_docs={max_docs}, verify_remote={verify_remote}, dry_run={dry_run})")
-    all_docs = fs.list_documents("bibliobf_documents")
+    print(
+        f"[INFO] Scanning Firestore '{project_id}' / '{db_id}' "
+        f"(auth={fs.auth_mode}, max_docs={max_docs}, verify_remote={verify_remote}, dry_run={dry_run})"
+    )
+    try:
+        all_docs = fs.list_documents("bibliobf_documents")
+    except FirestoreAuthError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
     print(f"[INFO] Loaded {len(all_docs)} document(s) from Firestore.")
 
     # Duplicate catalog check (diagnostic only; never destructive)

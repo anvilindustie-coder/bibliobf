@@ -54,7 +54,7 @@ jobs:
         run: |
           if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
             mkdir -p app
-            echo "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -69,6 +69,9 @@ jobs:
           VERIFY_REMOTE_COVERS: ${{ inputs.verify_remote_covers || 'false' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_DB_ID: ${{ secrets.FIREBASE_DB_ID }}
 
       - name: Commit and push newly generated thumbnails
         run: |
