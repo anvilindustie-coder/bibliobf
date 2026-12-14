@@ -314,9 +314,20 @@ fun DocumentGeneratorPickerSheet(
 
     var activeFilter by remember { mutableStateOf(PickerDocFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
-    val itemCountOptions = remember { listOf(5, 8, 10) }
+    val itemCountOptions = remember { listOf(5, 10, 20, 30, 50) }
     var selectedItemCount by remember {
-        mutableIntStateOf(if (targetType == DocumentGeneratorTarget.QUIZ) 5 else 8)
+        mutableIntStateOf(if (targetType == DocumentGeneratorTarget.QUIZ) 10 else 10)
+    }
+    var isCustomCount by remember { mutableStateOf(false) }
+    var customCountInput by remember { mutableStateOf("") }
+    var userDirective by remember { mutableStateOf("") }
+
+    val effectiveItemCount = remember(selectedItemCount, isCustomCount, customCountInput) {
+        if (isCustomCount) {
+            (customCountInput.toIntOrNull() ?: selectedItemCount).coerceIn(3, 50)
+        } else {
+            selectedItemCount
+        }
     }
 
     var isGenerating by remember { mutableStateOf(false) }
@@ -392,7 +403,10 @@ fun DocumentGeneratorPickerSheet(
                         grade = hydratedDoc.gradeLevel.ifBlank { userGrade },
                         subject = hydratedDoc.subject.ifBlank { "Général" },
                         pageBitmaps = extracted.pageBitmaps,
-                        questionCount = selectedItemCount
+                        questionCount = effectiveItemCount,
+                        userDirective = userDirective,
+                        segments = extracted.segments,
+                        onProgress = { generationStatus = it }
                     )
                     repository.saveQuizWithQuestions(quiz, questions)
                     HapticHelper.performSuccess(context)
@@ -407,7 +421,10 @@ fun DocumentGeneratorPickerSheet(
                         grade = hydratedDoc.gradeLevel.ifBlank { userGrade },
                         subject = hydratedDoc.subject.ifBlank { "Général" },
                         pageBitmaps = extracted.pageBitmaps,
-                        cardCount = selectedItemCount
+                        cardCount = effectiveItemCount,
+                        userDirective = userDirective,
+                        segments = extracted.segments,
+                        onProgress = { generationStatus = it }
                     )
                     repository.saveDeckWithItems(deck, items)
                     HapticHelper.performSuccess(context)
@@ -587,47 +604,132 @@ fun DocumentGeneratorPickerSheet(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Responsive count selector (5, 8, 10)
-                Row(
+                // Extended count selector (5, 10, 20, 30, 50 + Custom)
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val unitLabel = if (targetType == DocumentGeneratorTarget.QUIZ) "questions" else "cartes"
-                    Text(
-                        text = "Nombre :",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = secondaryText
-                    )
-                    FlowRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemCountOptions.forEach { countVal ->
-                            val selected = selectedItemCount == countVal
+                        Text(
+                            text = "Nombre :",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = secondaryText
+                        )
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemCountOptions.forEach { countVal ->
+                                val selected = !isCustomCount && selectedItemCount == countVal
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) accentColor.copy(alpha = 0.16f) else cardBg,
+                                    border = BorderStroke(1.dp, if (selected) accentColor else borderCol),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !isGenerating) {
+                                            HapticHelper.performClick(context)
+                                            isCustomCount = false
+                                            selectedItemCount = countVal
+                                        }
+                                ) {
+                                    Text(
+                                        text = "$countVal",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) accentColor else primaryText,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+
+                            // Custom Count Chip
+                            val customSelected = isCustomCount
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (selected) accentColor.copy(alpha = 0.16f) else cardBg,
-                                border = BorderStroke(1.dp, if (selected) accentColor else borderCol),
+                                color = if (customSelected) accentColor.copy(alpha = 0.16f) else cardBg,
+                                border = BorderStroke(1.dp, if (customSelected) accentColor else borderCol),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable(enabled = !isGenerating) {
                                         HapticHelper.performClick(context)
-                                        selectedItemCount = countVal
+                                        isCustomCount = true
                                     }
                             ) {
                                 Text(
-                                    text = "$countVal $unitLabel",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) accentColor else primaryText,
+                                    text = if (isCustomCount && customCountInput.isNotBlank()) "$effectiveItemCount $unitLabel" else "Autre...",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (customSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (customSelected) accentColor else primaryText,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
                         }
                     }
+
+                    if (isCustomCount) {
+                        OutlinedTextField(
+                            value = customCountInput,
+                            onValueChange = { input ->
+                                if (input.all { it.isDigit() } && input.length <= 2) {
+                                    customCountInput = input
+                                }
+                            },
+                            placeholder = { Text("Nombre exact (ex : 25, max 50)") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = accentColor,
+                                unfocusedBorderColor = borderCol
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                                .testTag("input_generator_custom_count")
+                        )
+                    }
+
+                    // User directive input
+                    OutlinedTextField(
+                        value = userDirective,
+                        onValueChange = { userDirective = it },
+                        placeholder = { Text("Directive (ex : Questions difficiles, focus calculs...)") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (userDirective.isNotBlank()) {
+                                IconButton(onClick = { userDirective = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Effacer", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentColor,
+                            unfocusedBorderColor = borderCol
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                            .testTag("input_generator_directive")
+                    )
                 }
 
                 // Inline Generation Progress

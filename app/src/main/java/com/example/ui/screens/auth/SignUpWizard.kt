@@ -14,11 +14,13 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -101,8 +103,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -158,7 +162,7 @@ private fun wizardFieldColors(isDark: Boolean): TextFieldColors {
         focusedBorderColor = SlateBluePrimary,
         unfocusedBorderColor = if (isDark) Color(0xFF475569) else Color(0xFFCBD5E1),
         focusedContainerColor = if (isDark) Color(0xFF0F172A) else Color.White,
-        unfocusedContainerColor = if (isDark) Color(0xFF0F172A).copy(alpha = 0.78f) else Color(0xFFF8FAFC),
+        unfocusedContainerColor = if (isDark) Color(0xFF0F172A).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.96f),
         focusedLabelColor = SlateBluePrimary,
         unfocusedLabelColor = if (isDark) DarkTextSecondary else LightTextSecondary,
         focusedTextColor = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -339,11 +343,11 @@ fun SignUpWizard(
 
     val bgGradient = if (isDark) {
         Brush.verticalGradient(
-            listOf(Color(0xFF071124), Color(0xFF0B1930), Color(0xFF0F172A))
+            listOf(Color(0xFF060E1F), Color(0xFF0D1D38), Color(0xFF131B35))
         )
     } else {
         Brush.verticalGradient(
-            listOf(Color(0xFFF0F9FF), Color(0xFFF8FAFC), Color(0xFFFFFFFF))
+            listOf(Color(0xFFDCEEFF), Color(0xFFEAF3FF), Color(0xFFF3EEFF))
         )
     }
 
@@ -360,16 +364,46 @@ fun SignUpWizard(
             .testTag("signup_wizard_root"),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Subtle atmospheric accents
+        // Layered geometric backdrop + atmospheric radial glows for crisp surface separation
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val ringColor = if (isDark) Color.White.copy(alpha = 0.04f) else SlateBluePrimary.copy(alpha = 0.07f)
+            drawCircle(
+                color = ringColor,
+                radius = size.minDimension * 0.48f,
+                center = Offset(size.width * 0.92f, size.height * 0.06f),
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+            drawCircle(
+                color = ringColor,
+                radius = size.minDimension * 0.34f,
+                center = Offset(size.width * 0.08f, size.height * 0.92f),
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+        }
         Box(
             modifier = Modifier
-                .size(260.dp)
-                .offset(x = 110.dp, y = (-40).dp)
+                .size(300.dp)
+                .offset(x = 115.dp, y = (-45).dp)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(
                         listOf(
-                            ElectricBlueGlow.copy(alpha = if (isDark) 0.14f else 0.12f),
+                            ElectricBlueGlow.copy(alpha = if (isDark) 0.22f else 0.20f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .size(270.dp)
+                .align(Alignment.BottomStart)
+                .offset(x = (-70).dp, y = 65.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            BibliobfPurple.copy(alpha = if (isDark) 0.18f else 0.14f),
                             Color.Transparent
                         )
                     )
@@ -525,12 +559,18 @@ fun SignUpWizard(
                 transitionSpec = {
                     val dir = slideDirection
                     val enter = slideInHorizontally(
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f),
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 310f),
                         initialOffsetX = { width -> dir * width }
-                    ) + fadeIn(animationSpec = tween(260))
+                    ) + scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(240))
                     val exit = slideOutHorizontally(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        animationSpec = tween(230, easing = FastOutSlowInEasing),
                         targetOffsetX = { width -> -dir * (width / 2) }
+                    ) + scaleOut(
+                        targetScale = 0.96f,
+                        animationSpec = tween(210, easing = FastOutSlowInEasing)
                     ) + fadeOut(animationSpec = tween(180))
                     enter togetherWith exit
                 },
@@ -708,15 +748,28 @@ private fun StepNameSlide(
 
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = SlateBluePrimary.copy(alpha = if (isDark) 0.2f else 0.10f)
+                color = if (isDark) Color(0xFF1E293B).copy(alpha = 0.9f) else Color.White.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.25f)),
+                shadowElevation = if (isDark) 0.dp else 2.dp
             ) {
-                Text(
-                    text = "Dites-nous un peu plus sur vous",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isDark) SkyBlueLight else SlateBluePrimary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = SlateBluePrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Dites-nous un peu plus sur vous",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDark) SkyBlueLight else SlateBluePrimary
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -998,7 +1051,7 @@ private fun StepClassSlide(
                     filterQuery = it
                     isDropdownOpen = true
                 },
-                placeholder = { Text("Écrire ex : 3e, Terminale D, BEP 1...") },
+                placeholder = { Text("Ex : 3e") },
                 leadingIcon = {
                     Icon(Icons.Filled.School, contentDescription = null, tint = SlateBluePrimary)
                 },
@@ -1095,9 +1148,9 @@ private fun StepClassSlide(
                             else if (isDark) Color(0xFF1E293B) else Color.White,
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) SlateBluePrimary else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                                if (isSelected) SlateBluePrimary else (if (isDark) DarkGlassBorder else SlateBluePrimary.copy(alpha = 0.18f))
                             ),
-                            shadowElevation = if (isSelected) 3.dp else 0.dp,
+                            shadowElevation = if (isSelected) 4.dp else if (isDark) 0.dp else 2.dp,
                             modifier = Modifier
                                 .heightIn(min = 44.dp)
                                 .testTag("chip_grade_$grade")
@@ -1166,7 +1219,7 @@ private fun StepCitySlide(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchChanged,
-            placeholder = { Text("Rechercher une ville (ex : Ouaga, Kaya, Bobo)...") },
+            placeholder = { Text("Ex : Koudougou") },
             leadingIcon = {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = SlateBluePrimary)
             },
@@ -1227,10 +1280,6 @@ private fun StepCitySlide(
 
             items(matchingCities, key = { it }) { city ->
                 val isSelected = selectedCity == city
-                val schoolCount = remember(city, customSchools) {
-                    if (city == "Autre ville") 0
-                    else SchoolDirectory.getSchoolsForCity(city, strictCity = true, customMap = customSchools).size
-                }
                 Surface(
                     onClick = { onSelectCity(city) },
                     shape = RoundedCornerShape(14.dp),
@@ -1238,8 +1287,9 @@ private fun StepCitySlide(
                     else if (isDark) Color(0xFF1E293B) else Color.White,
                     border = BorderStroke(
                         if (isSelected) 1.5.dp else 1.dp,
-                        if (isSelected) SlateBluePrimary else (if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
+                        if (isSelected) SlateBluePrimary else (if (isDark) DarkGlassBorder else SlateBluePrimary.copy(alpha = 0.18f))
                     ),
+                    shadowElevation = if (isDark) 0.dp else 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
@@ -1265,14 +1315,6 @@ private fun StepCitySlide(
                                 fontSize = 14.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                 color = if (isDark) DarkTextPrimary else LightTextPrimary
-                            )
-                        }
-                        if (schoolCount > 0) {
-                            Text(
-                                text = "$schoolCount établ.",
-                                fontSize = 11.5.sp,
-                                color = if (isDark) DarkTextTertiary else LightTextTertiary,
-                                modifier = Modifier.padding(end = 8.dp)
                             )
                         }
                         Icon(
@@ -1306,9 +1348,10 @@ private fun StepSchoolSlide(
     }
 
     // Strict filtering strictly to establishments in the chosen city!
+    // Suggestions are only computed and displayed when user starts typing
     val suggestions = remember(schoolInput, city, customSchools) {
         if (schoolInput.trim().isBlank()) {
-            SchoolDirectory.getSchoolsForCity(city, strictCity = true, customMap = customSchools)
+            emptyList()
         } else {
             SchoolDirectory.searchSchools(schoolInput, city = city, strictCity = true, customMap = customSchools)
         }
@@ -1424,7 +1467,7 @@ private fun StepSchoolSlide(
                         onClick = { onSelectSuggestion(school) },
                         shape = RoundedCornerShape(14.dp),
                         color = if (isTopMatch) {
-                            SlateBluePrimary.copy(alpha = if (isDark) 0.16f else 0.08f)
+                            if (isDark) SlateBluePrimary.copy(alpha = 0.20f) else Color(0xFFEFF6FF)
                         } else if (isDark) {
                             Color(0xFF1E293B)
                         } else {
@@ -1432,10 +1475,11 @@ private fun StepSchoolSlide(
                         },
                         border = BorderStroke(
                             width = if (isTopMatch) 1.5.dp else 1.dp,
-                            color = if (isTopMatch) SlateBluePrimary.copy(alpha = 0.6f)
+                            color = if (isTopMatch) SlateBluePrimary.copy(alpha = 0.65f)
                             else if (isDark) DarkGlassBorder
-                            else Color(0xFFE2E8F0)
+                            else SlateBluePrimary.copy(alpha = 0.18f)
                         ),
+                        shadowElevation = if (isDark) 0.dp else 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
@@ -1573,7 +1617,7 @@ private fun StepPasswordSlide(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "Sécurisez votre compte",
+            text = "Créez votre mot de passe",
             fontSize = 26.sp,
             lineHeight = 32.sp,
             fontWeight = FontWeight.Black,
@@ -1669,39 +1713,6 @@ private fun StepPasswordSlide(
         }
 
         WizardErrorBanner(errorMessage = errorMessage)
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        // Subtle preview of what's about to be assembled
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = if (isDark) Color(0xFF1E293B).copy(alpha = 0.6f) else Color(0xFFF8FAFC),
-            border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0))
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Récapitulatif rapide",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SlateBluePrimary
-                )
-                Text(
-                    text = "$firstName • $grade",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isDark) DarkTextPrimary else LightTextPrimary
-                )
-                Text(
-                    text = "$school ($city)",
-                    fontSize = 12.sp,
-                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                )
-            }
-        }
     }
 }
 

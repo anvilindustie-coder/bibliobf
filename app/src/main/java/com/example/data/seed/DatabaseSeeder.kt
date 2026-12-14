@@ -550,6 +550,14 @@ object DatabaseSeeder {
         quizDao: QuizDao,
         flashcardDao: FlashcardDao
     ) {
+        // Purge legacy hardcoded test quiz and deck so only user-created content exists
+        runCatching {
+            quizDao.deleteQuizById("quiz_thales_3e")
+            quizDao.deleteQuestionsForQuiz("quiz_thales_3e")
+            flashcardDao.deleteDeckById("deck_thales_3e")
+            flashcardDao.deleteItemsForDeck("deck_thales_3e")
+        }
+
         if (videoDao.getVideoCount() > 0) return
 
         val videos = listOf(
@@ -680,92 +688,6 @@ object DatabaseSeeder {
             )
         )
         videoDao.insertVideos(videos)
-
-        // Seed companion Quiz for Thalès
-        val quizThales = QuizEntity(
-            id = "quiz_thales_3e",
-            sourceId = "vid_math_3e_thales",
-            sourceType = "VIDEO",
-            title = "Quiz : Théorème de Thalès (3e)",
-            gradeLevel = "3e",
-            subject = "Mathématiques",
-            bestScore = 0,
-            totalQuestions = 3,
-            timesTaken = 0
-        )
-        val questionsThales = listOf(
-            QuizQuestionEntity(
-                id = "q_thales_1",
-                quizId = "quiz_thales_3e",
-                questionText = "Quelle est la condition géométrique indispensable pour appliquer le théorème de Thalès ?",
-                optionA = "Deux angles droits consécutifs",
-                optionB = "Deux droites sécantes coupées par deux parallèles",
-                optionC = "Un triangle équilatéral parfait",
-                optionD = "Un cercle circonscrit",
-                correctOptionIndex = 1,
-                explanation = "Le théorème de Thalès requiert que deux droites sécantes soient coupées par deux droites strictement parallèles."
-            ),
-            QuizQuestionEntity(
-                id = "q_thales_2",
-                quizId = "quiz_thales_3e",
-                questionText = "Si (DE) // (BC) dans ABC avec D sur [AB] et E sur [AC], quel rapport est correct ?",
-                optionA = "AD/AB = AE/AC = DE/BC",
-                optionB = "AD/AC = AE/AB",
-                optionC = "AB/DE = AC/BC",
-                optionD = "AD * AB = AE * AC",
-                correctOptionIndex = 0,
-                explanation = "D'après la propriété directe, les rapports des côtés correspondants sont égaux : AD/AB = AE/AC = DE/BC."
-            ),
-            QuizQuestionEntity(
-                id = "q_thales_3",
-                quizId = "quiz_thales_3e",
-                questionText = "À quoi sert la réciproque du théorème de Thalès ?",
-                optionA = "À calculer l'aire d'un disque",
-                optionB = "À déterminer la longueur d'une hauteur",
-                optionC = "À démontrer que deux droites sont parallèles",
-                optionD = "À trouver le milieu d'un segment",
-                correctOptionIndex = 2,
-                explanation = "La réciproque sert à prouver le parallélisme de deux droites lorsque les rapports de longueurs sont égaux et les points alignés dans le même ordre."
-            )
-        )
-        quizDao.insertQuiz(quizThales)
-        quizDao.insertQuestions(questionsThales)
-
-        // Seed companion Flashcard Deck
-        val deckThales = FlashcardDeckEntity(
-            id = "deck_thales_3e",
-            sourceId = "vid_math_3e_thales",
-            title = "Formules Clés : Thalès & Pythagore",
-            gradeLevel = "3e",
-            subject = "Mathématiques",
-            cardCount = 3,
-            masteredCount = 0
-        )
-        val cardsThales = listOf(
-            FlashcardItemEntity(
-                id = "card_th_1",
-                deckId = "deck_thales_3e",
-                question = "Théorème direct de Thalès (utilité principale)",
-                answer = "Calculer la longueur d'un segment inconnu dans une configuration de droites parallèles sécantes.",
-                isMastered = false
-            ),
-            FlashcardItemEntity(
-                id = "card_th_2",
-                deckId = "deck_thales_3e",
-                question = "Réciproque de Thalès (utilité principale)",
-                answer = "Démontrer que deux droites sont parallèles à partir de l'égalité des rapports et de l'ordre d'alignement.",
-                isMastered = false
-            ),
-            FlashcardItemEntity(
-                id = "card_th_3",
-                deckId = "deck_thales_3e",
-                question = "Différence entre Thalès et Pythagore",
-                answer = "Thalès s'intéresse au parallélisme et à la proportionnalité ; Pythagore s'applique au triangle rectangle pour l'orthogonalité.",
-                isMastered = false
-            )
-        )
-        flashcardDao.insertDeck(deckThales)
-        flashcardDao.insertItems(cardsThales)
     }
 }
 

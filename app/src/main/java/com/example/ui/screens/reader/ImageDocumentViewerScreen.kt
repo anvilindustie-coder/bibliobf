@@ -51,6 +51,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.CorrectionJsonHelper
 import com.example.data.model.DocumentEntity
+import com.example.data.model.QuizEntity
+import com.example.data.model.QuizQuestionEntity
+import com.example.ui.screens.learn.DocumentDirectTransformSheet
+import com.example.ui.screens.learn.DocumentGeneratorTarget
 import com.example.ui.theme.SlateBluePrimary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +99,10 @@ fun ImageDocumentViewerScreen(
     var isSavingToGallery by remember { mutableStateOf(false) }
     var showOcrSheet by remember { mutableStateOf(false) }
     var showDocInfoSheet by remember { mutableStateOf(false) }
+    var showDirectTransformSheet by remember { mutableStateOf(false) }
+    var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
+    var activeQuiz by remember { mutableStateOf<QuizEntity?>(null) }
+    var activeQuestions by remember { mutableStateOf<List<QuizQuestionEntity>>(emptyList()) }
     var userRating by remember { mutableFloatStateOf(document.rating.coerceAtLeast(4.5f)) }
 
     val corrections = remember(document.correctionsJson) {
@@ -182,6 +190,22 @@ fun ImageDocumentViewerScreen(
                             modifier = Modifier.padding(end = 4.dp)
                         )
                     }
+                    if (repository != null) {
+                        IconButton(
+                            onClick = {
+                                directTransformTarget = DocumentGeneratorTarget.QUIZ
+                                showDirectTransformSheet = true
+                            },
+                            modifier = Modifier.testTag("btn_image_viewer_transform")
+                        ) {
+                            Icon(
+                                Icons.Filled.Psychology,
+                                contentDescription = "Transformer en Quiz ou Flashcards",
+                                tint = Color.White
+                            )
+                        }
+                    }
+
                     // Bouton Notes & Description
                     IconButton(
                         onClick = { showDocInfoSheet = true },
@@ -641,6 +665,56 @@ fun ImageDocumentViewerScreen(
                         Text("Résoudre l'exercice", fontSize = 13.sp)
                     }
                 }
+            }
+        }
+    }
+
+    if (showDirectTransformSheet && repository != null) {
+        DocumentDirectTransformSheet(
+            doc = document,
+            initialTarget = directTransformTarget,
+            preferredStartPage = pagerState.currentPage,
+            repository = repository,
+            onDismiss = { showDirectTransformSheet = false },
+            onQuizCreatedWithQuestions = { quiz, questions ->
+                showDirectTransformSheet = false
+                if (questions.isNotEmpty()) {
+                    activeQuiz = quiz
+                    activeQuestions = questions
+                }
+            },
+            onDeckCreated = { deck ->
+                showDirectTransformSheet = false
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Flashcards enregistrées dans Révisions (${deck.cardCount} cartes) !")
+                }
+            }
+        )
+    }
+
+    val currentQuiz = activeQuiz
+    if (currentQuiz != null && activeQuestions.isNotEmpty() && repository != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { activeQuiz = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .wrapContentHeight(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                com.example.ui.components.InteractiveQuizView(
+                    quiz = currentQuiz,
+                    questions = activeQuestions,
+                    onQuizCompleted = { score, total ->
+                        coroutineScope.launch {
+                            repository.recordQuizAttempt(userId, currentQuiz.id, score, total)
+                        }
+                    },
+                    onClose = { activeQuiz = null }
+                )
             }
         }
     }

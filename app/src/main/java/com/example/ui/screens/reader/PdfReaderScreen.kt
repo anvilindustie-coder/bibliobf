@@ -54,6 +54,8 @@ import com.example.data.model.CorrectionJsonHelper
 import com.example.data.model.DocumentEntity
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
+import com.example.ui.screens.learn.DocumentDirectTransformSheet
+import com.example.ui.screens.learn.DocumentGeneratorTarget
 import com.example.ui.theme.*
 import com.example.util.ExternalPdfLauncher
 import com.example.util.PdfStorageManager
@@ -201,81 +203,14 @@ fun PdfReaderScreen(
     var localFile by remember { mutableStateOf<File?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
-    // Quiz de fin / barre supérieure
+    // Quiz / Flashcards direct generation
     var activeQuiz by remember { mutableStateOf<com.example.data.model.QuizEntity?>(null) }
     var activeQuestions by remember { mutableStateOf<List<com.example.data.model.QuizQuestionEntity>>(emptyList()) }
-    var isGeneratingQuiz by remember { mutableStateOf(false) }
+    var showDirectTransformSheet by remember { mutableStateOf(false) }
+    var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
 
     fun launchExternalChooser(file: File) {
         ExternalPdfLauncher.launchChooser(context, file, document?.title, document)
-    }
-
-    val isQuizEligible = remember(document?.docType, document?.title) {
-        com.example.util.QuizEligibilityHelper.isDocumentEligibleForQuiz(document)
-    }
-
-    fun startQuizForDoc(focusPageIndex: Int = 0) {
-        val doc = document ?: return
-        if (!com.example.util.QuizEligibilityHelper.isDocumentEligibleForQuiz(doc)) return
-        if (isGeneratingQuiz) return
-        coroutineScope.launch {
-            isGeneratingQuiz = true
-            com.example.util.HapticHelper.performClick(context)
-            try {
-                val extractedResult = com.example.util.DocumentContentExtractor.extractRealContent(
-                    context = context,
-                    doc = doc,
-                    preferredStartPage = focusPageIndex
-                )
-                val extracted = extractedResult.getOrNull()
-                if (extracted == null || (extracted.pageBitmaps.isEmpty() && extracted.textContent.length < 80)) {
-                    snackbarHostState.showSnackbar(
-                        extractedResult.exceptionOrNull()?.message
-                            ?: "Contenu réel du document insuffisant pour créer un quiz."
-                    )
-                    return@launch
-                }
-
-                val tutor = com.example.data.ai.AiEducationalTutor(context)
-                val (quiz, questions) = tutor.generateQuiz(
-                    sourceId = doc.id,
-                    sourceType = extracted.sourceKind,
-                    title = com.example.util.PdfStorageManager.formatDisplayTitle(doc),
-                    contentOrSummary = extracted.textContent,
-                    grade = doc.gradeLevel,
-                    subject = doc.subject,
-                    pageBitmaps = extracted.pageBitmaps,
-                    questionCount = 5
-                )
-                try {
-                    repository.saveQuizWithQuestions(quiz, questions)
-                } catch (_: Throwable) {
-                    // Ne jamais bloquer l'affichage du quiz si l'enregistrement local échoue
-                }
-                if (questions.isNotEmpty()) {
-                    activeQuiz = quiz
-                    activeQuestions = questions
-                } else {
-                    snackbarHostState.showSnackbar("Impossible de générer des questions pour ce document.")
-                }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                com.example.util.AppErrorReporter.reportNonFatal(
-                    context = context,
-                    category = "DOCUMENT",
-                    title = "Échec préparation quiz depuis document",
-                    details = t.message ?: t.javaClass.simpleName,
-                    docId = doc.id,
-                    docTitle = doc.title,
-                    screen = "PdfReaderQuiz",
-                    userGrade = doc.gradeLevel
-                )
-                snackbarHostState.showSnackbar("Impossible de préparer le quiz pour le moment. Réessayez.")
-            } finally {
-                isGeneratingQuiz = false
-            }
-        }
     }
 
     // Chargement et validation du fichier PDF + création du moteur RobustPdfRenderer
@@ -824,68 +759,77 @@ fun PdfReaderScreen(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
-                                            Text(
-                                                text = if (isQuizEligible) {
-                                                    "Évaluez votre compréhension du cours ou posez une question à l'assistant."
-                                                } else {
-                                                    "Posez une question à l'assistant pour obtenir des explications sur ce document."
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Spacer(modifier = Modifier.height(14.dp))
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                if (isQuizEligible) {
-                                                    Button(
-                                                        onClick = { startQuizForDoc(currentPageIndex) },
-                                                        enabled = !isGeneratingQuiz,
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        modifier = Modifier
-                                                            .heightIn(min = 48.dp)
-                                                            .testTag("btn_end_reading_quiz")
-                                                    ) {
-                                                        if (isGeneratingQuiz) {
-                                                            CircularProgressIndicator(
-                                                                modifier = Modifier.size(18.dp),
-                                                                strokeWidth = 2.dp,
-                                                                color = MaterialTheme.colorScheme.onPrimary
-                                                            )
-                                                        } else {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Psychology,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        }
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(if (isGeneratingQuiz) "Génération..." else "Faire le Quiz")
-                                                    }
+                                        Text(
+                                            text = "Transformez ce document en Quiz ou en Flashcards, ou demandez des explications à l'assistant.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        @OptIn(ExperimentalLayoutApi::class)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (document != null) {
+                                                Button(
+                                                    onClick = {
+                                                        directTransformTarget = DocumentGeneratorTarget.QUIZ
+                                                        showDirectTransformSheet = true
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("btn_end_reading_quiz")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Psychology,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Quiz")
                                                 }
-                                                document?.let { doc ->
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            onOpenAiAssistant(
-                                                                doc.id,
-                                                                "Résume-moi les points clés de « ${com.example.util.PdfStorageManager.formatDisplayTitle(doc)} »."
-                                                            )
-                                                        },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        modifier = Modifier.heightIn(min = 48.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.AutoAwesome,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text("Assistant")
-                                                    }
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        directTransformTarget = DocumentGeneratorTarget.FLASHCARDS
+                                                        showDirectTransformSheet = true
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("btn_end_reading_flashcards")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Layers,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Flashcards")
                                                 }
                                             }
+                                            document?.let { doc ->
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onOpenAiAssistant(
+                                                            doc.id,
+                                                            "Résume-moi les points clés de « ${com.example.util.PdfStorageManager.formatDisplayTitle(doc)} »."
+                                                        )
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.AutoAwesome,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Assistant")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1028,28 +972,22 @@ fun PdfReaderScreen(
                         }
                     }
 
-                    // Bouton Quiz (uniquement pour les cours/fiches/livres, jamais sujets/devoirs/examens)
-                    if (isQuizEligible) {
+                    // Bouton Transformer en Quiz / Flashcards (disponible pour tout document)
+                    if (document != null) {
                         IconButton(
-                            onClick = { startQuizForDoc(currentPageIndex) },
-                            enabled = !isGeneratingQuiz && document != null,
+                            onClick = {
+                                directTransformTarget = DocumentGeneratorTarget.QUIZ
+                                showDirectTransformSheet = true
+                            },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("btn_reader_quiz")
                         ) {
-                            if (isGeneratingQuiz) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Psychology,
-                                    contentDescription = "Quiz sur ce document",
-                                    tint = Color.White
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.Psychology,
+                                contentDescription = "Transformer en Quiz ou Flashcards",
+                                tint = Color.White
+                            )
                         }
                     }
 
@@ -1333,6 +1271,32 @@ fun PdfReaderScreen(
                     )
                 }
             }
+        }
+
+        // -----------------------------------------------------------------
+        // 7. FEUILLE DE TRANSFORMATION DIRECTE (QUIZ / FLASHCARDS)
+        // -----------------------------------------------------------------
+        if (showDirectTransformSheet && document != null) {
+            DocumentDirectTransformSheet(
+                doc = document,
+                initialTarget = directTransformTarget,
+                preferredStartPage = currentPageIndex,
+                repository = repository,
+                onDismiss = { showDirectTransformSheet = false },
+                onQuizCreatedWithQuestions = { quiz, questions ->
+                    showDirectTransformSheet = false
+                    if (questions.isNotEmpty()) {
+                        activeQuiz = quiz
+                        activeQuestions = questions
+                    }
+                },
+                onDeckCreated = { deck ->
+                    showDirectTransformSheet = false
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Flashcards enregistrées dans Révisions (${deck.cardCount} cartes) !")
+                    }
+                }
+            )
         }
     }
 }

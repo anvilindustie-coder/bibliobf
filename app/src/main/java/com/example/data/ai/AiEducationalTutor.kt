@@ -336,8 +336,8 @@ Règles essentielles :
 
         private const val PRIMARY_CHAT_TIMEOUT_MS = 25_000L
         private const val FALLBACK_CHAT_TIMEOUT_MS = 35_000L
-        private const val STRUCTURED_PRIMARY_TIMEOUT_MS = 25_000L
-        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 35_000L
+        private const val STRUCTURED_PRIMARY_TIMEOUT_MS = 40_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 50_000L
         private val TRANSIENT_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
         private val NON_TRANSIENT_STATUS_REGEX = Regex("""\b(?:400|401|403)\b""")
         private val TRANSIENT_PHRASES = listOf(
@@ -627,7 +627,7 @@ Règles essentielles :
         )
         val generationConfig = JSONObject()
             .put("temperature", 0.35)
-            .put("maxOutputTokens", 4096)
+            .put("maxOutputTokens", 8192)
             .put("responseMimeType", "application/json")
             .put("responseSchema", responseSchemaJson)
         applyModelAwareThinkingConfig(generationConfig, modelName, thinkingLevel, omitThinkingConfig)
@@ -1320,9 +1320,53 @@ Règles essentielles :
         throw AiServiceException(formatAiErrorMessage(err, "fr"), err)
     }
 
+    private fun prepareTextSegments(
+        cleanContent: String,
+        rawSegments: List<String>,
+        desiredBatchCount: Int
+    ): List<String> {
+        val baseSegments = rawSegments
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .ifEmpty {
+                if (cleanContent.isBlank()) emptyList()
+                else {
+                    val maxChunk = 7500
+                    val out = mutableListOf<String>()
+                    var cursor = 0
+                    while (cursor < cleanContent.length) {
+                        val end = (cursor + maxChunk).coerceAtMost(cleanContent.length)
+                        val splitAt = if (end == cleanContent.length) end else {
+                            cleanContent.lastIndexOf('\n', end).takeIf { it > cursor + 3500 } ?: end
+                        }
+                        out.add(cleanContent.substring(cursor, splitAt).trim())
+                        cursor = splitAt
+                        while (cursor < cleanContent.length && cleanContent[cursor].isWhitespace()) cursor++
+                    }
+                    out.filter { it.isNotBlank() }
+                }
+            }
+
+        if (baseSegments.isEmpty()) return emptyList()
+        if (desiredBatchCount <= 1) {
+            return listOf(baseSegments.joinToString("\n\n").take(12_000))
+        }
+        if (baseSegments.size <= desiredBatchCount) return baseSegments
+
+        val merged = mutableListOf<String>()
+        val groupSize = (baseSegments.size + desiredBatchCount - 1) / desiredBatchCount
+        var idx = 0
+        while (idx < baseSegments.size) {
+            val end = (idx + groupSize).coerceAtMost(baseSegments.size)
+            merged.add(baseSegments.subList(idx, end).joinToString("\n\n").take(9500))
+            idx = end
+        }
+        return merged
+    }
+
     /**
      * Generates multiple choice questions strictly grounded in the real extracted document text
-     * and rendered document page bitmaps (no metadata-only fallback).
+     * and rendered document page bitmaps (supports long documents and up to 50 items via organized batches).
      */
     suspend fun generateQuiz(
         sourceId: String?,
@@ -1332,14 +1376,18 @@ Règles essentielles :
         grade: String,
         subject: String,
         pageBitmaps: List<Bitmap> = emptyList(),
-        questionCount: Int = 6
+        questionCount: Int = 6,
+        userDirective: String = "",
+        segments: List<String> = emptyList(),
+        onProgress: suspend (String) -> Unit = {}
     ): Pair<com.example.data.model.QuizEntity, List<com.example.data.model.QuizQuestionEntity>> = withContext(Dispatchers.IO) {
         val quizId = "quiz_${System.currentTimeMillis()}"
         val cleanContent = contentOrSummary.trim()
-        val wordCount = cleanContent.split(Regex("\\s+")).count { it.length >= 2 }
-        val targetCount = questionCount.coerceIn(4, 10)
+        val combinedWordCount = (segments.joinToString(" ").ifBlank { cleanContent })
+            .split(Regex("\\s+")).count { it.length >= 2 }
+        val targetCount = questionCount.coerceIn(3, 50)
 
-        if (pageBitmaps.isEmpty() && (cleanContent.length < 80 || wordCount < 15)) {
+        if (pageBitmaps.isEmpty() && ((cleanContent.length < 80 && segments.isEmpty()) || combinedWordCount < 15)) {
             throw IllegalArgumentException("Contenu réel du document insuffisant pour générer un quiz.")
         }
 
@@ -1359,62 +1407,131 @@ Règles essentielles :
             totalQuestions = targetCount
         )
 
-        val promptText = buildString {
-            appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
-            appendLine("Génère exactement $targetCount questions à choix multiple (QCM) en français à partir EXCLUSIVEMENT du contenu réel du document fourni (texte extrait et/ou pages jointes).")
-            appendLine()
-            appendLine("RÈGLES STRICTES :")
-            appendLine("1. Chaque question, ses 4 propositions (a, b, c, d) et son explication doivent porter uniquement sur des notions, définitions, théorèmes, formules, calculs, questions d'exercices, corrigés, faits ou démonstrations présents dans le document.")
-            appendLine("2. S'il s'agit d'un devoir, sujet d'examen ou fiche d'exercices, transforme les problèmes, exercices et notions testées en questions QCM précises (avec étapes ou valeurs exactes issues des pages).")
-            appendLine("3. INTERDIT de poser des questions sur le titre du fichier, la classe, la matière en général, le nombre de pages ou des conseils génériques de révision.")
-            appendLine("4. Chaque question doit avoir 4 options distinctes dont exactement 1 bonne réponse (correctIndex entre 0 et 3) et une explication pédagogique claire.")
-            appendLine("5. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible (ex: P = U × I).")
-            if (cleanContent.isNotBlank()) {
-                appendLine()
-                appendLine("TEXTE EXTRAIT DU DOCUMENT :")
-                appendLine(cleanContent.take(5500))
-            }
-        }
+        val maxPerBatch = 12
+        val rawSegmentsCount = segments.count { it.isNotBlank() }.coerceAtLeast(1)
+        val batchCount = maxOf(
+            (targetCount + maxPerBatch - 1) / maxPerBatch,
+            if (targetCount >= 12 && rawSegmentsCount > 1) minOf(rawSegmentsCount, 4) else 1
+        ).coerceAtLeast(1)
+
+        val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
+        val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
+        val seenNormalized = HashSet<String>()
 
         try {
-            val rawJson = runStructuredWithFallback(
-                promptText = promptText,
-                pageBitmaps = pageBitmaps,
-                responseSchemaJson = buildRestQuizSchemaJson()
-            )
-            if (rawJson.isBlank()) {
-                throw AiServiceException("Aucune question n'a pu être générée pour ce document. Réessaie dans un instant.")
-            }
+            for (batchIdx in 0 until batchCount) {
+                currentCoroutineContext().ensureActive()
+                val remaining = targetCount - questions.size
+                if (remaining <= 0) break
 
-            val rootObj = JSONObject(extractJsonObjectString(rawJson))
-            val jsonArray = rootObj.optJSONArray("questions")
-                ?: throw AiServiceException("La préparation du quiz a rencontré un souci. Réessaie dans un instant.")
+                val batchesLeft = (batchCount - batchIdx).coerceAtLeast(1)
+                val idealForThisBatch = ((remaining + batchesLeft - 1) / batchesLeft).coerceIn(3, maxPerBatch)
+                val batchTarget = minOf(maxPerBatch, maxOf(idealForThisBatch, if (batchesLeft == 1) remaining else idealForThisBatch))
 
-            val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
-            for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.optJSONObject(i) ?: continue
-                val qText = obj.optString("question", "").trim()
-                val optA = obj.optString("a", "").trim()
-                val optB = obj.optString("b", "").trim()
-                val optC = obj.optString("c", "").trim()
-                val optD = obj.optString("d", "").trim()
-                if (qText.isBlank() || optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
-                    continue
+                if (batchCount > 1) {
+                    onProgress("Génération du quiz (lot ${batchIdx + 1}/$batchCount)...")
+                } else {
+                    onProgress("Génération des $targetCount questions...")
                 }
-                questions.add(
-                    com.example.data.model.QuizQuestionEntity(
-                        id = "q_${quizId}_$i",
-                        quizId = quizId,
-                        questionText = qText,
-                        optionA = optA,
-                        optionB = optB,
-                        optionC = optC,
-                        optionD = optD,
-                        correctOptionIndex = obj.optInt("correctIndex", 0).coerceIn(0, 3),
-                        explanation = obj.optString("explanation", "Référez-vous au passage correspondant du document.")
-                            .ifBlank { "Référez-vous au passage correspondant du document." }
+
+                val segmentText = preparedSegments.getOrElse(batchIdx % preparedSegments.size.coerceAtLeast(1)) {
+                    cleanContent
+                }.ifBlank { cleanContent }.take(10_500)
+
+                val bitmapsForBatch = if (segmentText.length < 150 || (batchIdx == 0 && pageBitmaps.isNotEmpty())) {
+                    pageBitmaps
+                } else {
+                    emptyList()
+                }
+
+                val promptText = buildString {
+                    appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
+                    appendLine("Génère exactement $batchTarget questions à choix multiple (QCM) en français à partir EXCLUSIVEMENT du contenu réel du document fourni (texte extrait et/ou pages jointes).")
+                    if (batchCount > 1) {
+                        appendLine("Il s'agit de la partie ${batchIdx + 1} sur $batchCount d'un quiz complet de $targetCount questions. Concentre-toi sur cet extrait précis pour couvrir tout le document sans doublon.")
+                    }
+                    appendLine()
+                    appendLine("RÈGLES STRICTES :")
+                    appendLine("1. Chaque question, ses 4 propositions (a, b, c, d) et son explication doivent porter uniquement sur des notions, définitions, théorèmes, formules, calculs, questions d'exercices, corrigés, faits ou démonstrations présents dans le document.")
+                    appendLine("2. S'il s'agit d'un devoir, sujet d'examen ou fiche d'exercices, transforme les problèmes, exercices et notions testées en questions QCM précises (avec étapes ou valeurs exactes issues des pages).")
+                    appendLine("3. INTERDIT de poser des questions sur le titre du fichier, la classe, la matière en général, le nombre de pages ou des conseils génériques de révision.")
+                    appendLine("4. Chaque question doit avoir 4 options distinctes dont exactement 1 bonne réponse (correctIndex entre 0 et 3) et une explication pédagogique claire.")
+                    appendLine("5. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible (ex: P = U × I).")
+                    if (questions.isNotEmpty()) {
+                        appendLine()
+                        appendLine("QUESTIONS DÉJÀ GÉNÉRÉES (INTERDICTION DE RÉPÉTER OU REFORMULER CELLES-CI) :")
+                        questions.takeLast(24).forEach { existing ->
+                            appendLine("- ${existing.questionText.take(110)}")
+                        }
+                    }
+                    if (userDirective.isNotBlank()) {
+                        appendLine()
+                        appendLine("DIRECTIVE PARTICULIÈRE DE L'UTILISATEUR :")
+                        appendLine(userDirective.trim())
+                    }
+                    if (segmentText.isNotBlank()) {
+                        appendLine()
+                        appendLine("EXTRAIT DU DOCUMENT :")
+                        appendLine(segmentText)
+                    }
+                }
+
+                val rawJson = try {
+                    runStructuredWithFallback(
+                        promptText = promptText,
+                        pageBitmaps = bitmapsForBatch,
+                        responseSchemaJson = buildRestQuizSchemaJson()
                     )
-                )
+                } catch (batchErr: Exception) {
+                    if (batchErr is CancellationException) throw batchErr
+                    if (questions.size >= 3) {
+                        Log.w("AiEducationalTutor", "Secondary quiz batch ${batchIdx + 1} failed, keeping ${questions.size} questions: ${batchErr.message}")
+                        break
+                    }
+                    throw batchErr
+                }
+
+                if (rawJson.isBlank()) {
+                    if (questions.size >= 3) break
+                    throw AiServiceException("Aucune question n'a pu être générée pour ce document. Réessaie dans un instant.")
+                }
+
+                val rootObj = runCatching { JSONObject(extractJsonObjectString(rawJson)) }.getOrNull()
+                val jsonArray = rootObj?.optJSONArray("questions")
+                if (jsonArray == null) {
+                    if (questions.size >= 3) break
+                    throw AiServiceException("La préparation du quiz a rencontré un souci. Réessaie dans un instant.")
+                }
+
+                for (i in 0 until jsonArray.length()) {
+                    if (questions.size >= targetCount) break
+                    val obj = jsonArray.optJSONObject(i) ?: continue
+                    val qText = obj.optString("question", "").trim()
+                    val optA = obj.optString("a", "").trim()
+                    val optB = obj.optString("b", "").trim()
+                    val optC = obj.optString("c", "").trim()
+                    val optD = obj.optString("d", "").trim()
+                    if (qText.isBlank() || optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
+                        continue
+                    }
+                    val normKey = qText.lowercase().replace(Regex("[^a-z0-9àâéèêëîïôöùûüç]"), "")
+                    if (!seenNormalized.add(normKey)) continue
+                    val nextIdx = questions.size
+                    questions.add(
+                        com.example.data.model.QuizQuestionEntity(
+                            id = "q_${quizId}_$nextIdx",
+                            quizId = quizId,
+                            questionText = qText,
+                            optionA = optA,
+                            optionB = optB,
+                            optionC = optC,
+                            optionD = optD,
+                            correctOptionIndex = obj.optInt("correctIndex", 0).coerceIn(0, 3),
+                            explanation = obj.optString("explanation", "Référez-vous au passage correspondant du document.")
+                                .ifBlank { "Référez-vous au passage correspondant du document." }
+                        )
+                    )
+                }
             }
 
             if (questions.isEmpty()) {
@@ -1423,13 +1540,22 @@ Règles essentielles :
 
             return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
         } catch (e: TimeoutCancellationException) {
+            if (questions.size >= 3) {
+                return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
+            }
             Log.e("AiEducationalTutor", "Quiz generation timed out", e)
             throw AiServiceException("Délai dépassé lors de la création du quiz. Vérifie ta connexion et réessaie.", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: AiServiceException) {
+            if (questions.size >= 3) {
+                return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
+            }
             throw e
         } catch (e: Exception) {
+            if (questions.size >= 3) {
+                return@withContext quizEntity.copy(totalQuestions = questions.size) to questions
+            }
             Log.e("AiEducationalTutor", "Quiz generation failed [${e.javaClass.simpleName}]: ${e.message}", e)
             AppErrorReporter.reportNonFatal(
                 context = context ?: appContext,
@@ -1445,7 +1571,7 @@ Règles essentielles :
 
     /**
      * Generates flashcards strictly grounded in the real extracted document text
-     * and rendered document page bitmaps (no metadata-only fallback).
+     * and rendered document page bitmaps (supports long documents and up to 50 items via organized batches).
      */
     suspend fun generateFlashcards(
         sourceId: String?,
@@ -1454,14 +1580,18 @@ Règles essentielles :
         grade: String,
         subject: String,
         pageBitmaps: List<Bitmap> = emptyList(),
-        cardCount: Int = 8
+        cardCount: Int = 8,
+        userDirective: String = "",
+        segments: List<String> = emptyList(),
+        onProgress: suspend (String) -> Unit = {}
     ): Pair<com.example.data.model.FlashcardDeckEntity, List<com.example.data.model.FlashcardItemEntity>> = withContext(Dispatchers.IO) {
         val deckId = "deck_${System.currentTimeMillis()}"
         val cleanContent = contentOrSummary.trim()
-        val wordCount = cleanContent.split(Regex("\\s+")).count { it.length >= 2 }
-        val targetCount = cardCount.coerceIn(4, 12)
+        val combinedWordCount = (segments.joinToString(" ").ifBlank { cleanContent })
+            .split(Regex("\\s+")).count { it.length >= 2 }
+        val targetCount = cardCount.coerceIn(3, 50)
 
-        if (pageBitmaps.isEmpty() && (cleanContent.length < 80 || wordCount < 15)) {
+        if (pageBitmaps.isEmpty() && ((cleanContent.length < 80 && segments.isEmpty()) || combinedWordCount < 15)) {
             throw IllegalArgumentException("Contenu réel du document insuffisant pour créer des flashcards.")
         }
 
@@ -1471,51 +1601,121 @@ Règles essentielles :
             gradeLevel = grade
         )
 
-        val promptText = buildString {
-            appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
-            appendLine("Génère exactement $targetCount cartes de mémorisation (Flashcards) en français basées EXCLUSIVEMENT sur le contenu réel du document fourni (texte extrait et/ou pages jointes).")
-            appendLine()
-            appendLine("RÈGLES STRICTES :")
-            appendLine("1. Chaque carte porte sur un concept, théorème, formule, définition, vocabulaire, méthode d'exercice ou résultat précis présent dans le document.")
-            appendLine("2. INTERDIT de créer des cartes génériques sur le titre du document, la classe ou des conseils de méthode.")
-            appendLine("3. Chaque carte contient :")
-            appendLine("   - \"question\" : Question directe, formule à restituer ou notion clé (recto).")
-            appendLine("   - \"answer\" : Réponse exacte, définition complète ou démonstration concise tirée du document (verso).")
-            appendLine("4. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible.")
-            if (cleanContent.isNotBlank()) {
-                appendLine()
-                appendLine("TEXTE EXTRAIT DU DOCUMENT :")
-                appendLine(cleanContent.take(5500))
-            }
-        }
+        val maxPerBatch = 15
+        val rawSegmentsCount = segments.count { it.isNotBlank() }.coerceAtLeast(1)
+        val batchCount = maxOf(
+            (targetCount + maxPerBatch - 1) / maxPerBatch,
+            if (targetCount >= 15 && rawSegmentsCount > 1) minOf(rawSegmentsCount, 4) else 1
+        ).coerceAtLeast(1)
+
+        val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
+        val items = mutableListOf<com.example.data.model.FlashcardItemEntity>()
+        val seenNormalized = HashSet<String>()
 
         try {
-            val rawJson = runStructuredWithFallback(
-                promptText = promptText,
-                pageBitmaps = pageBitmaps,
-                responseSchemaJson = buildRestFlashcardsSchemaJson()
-            )
-            if (rawJson.isBlank()) {
-                throw AiServiceException("Aucune carte n'a pu être créée pour ce document. Réessaie dans un instant.")
-            }
-            val rootObj = JSONObject(extractJsonObjectString(rawJson))
-            val jsonArray = rootObj.optJSONArray("cards")
-                ?: throw AiServiceException("La préparation des fiches a rencontré un souci. Réessaie dans un instant.")
+            for (batchIdx in 0 until batchCount) {
+                currentCoroutineContext().ensureActive()
+                val remaining = targetCount - items.size
+                if (remaining <= 0) break
 
-            val items = mutableListOf<com.example.data.model.FlashcardItemEntity>()
-            for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.optJSONObject(i) ?: continue
-                val q = obj.optString("question", "").trim()
-                val a = obj.optString("answer", "").trim()
-                if (q.isNotBlank() && a.isNotBlank()) {
-                    items.add(
-                        com.example.data.model.FlashcardItemEntity(
-                            id = "fc_${deckId}_$i",
-                            deckId = deckId,
-                            question = q,
-                            answer = a
-                        )
+                val batchesLeft = (batchCount - batchIdx).coerceAtLeast(1)
+                val idealForThisBatch = ((remaining + batchesLeft - 1) / batchesLeft).coerceIn(3, maxPerBatch)
+                val batchTarget = minOf(maxPerBatch, maxOf(idealForThisBatch, if (batchesLeft == 1) remaining else idealForThisBatch))
+
+                if (batchCount > 1) {
+                    onProgress("Génération des flashcards (lot ${batchIdx + 1}/$batchCount)...")
+                } else {
+                    onProgress("Génération des $targetCount flashcards...")
+                }
+
+                val segmentText = preparedSegments.getOrElse(batchIdx % preparedSegments.size.coerceAtLeast(1)) {
+                    cleanContent
+                }.ifBlank { cleanContent }.take(10_500)
+
+                val bitmapsForBatch = if (segmentText.length < 150 || (batchIdx == 0 && pageBitmaps.isNotEmpty())) {
+                    pageBitmaps
+                } else {
+                    emptyList()
+                }
+
+                val promptText = buildString {
+                    appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
+                    appendLine("Génère exactement $batchTarget cartes de mémorisation (Flashcards) en français basées EXCLUSIVEMENT sur le contenu réel du document fourni (texte extrait et/ou pages jointes).")
+                    if (batchCount > 1) {
+                        appendLine("Il s'agit de la partie ${batchIdx + 1} sur $batchCount d'un paquet complet de $targetCount cartes. Couvre spécifiquement cet extrait sans doublon.")
+                    }
+                    appendLine()
+                    appendLine("RÈGLES STRICTES :")
+                    appendLine("1. Chaque carte porte sur un concept, théorème, formule, définition, vocabulaire, méthode d'exercice ou résultat précis présent dans le document.")
+                    appendLine("2. INTERDIT de créer des cartes génériques sur le titre du document, la classe ou des conseils de méthode.")
+                    appendLine("3. Chaque carte contient :")
+                    appendLine("   - \"question\" : Question directe, formule à restituer ou notion clé (recto).")
+                    appendLine("   - \"answer\" : Réponse exacte, définition complète ou démonstration concise tirée du document (verso).")
+                    appendLine("4. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible.")
+                    if (items.isNotEmpty()) {
+                        appendLine()
+                        appendLine("CARTES DÉJÀ CRÉÉES (INTERDICTION DE RÉPÉTER CELLES-CI) :")
+                        items.takeLast(24).forEach { existing ->
+                            appendLine("- ${existing.question.take(100)}")
+                        }
+                    }
+                    if (userDirective.isNotBlank()) {
+                        appendLine()
+                        appendLine("DIRECTIVE PARTICULIÈRE DE L'UTILISATEUR :")
+                        appendLine(userDirective.trim())
+                    }
+                    if (segmentText.isNotBlank()) {
+                        appendLine()
+                        appendLine("EXTRAIT DU DOCUMENT :")
+                        appendLine(segmentText)
+                    }
+                }
+
+                val rawJson = try {
+                    runStructuredWithFallback(
+                        promptText = promptText,
+                        pageBitmaps = bitmapsForBatch,
+                        responseSchemaJson = buildRestFlashcardsSchemaJson()
                     )
+                } catch (batchErr: Exception) {
+                    if (batchErr is CancellationException) throw batchErr
+                    if (items.size >= 3) {
+                        Log.w("AiEducationalTutor", "Secondary flashcards batch ${batchIdx + 1} failed, keeping ${items.size} cards: ${batchErr.message}")
+                        break
+                    }
+                    throw batchErr
+                }
+
+                if (rawJson.isBlank()) {
+                    if (items.size >= 3) break
+                    throw AiServiceException("Aucune carte n'a pu être créée pour ce document. Réessaie dans un instant.")
+                }
+
+                val rootObj = runCatching { JSONObject(extractJsonObjectString(rawJson)) }.getOrNull()
+                val jsonArray = rootObj?.optJSONArray("cards")
+                if (jsonArray == null) {
+                    if (items.size >= 3) break
+                    throw AiServiceException("La préparation des fiches a rencontré un souci. Réessaie dans un instant.")
+                }
+
+                for (i in 0 until jsonArray.length()) {
+                    if (items.size >= targetCount) break
+                    val obj = jsonArray.optJSONObject(i) ?: continue
+                    val q = obj.optString("question", "").trim()
+                    val a = obj.optString("answer", "").trim()
+                    if (q.isNotBlank() && a.isNotBlank()) {
+                        val normKey = q.lowercase().replace(Regex("[^a-z0-9àâéèêëîïôöùûüç]"), "")
+                        if (!seenNormalized.add(normKey)) continue
+                        val nextIdx = items.size
+                        items.add(
+                            com.example.data.model.FlashcardItemEntity(
+                                id = "fc_${deckId}_$nextIdx",
+                                deckId = deckId,
+                                question = q,
+                                answer = a
+                            )
+                        )
+                    }
                 }
             }
 
@@ -1535,13 +1735,49 @@ Règles essentielles :
 
             deckEntity to items
         } catch (e: TimeoutCancellationException) {
+            if (items.size >= 3) {
+                val partialDeck = com.example.data.model.FlashcardDeckEntity(
+                    id = deckId,
+                    sourceId = sourceId,
+                    title = "Fiches : $safeTitle",
+                    gradeLevel = grade,
+                    subject = subject,
+                    cardCount = items.size,
+                    masteredCount = 0
+                )
+                return@withContext partialDeck to items
+            }
             Log.e("AiEducationalTutor", "Flashcards generation timed out", e)
             throw AiServiceException("Délai dépassé lors de la création des flashcards. Vérifie ta connexion et réessaie.", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: AiServiceException) {
+            if (items.size >= 3) {
+                val partialDeck = com.example.data.model.FlashcardDeckEntity(
+                    id = deckId,
+                    sourceId = sourceId,
+                    title = "Fiches : $safeTitle",
+                    gradeLevel = grade,
+                    subject = subject,
+                    cardCount = items.size,
+                    masteredCount = 0
+                )
+                return@withContext partialDeck to items
+            }
             throw e
         } catch (e: Exception) {
+            if (items.size >= 3) {
+                val partialDeck = com.example.data.model.FlashcardDeckEntity(
+                    id = deckId,
+                    sourceId = sourceId,
+                    title = "Fiches : $safeTitle",
+                    gradeLevel = grade,
+                    subject = subject,
+                    cardCount = items.size,
+                    masteredCount = 0
+                )
+                return@withContext partialDeck to items
+            }
             Log.e("AiEducationalTutor", "Flashcards generation failed [${e.javaClass.simpleName}]: ${e.message}", e)
             AppErrorReporter.reportNonFatal(
                 context = context ?: appContext,

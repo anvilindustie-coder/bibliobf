@@ -84,7 +84,6 @@ fun LearnQuizView(
 
     val allQuizzes by repository.getAllQuizzes().collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var selectedGradeFilter by remember { mutableStateOf("Tous") }
     var selectedSubjectFilter by remember { mutableStateOf("Tous") }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchVisible by remember { mutableStateOf(false) }
@@ -171,15 +170,13 @@ fun LearnQuizView(
         }
     }
 
-    val gradeFilters = listOf("Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BEP 1", "BEP 2", "Bac Pro 1", "Bac Pro 2")
     val subjectFilters = listOf("Tous", "Mathématiques", "Physique-Chimie", "SVT", "Français", "Histoire-Géo", "Anglais", "Philosophie", "Électrotechnique", "Informatique")
 
-    val filteredQuizzes = remember(allQuizzes, selectedGradeFilter, selectedSubjectFilter, searchQuery) {
+    val filteredQuizzes = remember(allQuizzes, selectedSubjectFilter, searchQuery) {
         allQuizzes.filter { quiz ->
-            val matchesGrade = selectedGradeFilter == "Tous" || quiz.gradeLevel.equals(selectedGradeFilter, ignoreCase = true)
             val matchesSubject = selectedSubjectFilter == "Tous" || quiz.subject.equals(selectedSubjectFilter, ignoreCase = true)
             val matchesSearch = searchQuery.isBlank() || quiz.title.contains(searchQuery, ignoreCase = true)
-            matchesGrade && matchesSubject && matchesSearch
+            matchesSubject && matchesSearch
         }
     }
 
@@ -1042,62 +1039,32 @@ fun LearnQuizView(
                     }
                 }
 
-                // Filter chips
+                // Filter chips (Matières uniquement, plus de restriction de classe)
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(gradeFilters) { g ->
-                                val isSelected = selectedGradeFilter == g
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            HapticHelper.performClick(context)
-                                            selectedGradeFilter = g
-                                        },
-                                    color = if (isSelected) Color(0xFF0284C7) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(
-                                        text = if (g == "Tous") "Tous niveaux" else g,
-                                        color = if (isSelected) Color.White else primaryTextColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(subjectFilters) { s ->
-                                val isSelected = selectedSubjectFilter == s
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            HapticHelper.performClick(context)
-                                            selectedSubjectFilter = s
-                                        },
-                                    color = if (isSelected) Color(0xFF0EA5E9) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(
-                                        text = s,
-                                        color = if (isSelected) Color.White else primaryTextColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                }
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(subjectFilters) { s ->
+                            val isSelected = selectedSubjectFilter == s
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        HapticHelper.performClick(context)
+                                        selectedSubjectFilter = s
+                                    },
+                                color = if (isSelected) Color(0xFF0EA5E9) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Text(
+                                    text = s,
+                                    color = if (isSelected) Color.White else primaryTextColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -1112,12 +1079,13 @@ fun LearnQuizView(
                                 .padding(horizontal = 16.dp, vertical = 24.dp),
                             shape = RoundedCornerShape(20.dp),
                             color = cardBg,
+                            border = BorderStroke(1.dp, borderColorDefault),
                             shadowElevation = 1.dp
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(32.dp),
+                                    .padding(28.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Box(
@@ -1136,13 +1104,21 @@ fun LearnQuizView(
                                 }
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Text(
-                                    text = "Aucun quiz disponible",
+                                    text = "Vous n'avez pas encore créé de quiz",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = primaryTextColor
-                                    )
+                                    ),
+                                    textAlign = TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(14.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Créez votre propre quiz sur mesure en choisissant un document ou une leçon !",
+                                    fontSize = 12.5.sp,
+                                    color = secondaryTextColor,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
                                 Button(
                                     onClick = {
                                         HapticHelper.performClick(context)
@@ -1157,9 +1133,9 @@ fun LearnQuizView(
                                         .heightIn(min = 48.dp)
                                         .testTag("btn_quiz_empty_create")
                                 ) {
-                                    Icon(Icons.Filled.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Choisir un document", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Créer mon premier quiz", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                             }
                         }

@@ -63,7 +63,6 @@ fun LearnFlashcardsView(
 
     val allDecks by repository.getAllFlashcardDecks().collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var selectedGradeFilter by remember { mutableStateOf("Tous") }
     var selectedSubjectFilter by remember { mutableStateOf("Tous") }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchVisible by remember { mutableStateOf(false) }
@@ -75,15 +74,13 @@ fun LearnFlashcardsView(
     var currentCardIndex by remember { mutableIntStateOf(0) }
     var isAnswerRevealed by remember { mutableStateOf(false) }
 
-    val gradeFilters = listOf("Tous", "6e", "5e", "4e", "3e", "2nde", "1ère", "Terminale", "BEP 1", "BEP 2", "Bac Pro 1", "Bac Pro 2")
     val subjectFilters = listOf("Tous", "Mathématiques", "Physique-Chimie", "SVT", "Français", "Histoire-Géo", "Anglais", "Philosophie", "Électrotechnique", "Informatique")
 
-    val filteredDecks = remember(allDecks, selectedGradeFilter, selectedSubjectFilter, searchQuery) {
+    val filteredDecks = remember(allDecks, selectedSubjectFilter, searchQuery) {
         allDecks.filter { deck ->
-            val matchesGrade = selectedGradeFilter == "Tous" || deck.gradeLevel.equals(selectedGradeFilter, ignoreCase = true)
             val matchesSubject = selectedSubjectFilter == "Tous" || deck.subject.equals(selectedSubjectFilter, ignoreCase = true)
             val matchesSearch = searchQuery.isBlank() || deck.title.contains(searchQuery, ignoreCase = true)
-            matchesGrade && matchesSubject && matchesSearch
+            matchesSubject && matchesSearch
         }
     }
 
@@ -326,62 +323,32 @@ fun LearnFlashcardsView(
                     }
                 }
 
-                // Filters
+                // Filters (Matières uniquement, plus de restriction de classe)
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(gradeFilters) { g ->
-                                val isSelected = selectedGradeFilter == g
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            HapticHelper.performClick(context)
-                                            selectedGradeFilter = g
-                                        },
-                                    color = if (isSelected) Color(0xFF0284C7) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(
-                                        text = if (g == "Tous") "Tous niveaux" else g,
-                                        color = if (isSelected) Color.White else primaryTextColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(subjectFilters) { s ->
-                                val isSelected = selectedSubjectFilter == s
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            HapticHelper.performClick(context)
-                                            selectedSubjectFilter = s
-                                        },
-                                    color = if (isSelected) Color(0xFF10B981) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(
-                                        text = s,
-                                        color = if (isSelected) Color.White else primaryTextColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                }
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(subjectFilters) { s ->
+                            val isSelected = selectedSubjectFilter == s
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        HapticHelper.performClick(context)
+                                        selectedSubjectFilter = s
+                                    },
+                                color = if (isSelected) Color(0xFF10B981) else (if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Text(
+                                    text = s,
+                                    color = if (isSelected) Color.White else primaryTextColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -421,13 +388,21 @@ fun LearnFlashcardsView(
                                 }
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Text(
-                                    text = "Aucun paquet de flashcards",
+                                    text = "Vous n'avez pas encore créé de flashcards",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = primaryTextColor
-                                    )
+                                    ),
+                                    textAlign = TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(14.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Générez un paquet de cartes mémo pour mémoriser vos définitions et théorèmes !",
+                                    fontSize = 12.5.sp,
+                                    color = secondaryTextColor,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
                                 Button(
                                     onClick = {
                                         HapticHelper.performClick(context)
@@ -442,9 +417,9 @@ fun LearnFlashcardsView(
                                         .heightIn(min = 48.dp)
                                         .testTag("btn_flashcards_empty_create")
                                 ) {
-                                    Icon(Icons.Filled.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Choisir un document", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Créer mes premières flashcards", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                             }
                         }

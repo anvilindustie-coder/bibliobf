@@ -16,7 +16,8 @@ data class ExtractedDocumentContent(
     val textContent: String,
     val pageBitmaps: List<Bitmap>,
     val pagesAnalysed: Int,
-    val sourceKind: String
+    val sourceKind: String,
+    val segments: List<String> = emptyList()
 )
 
 /**
@@ -38,7 +39,7 @@ object DocumentContentExtractor {
 
             if (isScanned) {
                 onStatus("Lecture des pages scannées...")
-                val scannedResult = extractFromScannedDocument(context, doc)
+                val scannedResult = extractFromScannedDocument(context, doc, onStatus)
                 if (scannedResult != null) {
                     return@withContext Result.success(scannedResult)
                 }
@@ -61,7 +62,7 @@ object DocumentContentExtractor {
 
             if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
                 onStatus("Analyse des pages du PDF...")
-                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage)
+                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, onStatus)
                 if (pdfExtracted != null) {
                     return@withContext Result.success(pdfExtracted)
                 }
@@ -76,12 +77,14 @@ object DocumentContentExtractor {
                     rawSample != doc.description.trim() &&
                     countWords(rawSample) >= 20
                 ) {
+                    val clipped = rawSample.take(45_000)
                     return@withContext Result.success(
                         ExtractedDocumentContent(
-                            textContent = rawSample.take(5500),
+                            textContent = clipped.take(12_000),
                             pageBitmaps = emptyList(),
                             pagesAnalysed = doc.pageCount.coerceAtLeast(1),
-                            sourceKind = "OCR"
+                            sourceKind = "OCR",
+                            segments = splitRawTextIntoSegments(clipped)
                         )
                     )
                 }
@@ -93,12 +96,14 @@ object DocumentContentExtractor {
                 description = doc.description
             ).trim()
             if (cleanSampleBody.length >= 120 && countWords(cleanSampleBody) >= 20) {
+                val clipped = cleanSampleBody.take(45_000)
                 return@withContext Result.success(
                     ExtractedDocumentContent(
-                        textContent = cleanSampleBody.take(5500),
+                        textContent = clipped.take(12_000),
                         pageBitmaps = emptyList(),
                         pagesAnalysed = 1,
-                        sourceKind = "TEXT"
+                        sourceKind = "TEXT",
+                        segments = splitRawTextIntoSegments(clipped)
                     )
                 )
             }
@@ -146,7 +151,11 @@ object DocumentContentExtractor {
             renderer = SafePdfRenderer.open(file) ?: return false
             if (renderer.pageCount <= 0 || renderer.pageCount > 2) return false
             val firstBmp = renderer.renderPage(0, targetDensityWidth = 720) ?: return false
-            val text = OcrScannerHelper.extractTextFromBitmap(firstBmp)
+            val text = try {
+                OcrScannerHelper.extractTextFromBitmap(firstBmp)
+            } finally {
+                if (!firstBmp.isRecycled) firstBmp.recycle()
+            }
             val norm = text.lowercase()
             (norm.contains("bibliothèque scolaire") || norm.contains("bibliotheque scolaire") || norm.contains("bibliobf")) &&
                 (norm.contains("objectifs pédagogiques") || norm.contains("objectifs pedagogiques") || norm.contains("présentation du document"))
@@ -159,7 +168,8 @@ object DocumentContentExtractor {
 
     private suspend fun extractFromRealPdfFile(
         pdfFile: File,
-        preferredStartPage: Int
+        preferredStartPage: Int,
+        onStatus: (String) -> Unit
     ): ExtractedDocumentContent? {
         var renderer: SafePdfRenderer? = null
         return try {
@@ -168,51 +178,65 @@ object DocumentContentExtractor {
             if (totalPages <= 0) return null
 
             val lastIdx = totalPages - 1
+            val maxPagesToScan = 30
             val representativeIndices = buildList {
                 if (preferredStartPage in 0..lastIdx) add(preferredStartPage)
                 when {
-                    totalPages <= 6 -> {
+                    totalPages <= maxPagesToScan -> {
                         for (i in 0 until totalPages) add(i)
                     }
                     else -> {
-                        add(0)
-                        add(1)
-                        add(totalPages / 3)
-                        add(totalPages / 2)
-                        add((2 * totalPages) / 3)
+                        val step = totalPages.toDouble() / maxPagesToScan.toDouble()
+                        for (k in 0 until maxPagesToScan) {
+                            val p = (k * step).toInt().coerceIn(0, lastIdx)
+                            add(p)
+                        }
                         add(lastIdx)
                     }
                 }
-            }.distinct().take(6)
+            }.distinct().take(maxPagesToScan)
 
             val bitmapsForVision = mutableListOf<Bitmap>()
             val textChunks = mutableListOf<String>()
             var totalChars = 0
 
             for ((idxPosition, pageIdx) in representativeIndices.withIndex()) {
+                onStatus("Extraction OCR PDF (${idxPosition + 1}/${representativeIndices.size})...")
                 val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 900) ?: continue
                 val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
                 if (pageText.isNotBlank()) {
                     textChunks.add("--- Page ${pageIdx + 1} ---\n$pageText")
                     totalChars += pageText.length
                 }
-                if (idxPosition < 3) {
-                    bitmapsForVision.add(downscaleForVision(bmp, maxDim = 960))
+                if (bitmapsForVision.size < 4) {
+                    val scaled = downscaleForVision(bmp, maxDim = 960)
+                    bitmapsForVision.add(scaled)
+                    if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
+                } else {
+                    if (!bmp.isRecycled) bmp.recycle()
                 }
-                if (totalChars >= 5500 && bitmapsForVision.size >= 3) break
+                if (totalChars >= 45_000 && bitmapsForVision.size >= 3) break
             }
 
-            val combinedText = textChunks.joinToString("\n\n").take(5800).trim()
+            val fullText = textChunks.joinToString("\n\n").take(45_000).trim()
+            val combinedText = fullText.take(12_000).trim()
             val hasEnoughText = combinedText.length >= 90 && countWords(combinedText) >= 15
             if (bitmapsForVision.isEmpty() && !hasEnoughText) {
                 return null
+            }
+
+            val segments = if (textChunks.isNotEmpty()) {
+                splitChunksIntoSegments(textChunks)
+            } else {
+                emptyList()
             }
 
             ExtractedDocumentContent(
                 textContent = combinedText,
                 pageBitmaps = bitmapsForVision,
                 pagesAnalysed = representativeIndices.size,
-                sourceKind = "PDF"
+                sourceKind = "PDF",
+                segments = segments
             )
         } catch (e: Exception) {
             Log.w(TAG, "extractFromRealPdfFile error: ${e.message}")
@@ -224,26 +248,37 @@ object DocumentContentExtractor {
 
     private suspend fun extractFromScannedDocument(
         context: Context,
-        doc: DocumentEntity
+        doc: DocumentEntity,
+        onStatus: (String) -> Unit
     ): ExtractedDocumentContent? {
         val rawPaths = collectScannedImageSources(doc)
         if (rawPaths.isEmpty()) return null
 
+        val pathsToScan = rawPaths.take(20)
         val firebase = FirebaseService(context)
         val bitmaps = mutableListOf<Bitmap>()
         val ocrTexts = mutableListOf<String>()
+        var totalChars = 0
 
-        for ((index, rawPath) in rawPaths.take(4).withIndex()) {
+        for ((index, rawPath) in pathsToScan.withIndex()) {
+            onStatus("OCR photo ${index + 1}/${pathsToScan.size}...")
             val bmp = loadImageBitmap(context, firebase, rawPath) ?: continue
-            val scaled = downscaleForVision(bmp, maxDim = 960)
-            bitmaps.add(scaled)
-            val ocr = OcrScannerHelper.extractTextFromBitmap(scaled)
+            val ocr = OcrScannerHelper.extractTextFromBitmap(bmp)
             if (ocr.isNotBlank()) {
                 ocrTexts.add("--- Page ${index + 1} ---\n$ocr")
+                totalChars += ocr.length
             }
+            if (bitmaps.size < 4) {
+                val scaled = downscaleForVision(bmp, maxDim = 960)
+                bitmaps.add(scaled)
+                if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
+            } else {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            if (totalChars >= 45_000 && bitmaps.size >= 4) break
         }
 
-        if (bitmaps.isEmpty()) return null
+        if (bitmaps.isEmpty() && ocrTexts.isEmpty()) return null
 
         // If doc.pdfSamplePagesJson already contains clean plain-text OCR from upload, merge it
         val sampleText = doc.pdfSamplePagesJson.trim()
@@ -253,20 +288,89 @@ object DocumentContentExtractor {
             sampleText != doc.description.trim()
         ) sampleText else ""
 
-        val mergedText = buildString {
-            if (ocrTexts.isNotEmpty()) {
-                append(ocrTexts.joinToString("\n\n"))
-            } else if (extraOcr.isNotBlank()) {
-                append(extraOcr)
-            }
-        }.take(5800).trim()
+        val segments = when {
+            ocrTexts.isNotEmpty() -> splitChunksIntoSegments(ocrTexts)
+            extraOcr.isNotBlank() -> splitRawTextIntoSegments(extraOcr.take(45_000))
+            else -> emptyList()
+        }
+
+        val mergedText = when {
+            ocrTexts.isNotEmpty() -> ocrTexts.joinToString("\n\n")
+            extraOcr.isNotBlank() -> extraOcr
+            else -> ""
+        }.take(12_000).trim()
 
         return ExtractedDocumentContent(
             textContent = mergedText,
             pageBitmaps = bitmaps,
-            pagesAnalysed = bitmaps.size,
-            sourceKind = "SCANNED"
+            pagesAnalysed = pathsToScan.size.coerceAtLeast(bitmaps.size),
+            sourceKind = "SCANNED",
+            segments = segments
         )
+    }
+
+    private fun splitChunksIntoSegments(
+        chunks: List<String>,
+        maxCharsPerSegment: Int = 7500,
+        totalLimit: Int = 45_000
+    ): List<String> {
+        if (chunks.isEmpty()) return emptyList()
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        var overallChars = 0
+
+        for (rawChunk in chunks) {
+            val chunk = rawChunk.trim()
+            if (chunk.isBlank()) continue
+            val remainingOverall = totalLimit - overallChars
+            if (remainingOverall <= 0) break
+            val safeChunk = if (chunk.length > remainingOverall) chunk.take(remainingOverall) else chunk
+
+            if (current.isNotEmpty() && current.length + safeChunk.length + 2 > maxCharsPerSegment) {
+                result.add(current.toString().trim())
+                current.setLength(0)
+            }
+            if (safeChunk.length > maxCharsPerSegment) {
+                splitRawTextIntoSegments(safeChunk, maxCharsPerSegment, safeChunk.length).forEach { sub ->
+                    result.add(sub)
+                }
+            } else {
+                if (current.isNotEmpty()) current.append("\n\n")
+                current.append(safeChunk)
+            }
+            overallChars += safeChunk.length
+        }
+        if (current.isNotEmpty()) {
+            result.add(current.toString().trim())
+        }
+        return result.filter { it.isNotBlank() }
+    }
+
+    private fun splitRawTextIntoSegments(
+        raw: String,
+        maxCharsPerSegment: Int = 7500,
+        totalLimit: Int = 45_000
+    ): List<String> {
+        val clipped = raw.trim().take(totalLimit)
+        if (clipped.isBlank()) return emptyList()
+        if (clipped.length <= maxCharsPerSegment) return listOf(clipped)
+
+        val result = mutableListOf<String>()
+        var cursor = 0
+        while (cursor < clipped.length) {
+            val endLimit = (cursor + maxCharsPerSegment).coerceAtMost(clipped.length)
+            if (endLimit == clipped.length) {
+                result.add(clipped.substring(cursor).trim())
+                break
+            }
+            val splitAt = clipped.lastIndexOf('\n', endLimit).takeIf { it > cursor + (maxCharsPerSegment / 2) }
+                ?: clipped.lastIndexOf(' ', endLimit).takeIf { it > cursor + (maxCharsPerSegment / 2) }
+                ?: endLimit
+            result.add(clipped.substring(cursor, splitAt).trim())
+            cursor = splitAt
+            while (cursor < clipped.length && clipped[cursor].isWhitespace()) cursor++
+        }
+        return result.filter { it.isNotBlank() }
     }
 
     private fun collectScannedImageSources(doc: DocumentEntity): List<String> {

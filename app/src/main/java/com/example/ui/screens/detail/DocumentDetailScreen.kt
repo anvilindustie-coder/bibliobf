@@ -46,6 +46,8 @@ import com.example.ui.components.CompactBookRowItem
 import com.example.ui.components.PdfCoverView
 import com.example.ui.components.StudentAvatar
 import com.example.ui.i18n.AppStrings
+import com.example.ui.screens.learn.DocumentDirectTransformSheet
+import com.example.ui.screens.learn.DocumentGeneratorTarget
 import com.example.ui.theme.*
 import com.example.data.model.EducationTaxonomy
 import com.example.util.DocumentExportHelper
@@ -107,6 +109,8 @@ fun DocumentDetailScreen(
         CorrectionJsonHelper.parseCorrections(document?.correctionsJson)
     }
     var showCorrectionChooserSheet by remember { mutableStateOf(false) }
+    var showDirectTransformSheet by remember { mutableStateOf(false) }
+    var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
 
     // Intelligent subject-first recommendations (prioritizing same subject & grade, avoiding roman dominance for STEM)
     val allVisibleDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -537,6 +541,74 @@ fun DocumentDetailScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // TRANSFORMER EN QUIZ OU FLASHCARDS (IA + OCR DIRECT)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                directTransformTarget = DocumentGeneratorTarget.QUIZ
+                                showDirectTransformSheet = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_detail_create_quiz"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = SlateBluePrimary.copy(alpha = if (isDark) 0.14f else 0.06f),
+                                contentColor = if (isDark) SkyBlueLight else SlateBluePrimary
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Psychology,
+                                contentDescription = "Transformer en Quiz",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Quiz",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                directTransformTarget = DocumentGeneratorTarget.FLASHCARDS
+                                showDirectTransformSheet = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_detail_create_flashcards"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BibliobfGreen.copy(alpha = if (isDark) 0.14f else 0.06f),
+                                contentColor = if (isDark) Color(0xFF6EE7B7) else BibliobfGreen
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Layers,
+                                contentDescription = "Transformer en Flashcards",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Flashcards",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -1315,6 +1387,27 @@ fun DocumentDetailScreen(
             onCancel = {
                 isOpeningOrDownloading = false
                 downloadProgress = 0f
+            }
+        )
+    }
+
+    if (showDirectTransformSheet && document != null) {
+        DocumentDirectTransformSheet(
+            doc = document!!,
+            initialTarget = directTransformTarget,
+            repository = repository,
+            onDismiss = { showDirectTransformSheet = false },
+            onQuizCreated = {
+                showDirectTransformSheet = false
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Quiz créé et enregistré avec succès !")
+                }
+            },
+            onDeckCreated = {
+                showDirectTransformSheet = false
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Flashcards créées et enregistrées avec succès !")
+                }
             }
         )
     }
