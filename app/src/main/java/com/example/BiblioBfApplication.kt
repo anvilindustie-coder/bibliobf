@@ -9,6 +9,8 @@ import com.example.util.ensureFirebaseApp
 class BiblioBfApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.example.ui.theme.ThemeState.init(this)
+        com.example.ui.i18n.LanguageState.init(this)
         AppErrorReporter.installUncaughtHandler(this)
         ensureFirebaseApp(this)
         AiEducationalTutor.initAppContext(this)

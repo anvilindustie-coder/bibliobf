@@ -46,7 +46,6 @@ internal object OnboardingPalette {
     val BiblioBlueBright = AcademicBluePrimary // #0EA5E9
     val SkyBlue = SkyBlueLight // #38BDF8
     val SoftBlueBg = SkyBlueContainer // #E0F2FE
-    val IllustrationSkyMatch = Color(0xFFD1ECFD) // Correspond exactement au ciel des illustrations 2D
     val SoftBlueTint = Color(0xFFBAE6FD)
     val GreenAccent = BibliobfGreen // #10B981
     val SoftGreenBg = Color(0xFFD1FAE5)
@@ -67,30 +66,92 @@ internal object OnboardingPalette {
     val TextSecondaryDark = Color(0xFFCBD5E1)
 }
 
+internal data class OnboardingPageVisualTheme(
+    val topStartLight: Color,
+    val topMidLight: Color,
+    val topEndLight: Color,
+    val topStartDark: Color,
+    val topMidDark: Color,
+    val haloLight: Color,
+    val haloDark: Color,
+    val accentColor: Color
+)
+
+internal fun onboardingPageTheme(page: Int): OnboardingPageVisualTheme = when (page) {
+    0 -> OnboardingPageVisualTheme(
+        topStartLight = Color(0xFF0369A1),
+        topMidLight = Color(0xFF0EA5E9),
+        topEndLight = Color(0xFF7DD3FC),
+        topStartDark = Color(0xFF082F49),
+        topMidDark = Color(0xFF0C4A6E),
+        haloLight = Color(0xFFFFFFFF),
+        haloDark = Color(0xFF38BDF8),
+        accentColor = Color(0xFF0284C7)
+    )
+    1 -> OnboardingPageVisualTheme(
+        topStartLight = Color(0xFF0E7490),
+        topMidLight = Color(0xFF06B6D4),
+        topEndLight = Color(0xFF67E8F9),
+        topStartDark = Color(0xFF083344),
+        topMidDark = Color(0xFF155E75),
+        haloLight = Color(0xFFFFFFFF),
+        haloDark = Color(0xFF22D3EE),
+        accentColor = Color(0xFF0891B2)
+    )
+    2 -> OnboardingPageVisualTheme(
+        topStartLight = Color(0xFF047857),
+        topMidLight = Color(0xFF10B981),
+        topEndLight = Color(0xFF6EE7B7),
+        topStartDark = Color(0xFF064E3B),
+        topMidDark = Color(0xFF065F46),
+        haloLight = Color(0xFFFFFFFF),
+        haloDark = Color(0xFF34D399),
+        accentColor = Color(0xFF059669)
+    )
+    else -> OnboardingPageVisualTheme(
+        topStartLight = Color(0xFF1D4ED8),
+        topMidLight = Color(0xFF2563EB),
+        topEndLight = Color(0xFF60A5FA),
+        topStartDark = Color(0xFF172554),
+        topMidDark = Color(0xFF1E3A8A),
+        haloLight = Color(0xFFFFFFFF),
+        haloDark = Color(0xFF60A5FA),
+        accentColor = Color(0xFF2563EB)
+    )
+}
+
 /**
- * Arrière-plan bleu ciel doux et atmosphérique assorti au design BiblioBF
- * (sans vagues chargées ni néons, avec de légers halos lumineux).
+ * Arrière-plan coloré et dynamique par page BiblioBF :
+ * haut riche et lumineux mettant en valeur les illustrations PNG sans fond,
+ * transition douce vers la zone de lecture contrastée.
  */
 @Composable
 internal fun OnboardingAtmosphericBackground(
+    currentPage: Int,
     isDark: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val pageTheme = onboardingPageTheme(currentPage)
+    val topColor = if (isDark) pageTheme.topStartDark else pageTheme.topStartLight
+    val midColor = if (isDark) pageTheme.topMidDark else pageTheme.topMidLight
+    val endColor = if (isDark) DarkBackground else pageTheme.topEndLight
+
     val bgBrush = if (isDark) {
         Brush.verticalGradient(
-            colors = listOf(
-                Color(0xFF0B192E),
-                DarkBackground,
-                Color(0xFF0B1324)
+            colorStops = arrayOf(
+                0.00f to topColor,
+                0.42f to midColor,
+                0.78f to DarkBackground,
+                1.00f to Color(0xFF070D18)
             )
         )
     } else {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.00f to OnboardingPalette.IllustrationSkyMatch,
-                0.38f to Color(0xFFE6F4FE),
-                0.72f to Color(0xFFF3F9FF),
+                0.00f to topColor,
+                0.34f to midColor,
+                0.62f to endColor,
                 1.00f to LightBackground
             )
         )
@@ -102,35 +163,28 @@ internal fun OnboardingAtmosphericBackground(
             .background(bgBrush)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val topGlowColor = if (isDark) {
-                AcademicBluePrimary.copy(alpha = 0.14f)
-            } else {
-                Color.White.copy(alpha = 0.55f)
-            }
-            val lowerGlowColor = if (isDark) {
-                RoyalBluePrimary.copy(alpha = 0.08f)
-            } else {
-                SkyBlueContainer.copy(alpha = 0.70f)
-            }
+            val orb1 = if (isDark) pageTheme.haloDark.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.22f)
+            val orb2 = if (isDark) BibliobfYellow.copy(alpha = 0.08f) else BibliobfYellow.copy(alpha = 0.16f)
+            val orb3 = if (isDark) BibliobfGreen.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.14f)
 
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(topGlowColor, Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.16f),
-                    radius = size.width * 0.65f
-                ),
-                radius = size.width * 0.65f,
-                center = Offset(size.width * 0.85f, size.height * 0.16f)
+                color = orb1,
+                radius = size.width * 0.48f,
+                center = Offset(size.width * 0.88f, size.height * 0.08f)
             )
-
+            drawCircle(
+                color = orb3,
+                radius = size.width * 0.34f,
+                center = Offset(size.width * 0.08f, size.height * 0.28f)
+            )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(lowerGlowColor, Color.Transparent),
-                    center = Offset(size.width * 0.15f, size.height * 0.68f),
-                    radius = size.width * 0.58f
+                    colors = listOf(orb2, Color.Transparent),
+                    center = Offset(size.width * 0.84f, size.height * 0.42f),
+                    radius = size.width * 0.38f
                 ),
-                radius = size.width * 0.58f,
-                center = Offset(size.width * 0.15f, size.height * 0.68f)
+                radius = size.width * 0.38f,
+                center = Offset(size.width * 0.84f, size.height * 0.42f)
             )
         }
 
@@ -158,12 +212,12 @@ internal enum class Onboarding2DIconType {
 }
 
 /**
- * Illustration agrandie sans bordure ni boîte rigide : les bords se fondent
- * doucement dans l'arrière-plan bleu ciel BiblioBF.
+ * Scène 2D transparente grand format posée sur un halo lumineux et des accents graphiques propres.
  */
 @Composable
 internal fun OnboardingHeroIllustration(
     drawableRes: Int,
+    pageIndex: Int,
     contentDescription: String,
     isDark: Boolean,
     translationXPx: Float,
@@ -171,6 +225,7 @@ internal fun OnboardingHeroIllustration(
     scale: Float,
     modifier: Modifier = Modifier
 ) {
+    val pageTheme = onboardingPageTheme(pageIndex)
     Box(
         modifier = modifier.graphicsLayer {
             translationX = translationXPx
@@ -180,51 +235,57 @@ internal fun OnboardingHeroIllustration(
         },
         contentAlignment = Alignment.Center
     ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val minDim = size.minDimension
+            val center = Offset(size.width / 2f, size.height * 0.54f)
+
+            // Halo circulaire doux derrière le personnage
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        if (isDark) pageTheme.haloDark.copy(alpha = 0.24f) else pageTheme.haloLight.copy(alpha = 0.72f),
+                        if (isDark) pageTheme.haloDark.copy(alpha = 0.08f) else pageTheme.haloLight.copy(alpha = 0.28f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = minDim * 0.56f
+                ),
+                radius = minDim * 0.56f,
+                center = center
+            )
+
+            // Anneau décoratif léger
+            drawCircle(
+                color = if (isDark) pageTheme.haloDark.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.45f),
+                radius = minDim * 0.44f,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            // Petits points géométriques BiblioBF discrets
+            drawCircle(
+                color = OnboardingPalette.YellowAccent.copy(alpha = if (isDark) 0.55f else 0.85f),
+                radius = 4.5.dp.toPx(),
+                center = Offset(size.width * 0.16f, size.height * 0.22f)
+            )
+            drawCircle(
+                color = OnboardingPalette.GreenAccent.copy(alpha = if (isDark) 0.55f else 0.85f),
+                radius = 4.dp.toPx(),
+                center = Offset(size.width * 0.84f, size.height * 0.24f)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = if (isDark) 0.28f else 0.65f),
+                radius = 3.dp.toPx(),
+                center = Offset(size.width * 0.12f, size.height * 0.66f)
+            )
+        }
+
         Image(
             painter = painterResource(id = drawableRes),
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    // Fondu doux en haut, en bas et sur les bords pour supprimer toute ligne de coupe
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to Color.Transparent,
-                            0.08f to Color.Black,
-                            0.84f to Color.Black,
-                            1.00f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0.00f to Color.Transparent,
-                            0.06f to Color.Black,
-                            0.94f to Color.Black,
-                            1.00f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
+            modifier = Modifier.fillMaxSize()
         )
-
-        if (isDark) {
-            // Voile très léger en mode sombre pour adoucir la luminosité de la scène
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color(0x180B192E),
-                            0.8f to Color(0x000F172A),
-                            1.0f to Color(0x330F172A)
-                        )
-                    )
-            )
-        }
     }
 }
 

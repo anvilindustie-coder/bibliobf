@@ -333,10 +333,33 @@ fun SplashScreen(
                         color = primaryColor
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "🇧🇫",
-                        fontSize = 28.sp
-                    )
+                    Canvas(
+                        modifier = Modifier
+                            .size(width = 30.dp, height = 20.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    ) {
+                        val halfH = size.height / 2f
+                        drawRect(color = Color(0xFFEF2B2D), size = androidx.compose.ui.geometry.Size(size.width, halfH))
+                        drawRect(
+                            color = Color(0xFF009E49),
+                            topLeft = Offset(0f, halfH),
+                            size = androidx.compose.ui.geometry.Size(size.width, halfH)
+                        )
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val outerR = size.minDimension * 0.28f
+                        val innerR = outerR * 0.40f
+                        val starPath = androidx.compose.ui.graphics.Path()
+                        for (i in 0 until 10) {
+                            val r = if (i % 2 == 0) outerR else innerR
+                            val angle = Math.toRadians(-90.0 + i * 36.0)
+                            val px = cx + (r * cos(angle)).toFloat()
+                            val py = cy + (r * sin(angle)).toFloat()
+                            if (i == 0) starPath.moveTo(px, py) else starPath.lineTo(px, py)
+                        }
+                        starPath.close()
+                        drawPath(starPath, color = Color(0xFFFCD116))
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))

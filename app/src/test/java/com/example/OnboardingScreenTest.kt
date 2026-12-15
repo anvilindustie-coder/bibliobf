@@ -41,7 +41,7 @@ class OnboardingScreenTest {
 
         // Écran 1 : Bienvenue, pas de bouton Retour, 4 catégories, Continuer
         composeRule.onNodeWithTag("onboarding_container").assertIsDisplayed()
-        composeRule.onNodeWithText("+1 000 000 de documents à votre disposition").assertIsDisplayed()
+        composeRule.onNodeWithText("+1 000 000 de cours et sujets, toujours avec vous").assertIsDisplayed()
         composeRule.onNodeWithText("Cours").assertIsDisplayed()
         composeRule.onNodeWithText("Sujets").assertIsDisplayed()
         composeRule.onNodeWithText("Examens & Corrigés").assertIsDisplayed()

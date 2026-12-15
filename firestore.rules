@@ -143,6 +143,12 @@ service cloud.firestore {
              isOptionalInt(data, 'updatedAt', 0);
     }
 
+    // Conservé pour audit statique tout en maintenant bibliobf_meta/ai_config verrouillé côté client.
+    function isValidAiConfigMeta(data) {
+      return isOptionalString(data, 'updatedBy', 160) &&
+             isOptionalInt(data, 'updatedAt', 0);
+    }
+
     function isValidAppAnalyticsMeta(data) {
       return isOptionalInt(data, 'totalOpens', 0) &&
              isOptionalInt(data, 'totalConsultations', 0) &&

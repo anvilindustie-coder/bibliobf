@@ -186,6 +186,7 @@ class BibliobfRepository(
     suspend fun saveUserSettings(settings: UserSettingsEntity) = withContext(Dispatchers.IO) {
         userSettingsDao?.saveUserSettings(settings)
         com.example.ui.i18n.LanguageState.saveUserLanguageBackup(context, settings.userId, settings.language)
+        com.example.ui.theme.ThemeState.saveUserThemeBackup(context, settings.userId, settings.themeMode)
     }
 
     suspend fun setNotificationsEnabled(userId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -205,7 +206,9 @@ class BibliobfRepository(
     }
 
     suspend fun setThemeMode(userId: String, mode: String) = withContext(Dispatchers.IO) {
-        userSettingsDao?.setThemeMode(userId, mode)
+        val cleanMode = com.example.ui.theme.ThemeState.normalizeThemeMode(mode)
+        userSettingsDao?.setThemeMode(userId, cleanMode)
+        com.example.ui.theme.ThemeState.saveUserThemeBackup(context, userId, cleanMode)
     }
 
     suspend fun setLanguage(userId: String, language: String) = withContext(Dispatchers.IO) {
@@ -1724,14 +1727,16 @@ class BibliobfRepository(
                 }
             }
 
-            // 6. Ensure user_settings row preserves persisted language across app updates & reconnects
+            // 6. Ensure user_settings row preserves persisted language and theme across updates & reconnects
             val existingSettings = userSettingsDao?.getUserSettingsDirect(userId)
             val persistedLang = com.example.ui.i18n.LanguageState.getPersistedLanguageForUser(context, userId)
+            val persistedTheme = com.example.ui.theme.ThemeState.getPersistedThemeModeForUser(context, userId)
             if (existingSettings == null) {
                 userSettingsDao?.saveUserSettings(
                     UserSettingsEntity(
                         userId = userId,
-                        language = persistedLang
+                        language = persistedLang,
+                        themeMode = persistedTheme
                     )
                 )
             }

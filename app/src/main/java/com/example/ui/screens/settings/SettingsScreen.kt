@@ -161,7 +161,13 @@ fun SettingsScreen(
         mutableStateOf(
             UserSettingsEntity(
                 userId = userId,
-                language = LanguageState.currentLanguage
+                language = LanguageState.currentLanguage,
+                themeMode = ThemeState.themeMode,
+                textSize = ThemeState.textSize,
+                highContrast = ThemeState.highContrast,
+                reduceAnimations = ThemeState.reduceAnimations,
+                largeTouchTargets = ThemeState.largeTouchTargets,
+                ttsVoiceSpeed = ThemeState.ttsSpeed
             )
         )
     }
@@ -169,19 +175,29 @@ fun SettingsScreen(
     LaunchedEffect(currentSettings, userId) {
         val loaded = currentSettings
         if (loaded != null) {
-            settingsState = loaded
-            ThemeState.applyTextSize(loaded.textSize)
-            ThemeState.highContrast = loaded.highContrast
-            ThemeState.reduceAnimations = loaded.reduceAnimations
-            ThemeState.largeTouchTargets = loaded.largeTouchTargets
-            ThemeState.ttsSpeed = loaded.ttsVoiceSpeed
+            val effectiveTheme = if (ThemeState.hasExplicitUserPreference(context)) {
+                ThemeState.themeMode
+            } else {
+                loaded.themeMode
+            }
+            settingsState = loaded.copy(themeMode = effectiveTheme)
+            ThemeState.applyThemeMode(effectiveTheme, systemInDark, context = context, userId = userId, explicit = false)
+            ThemeState.persistAccessibility(
+                context = context,
+                textSize = loaded.textSize,
+                highContrast = loaded.highContrast,
+                reduceAnimations = loaded.reduceAnimations,
+                largeTouchTargets = loaded.largeTouchTargets,
+                ttsSpeed = loaded.ttsVoiceSpeed
+            )
             ThemeState.ttsEnabled = true
             if (loaded.language != LanguageState.currentLanguage) {
                 LanguageState.setLanguage(loaded.language, context, explicit = true, userId = userId)
             }
         } else {
             val activeLang = LanguageState.getPersistedLanguageForUser(context, userId)
-            settingsState = settingsState.copy(userId = userId, language = activeLang)
+            val activeTheme = ThemeState.getPersistedThemeModeForUser(context, userId)
+            settingsState = settingsState.copy(userId = userId, language = activeLang, themeMode = activeTheme)
         }
     }
 
@@ -189,12 +205,21 @@ fun SettingsScreen(
         val normalized = newSettings.copy(userId = userId)
         settingsState = normalized
         LanguageState.setLanguage(normalized.language, context, explicit = true, userId = userId)
-        ThemeState.applyThemeMode(normalized.themeMode, systemInDark)
-        ThemeState.applyTextSize(normalized.textSize)
-        ThemeState.highContrast = normalized.highContrast
-        ThemeState.reduceAnimations = normalized.reduceAnimations
-        ThemeState.largeTouchTargets = normalized.largeTouchTargets
-        ThemeState.ttsSpeed = normalized.ttsVoiceSpeed
+        ThemeState.applyThemeMode(
+            mode = normalized.themeMode,
+            systemInDark = systemInDark,
+            context = context,
+            userId = userId,
+            explicit = true
+        )
+        ThemeState.persistAccessibility(
+            context = context,
+            textSize = normalized.textSize,
+            highContrast = normalized.highContrast,
+            reduceAnimations = normalized.reduceAnimations,
+            largeTouchTargets = normalized.largeTouchTargets,
+            ttsSpeed = normalized.ttsVoiceSpeed
+        )
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             repository.saveUserSettings(normalized)
         }
