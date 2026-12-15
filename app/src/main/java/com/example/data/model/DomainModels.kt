@@ -12,7 +12,7 @@ data class UserStats(
     val readingDaysTotal: Int = 0,
     val weeklyGoalProgressPages: Int = 0,
     val weeklyGoalTargetPages: Int = 30,
-    val motivationalMessage: String = "Bienvenue sur Bibliobf ! Commence ta première lecture aujourd'hui.",
+    val motivationalMessage: String = "Bienvenue sur BiblioBF ! Commence ta première lecture aujourd'hui.",
     val corisBalance: Int = 10,
     val totalXp: Int = 0,
     val seasonXp: Int = 0,

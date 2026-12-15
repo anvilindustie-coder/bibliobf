@@ -267,5 +267,75 @@ class AuthRestAndSignInTest {
         assertTrue(resPartial.isSuccess)
         assertEquals("local_awa_1", resPartial.getOrNull()?.id)
     }
+
+    @Test
+    fun appUpdateChecker_repromptsWhenAdminRepublishesSameVersion() {
+        val now = 1_700_000_000_000L
+        // Dismissed at t0 for version 6 published at t0 - 10_000
+        assertFalse(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 6,
+                currentCode = 5,
+                dismissedVersionCode = 6,
+                dismissedAtMillis = now - 5_000L,
+                nowMillis = now,
+                remoteUpdatedAtMillis = now - 10_000L,
+                dismissedUpdatedAtMillis = now - 10_000L
+            )
+        )
+        // Admin republishes same version 6 with newer updatedAt -> must re-prompt immediately
+        assertTrue(
+            com.example.util.AppUpdateChecker.evaluateShouldPrompt(
+                remoteCode = 6,
+                currentCode = 5,
+                dismissedVersionCode = 6,
+                dismissedAtMillis = now - 5_000L,
+                nowMillis = now,
+                remoteUpdatedAtMillis = now - 1_000L,
+                dismissedUpdatedAtMillis = now - 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun adminPopupManager_categoryParsingQueueAndDismissalPersistence() {
+        val uid = "student_popup_test_${System.currentTimeMillis()}"
+        com.example.util.AdminPopupManager.clearSessionQueueForTest()
+
+        val catUrgent = com.example.util.AdminPopupManager.buildPopupCategory("URGENT")
+        assertTrue(com.example.util.AdminPopupManager.isAdminPopupCategory(catUrgent))
+        assertEquals("URGENT", com.example.util.AdminPopupManager.extractStyle(catUrgent))
+        assertFalse(com.example.util.AdminPopupManager.isAdminPopupCategory("SYSTEM"))
+
+        val p1 = com.example.util.AdminBroadcastPopup(
+            id = "popup_1",
+            title = "Examen blanc",
+            message = "Sujets disponibles",
+            style = "EXAM_ALERT"
+        )
+        val p2 = com.example.util.AdminBroadcastPopup(
+            id = "popup_2",
+            title = "Maintenance",
+            message = "Courte coupure ce soir",
+            style = "INFO"
+        )
+
+        com.example.util.AdminPopupManager.enqueueIfNotDismissed(context, p1, uid)
+        com.example.util.AdminPopupManager.enqueueIfNotDismissed(context, p2, uid)
+        assertEquals("popup_1", com.example.util.AdminPopupManager.currentPopup.value?.id)
+
+        // Dismiss first -> second becomes active
+        com.example.util.AdminPopupManager.markDismissed(context, "popup_1", uid)
+        assertEquals("popup_2", com.example.util.AdminPopupManager.currentPopup.value?.id)
+        assertTrue(com.example.util.AdminPopupManager.hasPopupBeenDismissed(context, "popup_1", uid))
+
+        // Re-enqueueing popup_1 must be ignored
+        com.example.util.AdminPopupManager.enqueueIfNotDismissed(context, p1, uid)
+        assertEquals("popup_2", com.example.util.AdminPopupManager.currentPopup.value?.id)
+
+        com.example.util.AdminPopupManager.markDismissed(context, "popup_2", uid)
+        assertNull(com.example.util.AdminPopupManager.currentPopup.value)
+        com.example.util.AdminPopupManager.clearSessionQueueForTest()
+    }
 }
 

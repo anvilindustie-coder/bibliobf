@@ -67,6 +67,23 @@ object AppDownloadManager {
         return _downloadStates.value[docId] ?: DownloadStatus.Idle
     }
 
+    fun formatSpeed(speedKbps: Long): String {
+        return when {
+            speedKbps <= 0L -> "Calcul..."
+            speedKbps >= 1024L -> String.format(java.util.Locale.US, "%.1f Mo/s", speedKbps / 1024f)
+            else -> "$speedKbps Ko/s"
+        }
+    }
+
+    fun formatBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f Mo", safe / (1024f * 1024f))
+            safe >= 1024L -> "${safe / 1024L} Ko"
+            else -> "$safe o"
+        }
+    }
+
     private fun updateStatus(docId: String, status: DownloadStatus) {
         val current = _downloadStates.value.toMutableMap()
         if (status is DownloadStatus.Idle) {
@@ -211,8 +228,10 @@ object AppDownloadManager {
 
                                         val buffer = ByteArray(16 * 1024)
                                         var downloadedNow = existingBytes
-                                        var lastTime = System.currentTimeMillis()
+                                        val startTime = System.currentTimeMillis()
+                                        var lastTime = startTime
                                         var lastBytes = downloadedNow
+                                        var latestSpeedKbps = 0L
 
                                         try {
                                             var bytesRead = inputStream.read(buffer)
@@ -221,10 +240,10 @@ object AppDownloadManager {
                                                 downloadedNow += bytesRead
 
                                                 val currentTime = System.currentTimeMillis()
-                                                if (currentTime - lastTime >= 200) {
-                                                    val speed = if (currentTime > lastTime) {
-                                                        ((downloadedNow - lastBytes) * 1000) / ((currentTime - lastTime) * 1024)
-                                                    } else 0L
+                                                val deltaTime = currentTime - lastTime
+                                                if (deltaTime >= 120) {
+                                                    val instantSpeed = (((downloadedNow - lastBytes) * 1000L) / (deltaTime.coerceAtLeast(1L) * 1024L)).coerceAtLeast(1L)
+                                                    latestSpeedKbps = if (latestSpeedKbps == 0L) instantSpeed else ((latestSpeedKbps * 3L + instantSpeed * 2L) / 5L)
                                                     val prog = if (totalExpected > 0) {
                                                         (downloadedNow.toFloat() / totalExpected).coerceIn(0f, 0.99f)
                                                     } else 0.5f
@@ -235,7 +254,7 @@ object AppDownloadManager {
                                                             progress = prog,
                                                             bytesDownloaded = downloadedNow,
                                                             totalBytes = if (totalExpected > 0) totalExpected else estimatedTotalBytes,
-                                                            speedKbps = speed,
+                                                            speedKbps = latestSpeedKbps,
                                                             isResuming = isResuming
                                                         )
                                                     )
@@ -244,6 +263,20 @@ object AppDownloadManager {
                                                 }
 
                                                 bytesRead = inputStream.read(buffer)
+                                            }
+                                            if (isActive && downloadedNow > existingBytes) {
+                                                val totalElapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(40L)
+                                                val avgSpeed = (((downloadedNow - existingBytes) * 1000L) / (totalElapsed * 1024L)).coerceAtLeast(1L)
+                                                updateStatus(
+                                                    doc.id,
+                                                    DownloadStatus.Downloading(
+                                                        progress = 0.99f,
+                                                        bytesDownloaded = downloadedNow,
+                                                        totalBytes = if (totalExpected > 0) totalExpected else downloadedNow,
+                                                        speedKbps = if (latestSpeedKbps > 0L) latestSpeedKbps else avgSpeed,
+                                                        isResuming = isResuming
+                                                    )
+                                                )
                                             }
                                         } finally {
                                             try { raf.close() } catch (_: Exception) {}

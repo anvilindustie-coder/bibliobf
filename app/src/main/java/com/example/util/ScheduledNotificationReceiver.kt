@@ -66,8 +66,8 @@ object NotificationAlarmScheduler {
     private const val TAG = "NotifAlarmScheduler"
     private const val REQUEST_CODE = 40771
     private const val ACTION_SCHEDULED_NOTIF_CHECK = "com.example.bibliobf.ACTION_SCHEDULED_NOTIF_CHECK"
-    private const val DEFAULT_INTERVAL_MS = 2L * 60L * 60L * 1000L // 2 hours
-    private const val MIN_DELAY_MS = 45L * 60L * 1000L // 45 minutes
+    private const val DEFAULT_INTERVAL_MS = 75L * 60L * 1000L // 1h15
+    private const val MIN_DELAY_MS = 35L * 60L * 1000L // 35 minutes
 
     fun computeNextTriggerMillis(
         installTimeMs: Long,
@@ -78,12 +78,12 @@ object NotificationAlarmScheduler {
             timeInMillis = nowMs + DEFAULT_INTERVAL_MS
         }
         val hour = candidate.get(Calendar.HOUR_OF_DAY)
-        if (hour >= 22 || hour < 7) {
+        if (hour >= 22 || hour < 6) {
             if (hour >= 22) {
                 candidate.add(Calendar.DAY_OF_YEAR, 1)
             }
             candidate.set(Calendar.HOUR_OF_DAY, 7)
-            candidate.set(Calendar.MINUTE, 30)
+            candidate.set(Calendar.MINUTE, 15)
             candidate.set(Calendar.SECOND, 0)
             candidate.set(Calendar.MILLISECOND, 0)
         }

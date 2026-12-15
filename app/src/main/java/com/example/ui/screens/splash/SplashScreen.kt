@@ -275,23 +275,21 @@ fun SplashScreen(
                     modifier = Modifier
                         .size(124.dp)
                         .testTag("splash_logo_icon"),
-                    shape = RoundedCornerShape(36.dp),
-                    color = if (isDark) Color(0xFF131D31) else Color.White,
+                    shape = RoundedCornerShape(34.dp),
+                    color = Color(0xFF0024B8),
                     shadowElevation = 20.dp,
                     border = androidx.compose.foundation.BorderStroke(
                         width = 1.5.dp,
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                primaryColor.copy(alpha = 0.8f),
-                                accentGlowColor.copy(alpha = 0.5f)
+                                primaryColor.copy(alpha = 0.85f),
+                                accentGlowColor.copy(alpha = 0.55f)
                             )
                         )
                     )
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
@@ -299,19 +297,9 @@ fun SplashScreen(
                             contentDescription = "Logo BiblioBF",
                             modifier = Modifier
                                 .fillMaxSize()
-                                .scale(pulseGlow * 0.96f),
-                            contentScale = ContentScale.Fit
-                        )
-
-                        // Mini Golden Star on top right
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .align(Alignment.TopEnd)
-                                .rotate(waveRotation * 0.5f),
-                            tint = goldBurkina
+                                .clip(RoundedCornerShape(34.dp))
+                                .scale(pulseGlow * 0.98f),
+                            contentScale = ContentScale.Crop
                         )
                     }
                 }

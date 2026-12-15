@@ -125,6 +125,13 @@ object AppSyncManager {
             if (newNotifsCount > 0) {
                 _accountStatusEvents.tryEmit(AccountStatusEvent.NewNotificationReceived(newNotifsCount))
             }
+            if (!UiOverlayCoordinator.isWithinPostAuthGrace(user.id) &&
+                SmartNotificationManager.hasPassedInstallGrace(context)
+            ) {
+                runCatching {
+                    SmartNotificationManager.evaluateAndSendSmartNotification(context, userId = user.id)
+                }
+            }
 
             // 3. Synchronisation bidirectionnelle XP, Coris, progressions, classes et favoris (espacée + file d'attente)
             if (now - lastUserRestoreTime > USER_STATE_RESTORE_INTERVAL_MS &&
@@ -141,9 +148,10 @@ object AppSyncManager {
                 repository.syncFromCloud()
             }
 
-            // 5. Synchronisation automatique des clés API et des nouveaux établissements ajoutés par l'Admin
+            // 5. Synchronisation automatique des clés API, des établissements et des alertes de mise à jour
             runCatching { com.example.data.ai.RemoteApiKeyManager.refreshIfStale(context) }
             runCatching { com.example.data.model.RemoteSchoolsManager.refreshIfNeeded(context) }
+            runCatching { AppUpdateChecker.checkForUpdate(context) }
 
             // 6. Synchronisation de la photo de profil si elle a été importée hors-ligne
             val localAvatar = ProfilePhotoManager.getLocalAvatarFile(context, user.id)

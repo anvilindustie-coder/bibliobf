@@ -1473,11 +1473,8 @@ class FirebaseService(private val context: Context) {
                     if (resId != 0) context.getString(resId).trim() else ""
                 }.takeIf { it.isNotBlank() } ?: com.example.util.FIREBASE_FALLBACK_PROJECT_ID
 
-            val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
-                ?: run {
-                    val resId = context.resources.getIdentifier("google_api_key", "string", context.packageName)
-                    if (resId != 0) context.getString(resId).trim() else ""
-                }.takeIf { it.isNotBlank() } ?: com.example.util.FIREBASE_FALLBACK_API_KEY
+            val apiKey = com.example.util.resolveFirebaseWebApiKey(context)
+            if (apiKey.isBlank()) return null
 
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
@@ -1487,11 +1484,7 @@ class FirebaseService(private val context: Context) {
 
             Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            Triple(
-                com.example.util.FIREBASE_FALLBACK_PROJECT_ID,
-                com.example.util.FIREBASE_FALLBACK_API_KEY,
-                "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53"
-            )
+            null
         }
     }
 
@@ -2033,7 +2026,7 @@ class FirebaseService(private val context: Context) {
                         put("value", JSONObject().apply { put("stringValue", value) })
                     })
                 })
-                put("limit", 20)
+                put("limit", 50)
             }
             val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
             val resp = executeRestRequest("POST", endpoint, bodyJson.toString())
@@ -2073,40 +2066,62 @@ class FirebaseService(private val context: Context) {
     private fun runRestAllUsersProjectionQuery(
         lightweightProjection: Boolean = true,
         restoreProgressToLocal: Boolean = false,
-        limit: Int = 500
+        limit: Int = 5000
     ): RestUsersOutcome {
         val cfg = resolveFirestoreRestConfig() ?: return RestUsersOutcome.NetworkError
         val (projectId, apiKey, dbId) = cfg
         return try {
-            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents:runQuery?key=$apiKey"
-            val structuredQuery = JSONObject().apply {
-                if (lightweightProjection) {
-                    put("select", JSONObject().put("fields", lightweightUserProjectedFieldsJson()))
+            val maskQuery = if (lightweightProjection) {
+                val fields = listOf(
+                    "id", "email", "fullName", "fullNameLower", "password",
+                    "gradeLevel", "schoolName", "city", "seriesOrOption",
+                    "preferredSubjects", "readingGoalPagesPerWeek",
+                    "secretQuestion", "secretAnswerHash", "role",
+                    "isVerified", "isProfileCompleted", "createdAt"
+                )
+                fields.joinToString("&") { "mask.fieldPaths=${URLEncoder.encode(it, "UTF-8")}" }
+            } else ""
+
+            val allUsers = mutableListOf<UserEntity>()
+            var pageToken: String? = null
+            var pagesFetched = 0
+            val maxPages = ((limit.coerceAtLeast(300) + 299) / 300).coerceIn(1, 20)
+            var sawSuccessResponse = false
+
+            do {
+                val pageSize = minOf(300, (limit - allUsers.size).coerceAtLeast(1))
+                val urlSb = StringBuilder("https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_USERS?key=$apiKey&pageSize=$pageSize")
+                if (maskQuery.isNotBlank()) {
+                    urlSb.append("&").append(maskQuery)
                 }
-                put("from", JSONArray().apply {
-                    put(JSONObject().apply { put("collectionId", COLLECTION_USERS) })
-                })
-                put("limit", limit)
-            }
-            val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
-            val resp = executeRestRequest("POST", endpoint, bodyJson.toString())
-                ?: return RestUsersOutcome.NetworkError
-            if (resp.code !in 200..299) {
-                Log.w(TAG, "REST users scan failed HTTP ${resp.code}")
-                return RestUsersOutcome.HttpError(resp.code, resp.body)
-            }
-            val raw = resp.body.trim()
-            if (raw.isBlank() || !raw.startsWith("[")) return RestUsersOutcome.Success(emptyList())
-            val arr = JSONArray(raw)
-            val out = mutableListOf<UserEntity>()
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val docObj = item.optJSONObject("document") ?: continue
-                parseRestUserDocument(docObj, restoreProgressToLocal = restoreProgressToLocal)?.let { out.add(it) }
-            }
-            RestUsersOutcome.Success(out)
+                if (!pageToken.isNullOrBlank()) {
+                    urlSb.append("&pageToken=").append(URLEncoder.encode(pageToken, "UTF-8"))
+                }
+
+                val resp = executeRestRequest("GET", urlSb.toString())
+                    ?: return if (sawSuccessResponse) RestUsersOutcome.Success(allUsers) else RestUsersOutcome.NetworkError
+                if (resp.code !in 200..299) {
+                    Log.w(TAG, "REST users list page failed HTTP ${resp.code}")
+                    return if (sawSuccessResponse) RestUsersOutcome.Success(allUsers) else RestUsersOutcome.HttpError(resp.code, resp.body)
+                }
+                sawSuccessResponse = true
+                val raw = resp.body.trim()
+                if (raw.isBlank() || !raw.startsWith("{")) break
+                val pageObj = JSONObject(raw)
+                val docsArr = pageObj.optJSONArray("documents")
+                if (docsArr != null) {
+                    for (i in 0 until docsArr.length()) {
+                        val docObj = docsArr.optJSONObject(i) ?: continue
+                        parseRestUserDocument(docObj, restoreProgressToLocal = restoreProgressToLocal)?.let { allUsers.add(it) }
+                    }
+                }
+                pageToken = pageObj.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+                pagesFetched++
+            } while (!pageToken.isNullOrBlank() && pagesFetched < maxPages && allUsers.size < limit)
+
+            RestUsersOutcome.Success(allUsers)
         } catch (e: Throwable) {
-            Log.w(TAG, "REST users scan exception: ${e.message}")
+            Log.w(TAG, "REST users paginated scan exception: ${e.message}")
             RestUsersOutcome.NetworkError
         }
     }
@@ -2126,23 +2141,46 @@ class FirebaseService(private val context: Context) {
         val primaryOutcome = runRestUsersNameQueryDetailed(primaryField, clean.lowercase(), lightweightProjection = true)
         when (primaryOutcome) {
             is RestUsersOutcome.Success -> {
-                if (primaryOutcome.users.isNotEmpty()) {
-                    return@withContext Result.success(primaryOutcome.users)
-                }
+                val directMatches = primaryOutcome.users.toMutableList()
                 if (!clean.contains("@")) {
-                    // Check exact-case fullName (for any legacy docs without fullNameLower)
-                    val exactOutcome = runRestUsersNameQueryDetailed("fullName", clean, lightweightProjection = true)
-                    if (exactOutcome is RestUsersOutcome.Success && exactOutcome.users.isNotEmpty()) {
-                        return@withContext Result.success(exactOutcome.users)
+                    // Check exact-case fullName and reversed token order before full paginated scan
+                    if (directMatches.isEmpty()) {
+                        val exactOutcome = runRestUsersNameQueryDetailed("fullName", clean, lightweightProjection = true)
+                        if (exactOutcome is RestUsersOutcome.Success && exactOutcome.users.isNotEmpty()) {
+                            directMatches.addAll(exactOutcome.users)
+                        }
                     }
+                    val tokens = clean.lowercase().split(" ").filter { it.isNotBlank() }
+                    if (directMatches.isEmpty() && tokens.size >= 2) {
+                        val reversedQuery = tokens.reversed().joinToString(" ")
+                        val revOutcome = runRestUsersNameQueryDetailed("fullNameLower", reversedQuery, lightweightProjection = true)
+                        if (revOutcome is RestUsersOutcome.Success && revOutcome.users.isNotEmpty()) {
+                            directMatches.addAll(revOutcome.users)
+                        }
+                    }
+                }
 
-                    // Case/accent/word-order/substring fallback via lightweight projection
+                if (directMatches.isNotEmpty()) {
+                    val prioritized = directMatches
+                        .distinctBy { it.id }
+                        .sortedByDescending { u ->
+                            val hasRecovery = if (u.secretQuestion.isNotBlank() && u.secretAnswerHash.isNotBlank()) 10 else 0
+                            hasRecovery + matchScoreFlexibleName(u.fullName, clean, allowSubstring = allowFuzzyMatch)
+                        }
+                    return@withContext Result.success(prioritized)
+                }
+
+                if (!clean.contains("@")) {
+                    // Full paginated accent/order/fuzzy scan across all users in Firestore
                     val scanOutcome = runRestAllUsersProjectionQuery(lightweightProjection = true, restoreProgressToLocal = false)
                     if (scanOutcome is RestUsersOutcome.Success) {
                         val scored = scanOutcome.users.mapNotNull { u ->
                             val score = matchScoreFlexibleName(u.fullName, clean, allowSubstring = allowFuzzyMatch)
                             if (score > 0) score to u else null
-                        }.sortedByDescending { it.first }
+                        }.sortedWith(
+                            compareByDescending<Pair<Int, UserEntity>> { it.first }
+                                .thenByDescending { if (it.second.secretQuestion.isNotBlank() && it.second.secretAnswerHash.isNotBlank()) 1 else 0 }
+                        )
                         val bestExactOrReordered = scored.filter { it.first >= 2 }.map { it.second }
                         if (bestExactOrReordered.isNotEmpty()) {
                             return@withContext Result.success(bestExactOrReordered)

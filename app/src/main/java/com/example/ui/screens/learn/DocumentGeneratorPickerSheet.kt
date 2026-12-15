@@ -1,5 +1,9 @@
 package com.example.ui.screens.learn
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,6 +49,7 @@ import com.example.util.HapticHelper
 import com.example.util.NetworkHelper
 import com.example.util.PdfStorageManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Normalizer
@@ -331,12 +336,38 @@ fun DocumentGeneratorPickerSheet(
     }
 
     var isGenerating by remember { mutableStateOf(false) }
+    var generationProgress by remember { mutableFloatStateOf(0f) }
     var generatingDocTitle by remember { mutableStateOf("") }
     var generationStatus by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lastFailedDoc by remember { mutableStateOf<DocumentEntity?>(null) }
+    var generationJob by remember { mutableStateOf<Job?>(null) }
+
+    val animatedGenerationProgress by animateFloatAsState(
+        targetValue = generationProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220),
+        label = "picker_generation_progress"
+    )
 
     val normalizedQuery = remember(searchQuery) { normalizePickerQuery(searchQuery) }
+
+    fun cancelGeneration() {
+        generationJob?.cancel()
+        generationJob = null
+        isGenerating = false
+        generationProgress = 0f
+        generationStatus = ""
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            generationJob?.cancel()
+        }
+    }
+
+    BackHandler(enabled = isGenerating) {
+        cancelGeneration()
+    }
 
     val filteredDocs by remember(
         allDocs,
@@ -371,21 +402,24 @@ fun DocumentGeneratorPickerSheet(
         HapticHelper.performClick(context)
         val displayTitle = DocumentTitleResolver.resolveDisplayTitle(doc)
         isGenerating = true
+        generationProgress = 0.05f
         generatingDocTitle = displayTitle
-        generationStatus = "Chargement du document..."
+        generationStatus = "Préparation du document..."
         errorMessage = null
         lastFailedDoc = null
 
-        coroutineScope.launch {
+        generationJob = coroutineScope.launch {
             val tutor = AiEducationalTutor(context)
             try {
                 val hydratedDoc = repository.ensureDocumentHydrated(doc.id) ?: doc
                 val extractedResult = DocumentContentExtractor.extractRealContent(
                     context = context,
-                    doc = hydratedDoc
-                ) { status ->
-                    generationStatus = status
-                }
+                    doc = hydratedDoc,
+                    onProgress = { progress, status ->
+                        generationProgress = progress.coerceIn(0.05f, 0.44f)
+                        generationStatus = status
+                    }
+                )
 
                 val extracted = extractedResult.getOrElse { err ->
                     throw IllegalStateException(
@@ -394,7 +428,8 @@ fun DocumentGeneratorPickerSheet(
                 }
 
                 if (targetType == DocumentGeneratorTarget.QUIZ) {
-                    generationStatus = "Création du quiz à partir des pages..."
+                    generationProgress = 0.45f
+                    generationStatus = "Création des questions..."
                     val (quiz, questions) = tutor.generateQuiz(
                         sourceId = hydratedDoc.id,
                         sourceType = extracted.sourceKind,
@@ -406,14 +441,20 @@ fun DocumentGeneratorPickerSheet(
                         questionCount = effectiveItemCount,
                         userDirective = userDirective,
                         segments = extracted.segments,
-                        onProgress = { generationStatus = it }
+                        onPercentProgress = { progress, label ->
+                            generationProgress = progress.coerceIn(0.45f, 0.98f)
+                            generationStatus = label
+                        }
                     )
                     repository.saveQuizWithQuestions(quiz, questions)
+                    generationProgress = 1f
                     HapticHelper.performSuccess(context)
                     isGenerating = false
+                    generationJob = null
                     onQuizGenerated(quiz, questions)
                 } else {
-                    generationStatus = "Création des cartes à partir des pages..."
+                    generationProgress = 0.45f
+                    generationStatus = "Création des cartes..."
                     val (deck, items) = tutor.generateFlashcards(
                         sourceId = hydratedDoc.id,
                         title = displayTitle,
@@ -424,22 +465,33 @@ fun DocumentGeneratorPickerSheet(
                         cardCount = effectiveItemCount,
                         userDirective = userDirective,
                         segments = extracted.segments,
-                        onProgress = { generationStatus = it }
+                        onPercentProgress = { progress, label ->
+                            generationProgress = progress.coerceIn(0.45f, 0.98f)
+                            generationStatus = label
+                        }
                     )
                     repository.saveDeckWithItems(deck, items)
+                    generationProgress = 1f
                     HapticHelper.performSuccess(context)
                     isGenerating = false
+                    generationJob = null
                     onFlashcardsGenerated(deck, items)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 isGenerating = false
+                generationJob = null
+                generationProgress = 0f
                 throw e
             } catch (e: com.example.data.ai.AiServiceException) {
                 isGenerating = false
+                generationJob = null
+                generationProgress = 0f
                 lastFailedDoc = doc
                 errorMessage = e.userFriendlyMessage.replace("**", "")
             } catch (e: Exception) {
                 isGenerating = false
+                generationJob = null
+                generationProgress = 0f
                 lastFailedDoc = doc
                 val rawMsg = e.message.orEmpty()
                 if (rawMsg.contains("n'est pas accessible", ignoreCase = true) ||
@@ -466,7 +518,10 @@ fun DocumentGeneratorPickerSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!isGenerating) onDismiss() },
+        onDismissRequest = {
+            if (isGenerating) cancelGeneration()
+            onDismiss()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = sheetBg,
         dragHandle = { BottomSheetDefaults.DragHandle() },
@@ -520,8 +575,10 @@ fun DocumentGeneratorPickerSheet(
                     }
 
                     IconButton(
-                        onClick = { if (!isGenerating) onDismiss() },
-                        enabled = !isGenerating,
+                        onClick = {
+                            if (isGenerating) cancelGeneration()
+                            onDismiss()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
@@ -732,42 +789,100 @@ fun DocumentGeneratorPickerSheet(
                     )
                 }
 
-                // Inline Generation Progress
-                if (isGenerating) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                // Inline Generation Progress with LinearProgressIndicator + % + Annuler
+                AnimatedVisibility(visible = isGenerating) {
+                    val percentInt = (animatedGenerationProgress * 100).toInt().coerceIn(0, 100)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = accentColor.copy(alpha = if (isDark) 0.16f else 0.10f),
                         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                            .testTag("picker_generation_progress_card")
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.5.dp,
-                                color = accentColor
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = accentColor
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = generatingDocTitle,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = primaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = generationStatus.ifBlank { "Préparation..." },
+                                        fontSize = 12.sp,
+                                        color = accentColor,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "$percentInt%",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accentColor
+                                )
+                            }
+
+                            LinearProgressIndicator(
+                                progress = { animatedGenerationProgress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = accentColor,
+                                trackColor = borderCol.copy(alpha = 0.6f)
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = generatingDocTitle,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = primaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = generationStatus,
-                                    fontSize = 12.sp,
-                                    color = accentColor,
-                                    fontWeight = FontWeight.Medium
-                                )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                OutlinedButton(
+                                    onClick = { cancelGeneration() },
+                                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_picker_cancel_generation")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Annuler",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFEF4444),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -934,12 +1049,18 @@ fun DocumentGeneratorPickerSheet(
                                             contentColor = accentOnColor
                                         ),
                                         shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("btn_pick_doc_${doc.id}")
                                     ) {
-                                        Text("Créer", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(
+                                            text = "Créer",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }

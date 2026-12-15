@@ -240,53 +240,48 @@ object NetworkHelper {
 
     /**
      * Actively tests whether data packets can genuinely reach the internet,
-     * with generous timeouts suited for slow 2G/3G connections.
+     * using our IPv4-first HTTP/1.1 client resilient to VPNs and mobile carriers.
      */
     fun checkRealInternetAccess(): Boolean {
         val now = System.currentTimeMillis()
-        if (now - lastProbeTimestamp < PROBE_CACHE_TTL_MS) {
+        val ttl = if (lastProbeResult) PROBE_CACHE_TTL_MS else 2_000L
+        if (lastProbeTimestamp > 0L && (now - lastProbeTimestamp) < ttl) {
             return lastProbeResult
         }
 
-        var success = false
+        val probeClient = vpnResilientHttp11Client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
 
-        try {
-            val url = URL("https://connectivitycheck.gstatic.com/generate_204")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 7000
-                instanceFollowRedirects = false
-                useCaches = false
-                setRequestProperty("User-Agent", "Android")
+        var success = false
+        val endpoints = listOf(
+            "https://connectivitycheck.gstatic.com/generate_204",
+            "https://clients3.google.com/generate_204"
+        )
+        for (url in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 204 || resp.isSuccessful) {
+                        success = true
+                    }
+                }
+            } catch (_: Exception) {
             }
-            conn.connect()
-            val code = conn.responseCode
-            conn.disconnect()
-            success = (code == 204 || code in 200..299)
-        } catch (_: Exception) {
-            success = false
+            if (success) break
         }
 
         if (!success) {
             try {
-                val url = URL("https://www.google.com/generate_204")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 7000
-                    readTimeout = 7000
-                    instanceFollowRedirects = false
-                    useCaches = false
-                }
-                conn.connect()
-                val code = conn.responseCode
-                conn.disconnect()
-                success = (code == 204 || code in 200..299)
+                val addresses = ipv4FirstDns.lookup("google.com")
+                success = addresses.any { !it.hostAddress.isNullOrBlank() }
             } catch (_: Exception) {
-                try {
-                    val address = InetAddress.getByName("google.com")
-                    success = address.hostAddress?.isNotBlank() == true
-                } catch (_: Exception) {
-                    success = false
-                }
+                success = false
             }
         }
 

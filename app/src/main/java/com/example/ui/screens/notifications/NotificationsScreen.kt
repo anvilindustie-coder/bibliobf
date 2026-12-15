@@ -49,10 +49,16 @@ fun NotificationsScreen(
                 }
             },
             onNotificationClick = { notif ->
+                coroutineScope.launch {
+                    repository.markNotificationAsRead(notif.id)
+                }
                 if (!notif.targetDocId.isNullOrBlank()) {
                     onNavigateToDoc(notif.targetDocId)
-                } else {
-                    onNavigateBack()
+                }
+            },
+            onMarkNotificationAsRead = { notifId ->
+                coroutineScope.launch {
+                    repository.markNotificationAsRead(notifId)
                 }
             },
             documentRequests = documentRequests,

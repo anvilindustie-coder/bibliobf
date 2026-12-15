@@ -23,6 +23,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Bibliobf"
+rootProject.name = "BiblioBF"
 
 include(":app")

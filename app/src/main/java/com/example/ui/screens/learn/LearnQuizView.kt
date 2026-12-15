@@ -180,9 +180,13 @@ fun LearnQuizView(
         }
     }
 
-    // Intercept Back button during active quiz
-    BackHandler(enabled = activeQuizForPlay != null) {
-        activeQuizForPlay = null
+    // Intercept Back button for open modal or active quiz
+    BackHandler(enabled = showDocGeneratorSheet || pendingQuizForModeChoice != null || activeQuizForPlay != null) {
+        when {
+            showDocGeneratorSheet -> showDocGeneratorSheet = false
+            pendingQuizForModeChoice != null -> pendingQuizForModeChoice = null
+            activeQuizForPlay != null -> activeQuizForPlay = null
+        }
     }
 
     val currentActiveQuiz = activeQuizForPlay
@@ -401,7 +405,18 @@ fun LearnQuizView(
                                         Text("Expérience", fontSize = 11.5.sp, color = secondaryTextColor)
                                     }
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text("+$earnedCoris 🐚", fontWeight = FontWeight.Bold, color = Color(0xFFFFB300), fontSize = 17.sp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text("+$earnedCoris", fontWeight = FontWeight.Bold, color = Color(0xFFFFB300), fontSize = 17.sp)
+                                            Icon(
+                                                imageVector = Icons.Filled.Stars,
+                                                contentDescription = "Coris bonus",
+                                                tint = Color(0xFFFFB300),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                         Text("Coris bonus", fontSize = 11.5.sp, color = secondaryTextColor)
                                     }
                                 }
@@ -1135,7 +1150,13 @@ fun LearnQuizView(
                                 ) {
                                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Créer mon premier quiz", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(
+                                        text = "Créer mon premier quiz",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -1219,9 +1240,17 @@ fun LearnQuizView(
                                     onClick = { openModeSelector() },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Lancer", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                    Text(
+                                        text = "Lancer",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }

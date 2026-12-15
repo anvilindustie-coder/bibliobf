@@ -160,16 +160,16 @@ fun AboutScreen(
                             Box(
                                 modifier = Modifier
                                     .size(80.dp)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(LiquidBlueGradient)
-                                    .border(2.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(22.dp)),
+                                    .clip(RoundedCornerShape(22.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.icone_biblio_bf),
                                     contentDescription = "Logo BiblioBF",
-                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)),
-                                    contentScale = ContentScale.Fit
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(22.dp)),
+                                    contentScale = ContentScale.Crop
                                 )
                             }
 

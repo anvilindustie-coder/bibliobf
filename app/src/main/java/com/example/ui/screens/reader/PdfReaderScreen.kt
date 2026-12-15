@@ -188,13 +188,6 @@ fun PdfReaderScreen(
     }
     val activeCorrection = corrections.getOrNull(activeCorrectionIndex)
 
-    BackHandler(
-        enabled = correctionMode == CorrectionDisplayMode.OVERLAY_CORRECTION ||
-            (correctionMode == CorrectionDisplayMode.SWITCHED_CORRECTION && initialCorrectionIndex == null)
-    ) {
-        correctionMode = CorrectionDisplayMode.SUBJECT_ONLY
-    }
-
     // États du lecteur PDF interne
     var readerState by remember(docId) {
         mutableStateOf<PdfReaderUiState>(PdfReaderUiState.Loading("Préparation du document PDF..."))
@@ -239,14 +232,21 @@ fun PdfReaderScreen(
                     withContext(Dispatchers.Main) {
                         readerState = PdfReaderUiState.Loading("Téléchargement du document...", 0.1f)
                     }
+                    var lastUiUpdateMs = 0L
+                    var lastUiProgress = -1f
                     val result = PdfStorageManager.downloadOrLoadPdf(context, doc) { progress ->
-                        coroutineScope.launch(Dispatchers.Main) {
-                            val current = readerState
-                            if (current is PdfReaderUiState.Loading) {
-                                readerState = current.copy(
-                                    status = "Téléchargement du document...",
-                                    progress = progress
-                                )
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastUiUpdateMs >= 150L || kotlin.math.abs(progress - lastUiProgress) >= 0.03f || progress >= 0.99f) {
+                            lastUiUpdateMs = now
+                            lastUiProgress = progress
+                            coroutineScope.launch(Dispatchers.Main) {
+                                val current = readerState
+                                if (current is PdfReaderUiState.Loading) {
+                                    readerState = current.copy(
+                                        status = "Téléchargement du document...",
+                                        progress = progress
+                                    )
+                                }
                             }
                         }
                     }
@@ -361,6 +361,20 @@ fun PdfReaderScreen(
     var offsetY by remember { mutableFloatStateOf(0f) }
 
     var showJumpDialog by remember { mutableStateOf(false) }
+
+    val isCorrectionOverlayActive = correctionMode == CorrectionDisplayMode.OVERLAY_CORRECTION ||
+        (correctionMode == CorrectionDisplayMode.SWITCHED_CORRECTION && initialCorrectionIndex == null)
+
+    BackHandler(
+        enabled = showJumpDialog || showDirectTransformSheet || activeQuiz != null || isCorrectionOverlayActive
+    ) {
+        when {
+            showJumpDialog -> showJumpDialog = false
+            showDirectTransformSheet -> showDirectTransformSheet = false
+            activeQuiz != null -> activeQuiz = null
+            isCorrectionOverlayActive -> correctionMode = CorrectionDisplayMode.SUBJECT_ONLY
+        }
+    }
 
     val readyState = readerState as? PdfReaderUiState.Ready
     val totalPages = readyState?.pageCount ?: 0

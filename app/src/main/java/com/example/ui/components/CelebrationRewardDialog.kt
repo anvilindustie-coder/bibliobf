@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -225,14 +226,21 @@ fun CelebrationRewardDialog(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = when (data.type) {
-                                    RewardPopupType.STREAK -> "🔥"
-                                    RewardPopupType.BADGE_UNLOCKED -> "🏆"
-                                    RewardPopupType.CAURIS_MONETIZATION -> "🐚"
-                                    RewardPopupType.HOMEWORK_REMINDER -> "📝"
+                            Icon(
+                                imageVector = when (data.type) {
+                                    RewardPopupType.STREAK -> Icons.Filled.LocalFireDepartment
+                                    RewardPopupType.BADGE_UNLOCKED -> Icons.Filled.EmojiEvents
+                                    RewardPopupType.CAURIS_MONETIZATION -> Icons.Filled.MonetizationOn
+                                    RewardPopupType.HOMEWORK_REMINDER -> Icons.Filled.EditNote
                                 },
-                                fontSize = 48.sp
+                                contentDescription = null,
+                                tint = when (data.type) {
+                                    RewardPopupType.STREAK -> Color(0xFFEA580C)
+                                    RewardPopupType.BADGE_UNLOCKED -> Color(0xFFD97706)
+                                    RewardPopupType.CAURIS_MONETIZATION -> Color(0xFF059669)
+                                    RewardPopupType.HOMEWORK_REMINDER -> Color(0xFF2563EB)
+                                },
+                                modifier = Modifier.size(44.dp)
                             )
                         }
 
@@ -260,7 +268,7 @@ fun CelebrationRewardDialog(
 
                         Spacer(modifier = Modifier.height(20.dp))
 
-                        // Pilule de récompense vive (ex: ⚡ +10 XP ou 🐚 +50 Cauris)
+                        // Pilule de récompense vive
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = when (data.type) {
@@ -284,6 +292,22 @@ fun CelebrationRewardDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Icon(
+                                    imageVector = when (data.type) {
+                                        RewardPopupType.STREAK -> Icons.Filled.Bolt
+                                        RewardPopupType.BADGE_UNLOCKED -> Icons.Filled.EmojiEvents
+                                        RewardPopupType.CAURIS_MONETIZATION -> Icons.Filled.Stars
+                                        RewardPopupType.HOMEWORK_REMINDER -> Icons.Filled.Schedule
+                                    },
+                                    contentDescription = null,
+                                    tint = when (data.type) {
+                                        RewardPopupType.STREAK -> Color(0xFFEA580C)
+                                        RewardPopupType.BADGE_UNLOCKED -> Color(0xFFD97706)
+                                        RewardPopupType.CAURIS_MONETIZATION -> Color(0xFF059669)
+                                        RewardPopupType.HOMEWORK_REMINDER -> Color(0xFF2563EB)
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Text(
                                     text = data.rewardPillText,
                                     fontSize = 16.sp,
@@ -356,7 +380,10 @@ fun CelebrationRewardDialog(
                                     text = data.buttonText,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
@@ -389,8 +416,8 @@ fun CelebrationRewardDialog(
                 type = RewardPopupType.STREAK,
                 title = "Série d'Études Active !",
                 subtitle = "Félicitations pour votre assiduité quotidienne dans vos révisions !",
-                rewardPillText = "⚡ +10 XP",
-                bannerTitle = "🔥 Flamme Quotidienne Allumée",
+                rewardPillText = "+10 XP",
+                bannerTitle = "Flamme Quotidienne Allumée",
                 bannerMessage = "Votre série progresse chaque jour sur BiblioBF",
                 buttonText = "Continuer",
                 onAction = onAction
@@ -399,8 +426,8 @@ fun CelebrationRewardDialog(
                 type = RewardPopupType.BADGE_UNLOCKED,
                 title = "Nouveau Badge Débloqué !",
                 subtitle = "Vos efforts ont porté leurs fruits. Vous remportez un nouveau titre d'excellence.",
-                rewardPillText = "🏆 Badge Obtenu",
-                bannerTitle = "🏅 Félicitations !",
+                rewardPillText = "Badge Obtenu",
+                bannerTitle = "Félicitations !",
                 bannerMessage = "Consultez votre profil pour voir vos réussites",
                 buttonText = "Super !",
                 onAction = onAction
@@ -409,8 +436,8 @@ fun CelebrationRewardDialog(
                 type = RewardPopupType.CAURIS_MONETIZATION,
                 title = "Gagnez des Cauris en Argent !",
                 subtitle = "Téléversez vos anciens devoirs et fiches d'exercices. Chaque document validé vous rapporte 50 Cauris échangeables contre du cash !",
-                rewardPillText = "🐚 +50 Cauris",
-                bannerTitle = "💰 Monétisation Solidaire",
+                rewardPillText = "+50 Cauris",
+                bannerTitle = "Monétisation Solidaire",
                 bannerMessage = "Aidez vos camarades et recevez de l'argent réel",
                 buttonText = "Partager un document",
                 onAction = onAction
@@ -419,8 +446,8 @@ fun CelebrationRewardDialog(
                 type = RewardPopupType.HOMEWORK_REMINDER,
                 title = "Devoirs à Rendre Bientôt !",
                 subtitle = "Deux devoirs officiels et sujets trimestriels pour votre classe arrivent à échéance dans 48h.",
-                rewardPillText = "⏰ 2 devoirs",
-                bannerTitle = "⏰ 2 devoirs expirent bientôt",
+                rewardPillText = "2 devoirs",
+                bannerTitle = "2 devoirs expirent bientôt",
                 bannerMessage = "Ne tardez pas pour réviser avant la fin de semaine",
                 buttonText = "Consulter les devoirs",
                 onAction = onAction

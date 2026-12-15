@@ -31,14 +31,14 @@ class SmartNotificationWorker(
                 val constraints = Constraints.Builder().build()
 
                 val workRequest = PeriodicWorkRequestBuilder<SmartNotificationWorker>(30, TimeUnit.MINUTES)
-                    .setInitialDelay(30, TimeUnit.MINUTES)
+                    .setInitialDelay(15, TimeUnit.MINUTES)
                     .setConstraints(constraints)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                     .build()
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     workRequest
                 )
                 NotificationAlarmScheduler.scheduleNextAlarm(context)

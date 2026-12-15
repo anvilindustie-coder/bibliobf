@@ -2,6 +2,7 @@ package com.example.ui.screens.detail
 
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -105,6 +106,7 @@ fun DocumentDetailScreen(
     var isOpeningOrDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingReadAfterDownload by remember(docId) { mutableStateOf(false) }
     val parsedCorrections = remember(document?.correctionsJson) {
         CorrectionJsonHelper.parseCorrections(document?.correctionsJson)
     }
@@ -191,6 +193,40 @@ fun DocumentDetailScreen(
         ExternalPdfLauncher.isScannedDocument(document)
     }
 
+    // Automatically open internal reader once download-before-read completes
+    LaunchedEffect(downloadStatus, pendingReadAfterDownload, document?.id) {
+        if (!pendingReadAfterDownload) return@LaunchedEffect
+        val doc = document ?: return@LaunchedEffect
+        when (downloadStatus) {
+            is DownloadStatus.Completed -> {
+                pendingReadAfterDownload = false
+                try {
+                    repository.recordReadingSession(userId, doc.id, 1, doc.pageCount)
+                } catch (_: Exception) {}
+                onNavigateToReader(doc.id, 1)
+            }
+            is DownloadStatus.Failed -> {
+                pendingReadAfterDownload = false
+                snackbarHostState.showSnackbar(downloadStatus.message)
+            }
+            else -> Unit
+        }
+    }
+
+    BackHandler(enabled = pendingReadAfterDownload || isOpeningOrDownloading || showDirectTransformSheet) {
+        when {
+            showDirectTransformSheet -> showDirectTransformSheet = false
+            pendingReadAfterDownload -> {
+                pendingReadAfterDownload = false
+                AppDownloadManager.cancelDownload(context, docId)
+            }
+            isOpeningOrDownloading -> {
+                isOpeningOrDownloading = false
+                downloadProgress = 0f
+            }
+        }
+    }
+
     // Helper: Action to open document in an external reader app (e.g., Adobe Acrobat, Google Drive)
     fun openDocumentExternally(doc: DocumentEntity) {
         ExternalPdfLauncher.openPdfExternally(
@@ -212,14 +248,22 @@ fun DocumentDetailScreen(
         )
     }
 
-    // Helper: Action triggered by "Lire" -> Always opens inside the internal high-performance reader first
+    // Helper: Action triggered by "Lire" -> Download PDF first with progress + speed, then open internal reader
     fun handleReadDocument(doc: DocumentEntity) {
         coroutineScope.launch {
-            try {
-                repository.recordReadingSession(userId, doc.id, 1, doc.pageCount)
-            } catch (_: Exception) {}
+            val readyLocally = withContext(Dispatchers.IO) {
+                isScannedDocument || PdfStorageManager.isPdfCached(context, doc.id)
+            }
+            if (readyLocally) {
+                try {
+                    repository.recordReadingSession(userId, doc.id, 1, doc.pageCount)
+                } catch (_: Exception) {}
+                onNavigateToReader(doc.id, 1)
+            } else {
+                pendingReadAfterDownload = true
+                AppDownloadManager.startDownload(context, userId, doc)
+            }
         }
-        onNavigateToReader(doc.id, 1)
     }
 
     Scaffold(
@@ -318,74 +362,107 @@ fun DocumentDetailScreen(
                     .verticalScroll(rememberScrollState())
                     .testTag("screen_document_detail")
             ) {
-                // 1. PROMINENT BOOK COVER SECTION
-                Box(
+                // 1. HERO HEADER CARD (Cover + Title + Key Badges)
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 14.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (isDark) Color(0xFF1E293B).copy(alpha = 0.72f) else Color.White,
+                    border = BorderStroke(1.dp, if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)),
+                    shadowElevation = 2.dp
                 ) {
-                    Surface(
+                    Column(
                         modifier = Modifier
-                            .width(180.dp)
-                            .height(245.dp)
-                            .shadow(12.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                            .border(
-                                BorderStroke(1.5.dp, if (isDark) Color(0x5538BDF8) else Color(0x330EA5E9)),
-                                RoundedCornerShape(18.dp)
-                            ),
-                        shape = RoundedCornerShape(18.dp),
-                        color = if (isDark) Color(0xFF1E293B) else Color.White
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = if (isDark) {
+                                        listOf(SlateBluePrimary.copy(alpha = 0.14f), Color.Transparent)
+                                    } else {
+                                        listOf(SlateBluePrimary.copy(alpha = 0.08f), Color.Transparent)
+                                    }
+                                )
+                            )
+                            .padding(horizontal = 18.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        PdfCoverView(
-                            document = doc,
-                            modifier = Modifier.fillMaxSize(),
-                            isFavorite = isFavorite,
-                            onToggleFavorite = {
-                                coroutineScope.launch {
-                                    repository.toggleFavorite(userId, docId)
+                        Surface(
+                            modifier = Modifier
+                                .width(156.dp)
+                                .height(216.dp)
+                                .shadow(12.dp, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(
+                                    BorderStroke(1.5.dp, if (isDark) Color(0x5538BDF8) else Color(0x330EA5E9)),
+                                    RoundedCornerShape(16.dp)
+                                ),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isDark) Color(0xFF0F172A) else Color.White
+                        ) {
+                            PdfCoverView(
+                                document = doc,
+                                modifier = Modifier.fillMaxSize(),
+                                isFavorite = isFavorite,
+                                onToggleFavorite = {
+                                    coroutineScope.launch {
+                                        repository.toggleFavorite(userId, docId)
+                                    }
                                 }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = com.example.util.PdfStorageManager.formatDisplayTitle(doc),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 19.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DetailChip(
+                                label = com.example.util.GradeMatcher.formatCompactGradeBadge(doc.gradeLevel),
+                                color = SlateBlueContainer,
+                                textColor = SlateBluePrimary
+                            )
+                            if (doc.subject.isNotBlank()) {
+                                DetailChip(
+                                    label = doc.subject,
+                                    color = if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9),
+                                    textColor = MaterialTheme.colorScheme.onSurface
+                                )
                             }
-                        )
+                            if (doc.pageCount > 0) {
+                                DetailChip(
+                                    label = "${doc.pageCount} p.",
+                                    color = if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9),
+                                    textColor = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                            }
+                            if (doc.fileSizeFormatted.isNotBlank()) {
+                                DetailChip(
+                                    label = doc.fileSizeFormatted,
+                                    color = if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9),
+                                    textColor = if (isDark) DarkTextSecondary else LightTextSecondary
+                                )
+                            }
+                        }
                     }
                 }
 
-                // 2. ESSENTIAL DOCUMENT INFO (Title & Key Student Tags)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = com.example.util.PdfStorageManager.formatDisplayTitle(doc),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Only 2 essential student tags (Classe & Matière)
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        DetailChip(
-                            label = com.example.util.GradeMatcher.formatCompactGradeBadge(doc.gradeLevel),
-                            color = SlateBlueContainer,
-                            textColor = SlateBluePrimary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        DetailChip(label = doc.subject, color = MaterialTheme.colorScheme.surfaceVariant, textColor = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // 3. PRIMARY ACTION BUTTONS (Directly accessible to students)
                 Column(
@@ -394,10 +471,13 @@ fun DocumentDetailScreen(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // MAIN ACTION: "LIRE"
+                    val activeReadingDownload = pendingReadAfterDownload && (downloadStatus is DownloadStatus.Downloading)
+                    val activeReadingStatus = downloadStatus as? DownloadStatus.Downloading
+
+                    // MAIN ACTION: "LIRE" (Downloads first with live progress & speed if needed)
                     Button(
                         onClick = { handleReadDocument(doc) },
-                        enabled = !isOpeningOrDownloading,
+                        enabled = !isOpeningOrDownloading && !pendingReadAfterDownload,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
@@ -405,22 +485,33 @@ fun DocumentDetailScreen(
                             .testTag("btn_read_pdf"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SlateBluePrimary,
-                            disabledContainerColor = SlateBluePrimary.copy(alpha = 0.6f)
+                            disabledContainerColor = SlateBluePrimary.copy(alpha = 0.7f)
                         ),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        if (isOpeningOrDownloading) {
+                        if (isOpeningOrDownloading || pendingReadAfterDownload) {
                             CircularProgressIndicator(
                                 color = Color.White,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
+                            val btnStatusText = when {
+                                activeReadingDownload && activeReadingStatus != null -> {
+                                    val pct = (activeReadingStatus.progress * 100).toInt().coerceIn(0, 100)
+                                    val spd = if (activeReadingStatus.speedKbps > 0) " • ${AppDownloadManager.formatSpeed(activeReadingStatus.speedKbps)}" else ""
+                                    "Téléchargement $pct%$spd"
+                                }
+                                pendingReadAfterDownload -> "Préparation..."
+                                else -> statusMessage ?: "Ouverture..."
+                            }
                             Text(
-                                text = statusMessage ?: "Ouverture...",
-                                fontSize = 15.sp,
+                                text = btnStatusText,
+                                fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         } else {
                             Icon(
@@ -432,7 +523,9 @@ fun DocumentDetailScreen(
                             Text(
                                 text = "Lire",
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -728,14 +821,14 @@ fun DocumentDetailScreen(
                                 ) {
                                     val detailText = when (val s = downloadStatus) {
                                         is DownloadStatus.Downloading -> {
-                                            val mbCur = String.format(java.util.Locale.US, "%.1f", s.bytesDownloaded.toFloat() / (1024 * 1024))
-                                            val mbTot = if (s.totalBytes > 0) String.format(java.util.Locale.US, "%.1f Mo", s.totalBytes.toFloat() / (1024 * 1024)) else doc.fileSizeFormatted
-                                            val speed = if (s.speedKbps > 0) " • ${s.speedKbps} Ko/s" else ""
+                                            val mbCur = AppDownloadManager.formatBytes(s.bytesDownloaded)
+                                            val mbTot = if (s.totalBytes > 0) AppDownloadManager.formatBytes(s.totalBytes) else doc.fileSizeFormatted
+                                            val speed = if (s.speedKbps > 0) " • ${AppDownloadManager.formatSpeed(s.speedKbps)}" else ""
                                             "$mbCur / $mbTot$speed"
                                         }
                                         is DownloadStatus.Paused -> {
-                                            val mbCur = String.format(java.util.Locale.US, "%.1f", s.bytesDownloaded.toFloat() / (1024 * 1024))
-                                            val mbTot = if (s.totalBytes > 0) String.format(java.util.Locale.US, "%.1f Mo", s.totalBytes.toFloat() / (1024 * 1024)) else doc.fileSizeFormatted
+                                            val mbCur = AppDownloadManager.formatBytes(s.bytesDownloaded)
+                                            val mbTot = if (s.totalBytes > 0) AppDownloadManager.formatBytes(s.totalBytes) else doc.fileSizeFormatted
                                             "$mbCur / $mbTot"
                                         }
                                         is DownloadStatus.Failed -> s.message
@@ -786,92 +879,98 @@ fun DocumentDetailScreen(
                         }
                     }
 
-                    // DOWNLOAD FOR OFFLINE BUTTON
-                    OutlinedButton(
-                        onClick = {
-                            coroutineScope.launch {
-                                if (isImageDoc) {
-                                    snackbarHostState.showSnackbar("Document disponible hors ligne.")
-                                } else if (isDownloadedEffective) {
-                                    repository.removeDownload(context, userId, doc.id)
-                                    snackbarHostState.showSnackbar("Document retiré du stockage.")
-                                } else if (isActivelyDownloading) {
-                                    AppDownloadManager.pauseDownload(doc.id)
-                                } else if (isPaused || isFailed) {
-                                    AppDownloadManager.startDownload(context, userId, doc) { success ->
-                                        if (success) {
-                                            coroutineScope.launch {
-                                                snackbarHostState.showSnackbar("Document enregistré hors ligne !")
+                    // DOWNLOAD FOR OFFLINE + ASK EDUCATIONAL TUTOR (Compact 2-column row)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    if (isImageDoc) {
+                                        snackbarHostState.showSnackbar("Document disponible hors ligne.")
+                                    } else if (isDownloadedEffective) {
+                                        repository.removeDownload(context, userId, doc.id)
+                                        snackbarHostState.showSnackbar("Document retiré du stockage.")
+                                    } else if (isActivelyDownloading) {
+                                        AppDownloadManager.pauseDownload(doc.id)
+                                    } else if (isPaused || isFailed) {
+                                        AppDownloadManager.startDownload(context, userId, doc) { success ->
+                                            if (success) {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Document enregistré hors ligne !")
+                                                }
                                             }
                                         }
-                                    }
-                                } else {
-                                    AppDownloadManager.startDownload(context, userId, doc) { success ->
-                                        coroutineScope.launch {
-                                            if (success) {
-                                                snackbarHostState.showSnackbar("Document enregistré hors ligne !")
-                                            } else {
-                                                snackbarHostState.showSnackbar("Erreur de téléchargement.")
+                                    } else {
+                                        AppDownloadManager.startDownload(context, userId, doc) { success ->
+                                            coroutineScope.launch {
+                                                if (success) {
+                                                    snackbarHostState.showSnackbar("Document enregistré hors ligne !")
+                                                } else {
+                                                    snackbarHostState.showSnackbar("Erreur de téléchargement.")
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_download_offline"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary
-                        )
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                isDownloadedEffective -> Icons.Filled.CheckCircle
-                                isActivelyDownloading -> Icons.Filled.Pause
-                                isPaused -> Icons.Filled.PlayArrow
-                                else -> Icons.Filled.CloudDownload
                             },
-                            contentDescription = null,
-                            tint = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = when {
-                                isDownloadedEffective -> "Enregistré"
-                                isActivelyDownloading -> "Pause"
-                                isPaused -> "Reprendre"
-                                else -> "Télécharger"
-                            },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_download_offline"),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary
+                            )
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    isDownloadedEffective -> Icons.Filled.CheckCircle
+                                    isActivelyDownloading -> Icons.Filled.Pause
+                                    isPaused -> Icons.Filled.PlayArrow
+                                    else -> Icons.Filled.CloudDownload
+                                },
+                                contentDescription = null,
+                                tint = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    isDownloadedEffective -> "Enregistré"
+                                    isActivelyDownloading -> "Pause"
+                                    isPaused -> "Reprendre"
+                                    else -> "Télécharger"
+                                },
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                    // ASK EDUCATIONAL TUTOR
-                    FilledTonalButton(
-                        onClick = { onNavigateToAiAssistant(doc.id, "Peux-tu m'expliquer les points clés de ce cours ?") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_ask_ai_for_doc"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Filled.Psychology, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Tuteur",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SlateBluePrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        FilledTonalButton(
+                            onClick = { onNavigateToAiAssistant(doc.id, "Peux-tu m'expliquer les points clés de ce cours ?") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_ask_ai_for_doc"),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Tuteur",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SlateBluePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -1343,14 +1442,14 @@ fun DocumentDetailScreen(
 
                     Text(
                         text = when (selectedRatingDialogStars) {
-                            5 -> "⭐⭐⭐⭐⭐ Excellent !"
-                            4 -> "⭐⭐⭐⭐ Très bon cours"
-                            3 -> "⭐⭐⭐ Bon document"
-                            2 -> "⭐⭐ Moyen"
-                            else -> "⭐ À améliorer"
+                            5 -> "Excellent !"
+                            4 -> "Très bon cours"
+                            3 -> "Bon document"
+                            2 -> "Moyen"
+                            else -> "À améliorer"
                         },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                         color = BibliobfYellow
                     )
                 }
@@ -1378,15 +1477,40 @@ fun DocumentDetailScreen(
         )
     }
 
-    // Circular PDF Download Progress Dialog with real-time percentage
-    if (isOpeningOrDownloading) {
+    // Download Progress Dialog (Download-before-Read OR External Reader) with live % & internet speed
+    if (pendingReadAfterDownload || isOpeningOrDownloading) {
+        val activeDownload = downloadStatus as? DownloadStatus.Downloading
+        val effectiveProgress = when {
+            pendingReadAfterDownload && activeDownload != null -> activeDownload.progress
+            pendingReadAfterDownload -> 0.05f
+            else -> downloadProgress
+        }
+        val effectiveStatusMsg = when {
+            pendingReadAfterDownload && activeDownload?.isResuming == true -> "Reprise du téléchargement..."
+            pendingReadAfterDownload -> "Téléchargement avant lecture..."
+            else -> statusMessage ?: "Téléchargement du document..."
+        }
+        val notice = if (pendingReadAfterDownload) {
+            "Le document s'ouvrira automatiquement dès la fin du téléchargement."
+        } else {
+            "Vous pourrez choisir votre lecteur externe dès la fin du téléchargement."
+        }
         com.example.ui.components.PdfDownloadProgressDialog(
             documentTitle = document?.title ?: "Document PDF",
-            progress = downloadProgress,
-            statusMessage = statusMessage ?: "Téléchargement du document...",
+            progress = effectiveProgress,
+            statusMessage = effectiveStatusMsg,
+            bytesDownloaded = activeDownload?.bytesDownloaded ?: 0L,
+            totalBytes = activeDownload?.totalBytes ?: 0L,
+            speedKbps = activeDownload?.speedKbps ?: 0L,
+            noticeText = notice,
             onCancel = {
-                isOpeningOrDownloading = false
-                downloadProgress = 0f
+                if (pendingReadAfterDownload) {
+                    pendingReadAfterDownload = false
+                    AppDownloadManager.cancelDownload(context, docId)
+                } else {
+                    isOpeningOrDownloading = false
+                    downloadProgress = 0f
+                }
             }
         )
     }

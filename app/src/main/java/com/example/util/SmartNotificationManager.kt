@@ -166,6 +166,33 @@ object SmartNotificationManager {
         }
     }
 
+    private fun getPreviousSessionActiveTime(context: Context, userId: String? = null): Long {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
+            val userPrev = if (!userId.isNullOrBlank()) prefs.getLong("${KEY_PREVIOUS_SESSION_ACTIVE}_$userId", 0L) else 0L
+            if (userPrev > 0L) userPrev else prefs.getLong(KEY_PREVIOUS_SESSION_ACTIVE, 0L)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    fun areSystemNotificationsEnabled(context: Context): Boolean {
+        return try {
+            val mgr = androidx.core.app.NotificationManagerCompat.from(context)
+            if (!mgr.areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun getLastPsychologicalApproach(context: Context): String? {
         return try {
             val prefs = context.getSharedPreferences(PREFS_ACTIVITY, Context.MODE_PRIVATE)
@@ -392,8 +419,14 @@ object SmartNotificationManager {
             val nowMs = System.currentTimeMillis()
             val installTime = getInstallTime(context)
             val lastActiveTime = getLastActiveTime(context)
+            val prevSessionActive = getPreviousSessionActiveTime(context, targetUserId)
             val effectiveLastActive = if (lastActiveTime > 0L) lastActiveTime else installTime
             val inactivityHours = ((nowMs - effectiveLastActive) / (1000f * 3600f)).coerceAtLeast(0f)
+            val absenceBetweenSessionsHours = if (prevSessionActive > 0L) {
+                ((nowMs - prevSessionActive) / (1000f * 3600f)).coerceAtLeast(0f)
+            } else {
+                0f
+            }
 
             // Discover real newly published documents matching user's grade/subjects
             val docWatermark = getAndInitDocWatermark(context)
@@ -437,7 +470,11 @@ object SmartNotificationManager {
                     }
                 }
 
-                if (matchingNewDocs.isEmpty() && inactivityHours < 1.5f) {
+                val isFirstDailyReminder = lastLog == null || ((nowMs - lastLog.sentAt) >= 8L * 3_600_000L)
+                val backgroundQuietOk = !AppForegroundTracker.isInForeground && (inactivityHours >= 0.25f || isFirstDailyReminder)
+                val returningForegroundOk = AppForegroundTracker.isInForeground && (absenceBetweenSessionsHours >= 3.0f || isFirstDailyReminder)
+
+                if (matchingNewDocs.isEmpty() && !backgroundQuietOk && !returningForegroundOk) {
                     return@withContext SmartEvalResult(
                         sent = false,
                         reason = "L'utilisateur était récemment actif."

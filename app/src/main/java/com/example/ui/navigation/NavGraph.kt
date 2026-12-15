@@ -10,11 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.ui.theme.DarkBackground
 import com.example.ui.theme.LightBackground
 import com.example.ui.theme.ThemeState
@@ -64,14 +62,26 @@ fun BibliobfNavGraph(
     val currentUser by authRepository.getCurrentUserFlow().collectAsState(initial = null)
     val sharedUris by com.example.util.SharedImportManager.pendingSharedUris.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var updateInfo by remember { mutableStateOf<com.example.util.AppUpdateInfo?>(null) }
+    val updateInfo by com.example.util.AppUpdateChecker.liveUpdateInfo.collectAsStateWithLifecycle()
+    val pendingAdminPopup by com.example.util.AdminPopupManager.currentPopup.collectAsStateWithLifecycle()
+
     LaunchedEffect(currentUser?.id) {
         try {
-            val info = com.example.util.AppUpdateChecker.checkForUpdate(context)
-            if (info.hasUpdate) {
-                updateInfo = info
-            }
+            com.example.util.AppUpdateChecker.checkForUpdate(context, forceNetwork = true)
         } catch (_: Throwable) {}
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, currentUser?.id) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                com.example.util.AppUpdateChecker.triggerBackgroundCheck(context, forceNetwork = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     // Panneau de vérification et de choix de catégorie avant importation des documents partagés de l'extérieur
@@ -147,21 +157,48 @@ fun BibliobfNavGraph(
             com.example.ui.components.AppUpdateDialog(
                 updateInfo = info,
                 onDismissLater = {
-                    com.example.util.AppUpdateChecker.markUpdatePromptDismissed(context, info.latestVersionCode)
-                    updateInfo = null
+                    com.example.util.AppUpdateChecker.markUpdatePromptDismissed(
+                        context = context,
+                        versionCode = info.latestVersionCode,
+                        updatedAtMillis = info.updatedAtMillis
+                    )
                 },
                 onDismissAfterAction = {
-                    updateInfo = null
+                    com.example.util.AppUpdateChecker.clearActivePrompt()
                 }
             )
         }
     }
 
-    val navBlurRadius by animateDpAsState(
-        targetValue = if (canShowBadgeCelebration || canShowUpdateDialog || sharedUris.isNotEmpty() || showGradePicker) 14.dp else 0.dp,
-        animationSpec = tween(250),
-        label = "nav_modal_blur"
-    )
+    val isAdminRoute = currentRoute == Screen.AdminDashboard.route
+    val canShowAdminPopup = pendingAdminPopup != null &&
+        !isAuthOrOnboardingRoute &&
+        !isAdminRoute &&
+        sharedUris.isEmpty() &&
+        !showGradePicker &&
+        !isHomePopupActive &&
+        !canShowBadgeCelebration &&
+        !canShowUpdateDialog
+
+    if (canShowAdminPopup) {
+        pendingAdminPopup?.let { popup ->
+            com.example.ui.components.AdminBroadcastPopupDialog(
+                popup = popup,
+                onDismiss = {
+                    com.example.util.AdminPopupManager.markDismissed(
+                        context = context,
+                        popupId = popup.id,
+                        userId = currentUser?.id
+                    )
+                },
+                onOpenDocument = { docId ->
+                    navController.navigate(Screen.DocumentDetail.createRoute(docId)) {
+                        launchSingleTop = true
+                    }
+                }
+            )
+        }
+    }
 
     // Direct routing to document when tapped from a smart notification
     val pendingNotifDocId by com.example.util.PendingNotificationManager.pendingDocId.collectAsStateWithLifecycle()
@@ -236,9 +273,7 @@ fun BibliobfNavGraph(
     }
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (navBlurRadius > 0.dp) Modifier.blur(navBlurRadius) else Modifier),
+        modifier = Modifier.fillMaxSize(),
         containerColor = if (ThemeState.isDarkMode) DarkBackground else LightBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
@@ -275,21 +310,25 @@ fun BibliobfNavGraph(
                 composable(Screen.Splash.route) {
                     SplashScreen(
                         onAnimationFinished = {
-                            val targetRoute = if (!authRepository.isLoggedIn()) {
-                                Screen.Welcome.route
-                            } else {
-                                val user = authRepository.getCurrentUserSync()
-                                if (user == null) {
+                            coroutineScope.launch {
+                                val targetRoute = if (!authRepository.isLoggedIn()) {
                                     Screen.Welcome.route
-                                } else if (!user.isProfileCompleted) {
-                                    Screen.ProfileSetup.route
                                 } else {
-                                    Screen.Home.route
+                                    val user = withContext(Dispatchers.IO) {
+                                        authRepository.getCurrentUserSync()
+                                    }
+                                    if (user == null) {
+                                        Screen.Welcome.route
+                                    } else if (!user.isProfileCompleted) {
+                                        Screen.ProfileSetup.route
+                                    } else {
+                                        Screen.Home.route
+                                    }
                                 }
-                            }
-                            navController.navigate(targetRoute) {
-                                popUpTo(Screen.Splash.route) { inclusive = true }
-                                launchSingleTop = true
+                                navController.navigate(targetRoute) {
+                                    popUpTo(Screen.Splash.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
                             }
                         }
                     )
@@ -739,14 +778,31 @@ fun BibliobfNavGraph(
                 // 13. ADMIN DASHBOARD (STRICT ADMIN GUARD)
                 // -------------------------------------------------------------
                 composable(Screen.AdminDashboard.route) {
-                    val syncUser = remember { authRepository.getCurrentUserSync() }
-                    val observedAdminUser by authRepository.getCurrentUserFlow()
-                        .collectAsStateWithLifecycle(initialValue = syncUser)
-                    val isAuthorizedAdmin = observedAdminUser?.role?.equals("ADMIN", ignoreCase = true) == true
+                    var authResolved by remember { mutableStateOf(false) }
+                    var resolvedAdminUser by remember { mutableStateOf<com.example.data.model.UserEntity?>(null) }
 
-                    LaunchedEffect(isAuthorizedAdmin, observedAdminUser?.id) {
-                        if (!isAuthorizedAdmin) {
-                            val fallbackRoute = if (observedAdminUser == null) Screen.Welcome.route else Screen.Home.route
+                    LaunchedEffect(Unit) {
+                        val syncUser = withContext(Dispatchers.IO) {
+                            authRepository.getCurrentUserSync()
+                        }
+                        if (!authResolved) {
+                            resolvedAdminUser = syncUser
+                            authResolved = true
+                        }
+                    }
+
+                    LaunchedEffect(authRepository) {
+                        authRepository.getCurrentUserFlow().collect { user ->
+                            resolvedAdminUser = user
+                            authResolved = true
+                        }
+                    }
+
+                    val isAuthorizedAdmin = resolvedAdminUser?.role?.equals("ADMIN", ignoreCase = true) == true
+
+                    LaunchedEffect(authResolved, isAuthorizedAdmin, resolvedAdminUser?.id) {
+                        if (authResolved && !isAuthorizedAdmin) {
+                            val fallbackRoute = if (resolvedAdminUser == null) Screen.Welcome.route else Screen.Home.route
                             navController.navigate(fallbackRoute) {
                                 popUpTo(Screen.AdminDashboard.route) { inclusive = true }
                                 launchSingleTop = true

@@ -105,8 +105,24 @@ object RealtimeNotificationSyncManager {
             val createdAt = item.optLong("created_at", System.currentTimeMillis())
 
             val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(appContext, createdAt)
+            val isAdminPopup = AdminPopupManager.isAdminPopupCategory(category)
             val targetSaveUserId = userId ?: "device_guest"
             val scopedRowId = "${targetSaveUserId}_$notifId"
+
+            if (isAdminPopup && !isPreInstall && !currentUser?.role.equals("ADMIN", ignoreCase = true)) {
+                AdminPopupManager.enqueueIfNotDismissed(
+                    context = appContext,
+                    popup = AdminBroadcastPopup(
+                        id = notifId,
+                        title = title,
+                        message = message,
+                        style = AdminPopupManager.extractStyle(category),
+                        targetDocId = targetDocId,
+                        createdAt = createdAt
+                    ),
+                    userId = userId
+                )
+            }
 
             val existing = db.notificationDao().getNotificationById(targetSaveUserId, scopedRowId)
                 ?: db.notificationDao().getNotificationById(targetSaveUserId, notifId)
@@ -117,7 +133,7 @@ object RealtimeNotificationSyncManager {
                     title = title,
                     message = message,
                     timestamp = createdAt,
-                    type = category,
+                    type = if (isAdminPopup) AdminPopupManager.extractStyle(category) else category,
                     targetDocId = targetDocId,
                     isRead = isPreInstall
                 )
@@ -130,6 +146,20 @@ object RealtimeNotificationSyncManager {
             if (!alreadyShown) {
                 if (isPreInstall) {
                     NotificationManagerHelper.markNotificationAsShownOnDevice(appContext, notifId)
+                } else if (isAdminPopup) {
+                    if (!AppForegroundTracker.isInForeground) {
+                        NotificationManagerHelper.sendSystemNotification(
+                            context = appContext,
+                            uniqueId = notifId,
+                            title = title,
+                            message = message,
+                            category = AdminPopupManager.extractStyle(category),
+                            targetDocId = targetDocId
+                        )
+                    } else {
+                        NotificationManagerHelper.markNotificationAsShownOnDevice(appContext, notifId)
+                    }
+                    delivered++
                 } else {
                     NotificationManagerHelper.deliverNotification(
                         context = appContext,

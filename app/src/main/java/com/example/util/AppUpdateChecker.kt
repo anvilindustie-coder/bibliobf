@@ -6,10 +6,17 @@ import android.net.Uri
 import android.util.Log
 import com.example.BuildConfig
 import com.example.R
-import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,7 +35,8 @@ data class AppUpdateInfo(
     val latestVersionCode: Int,
     val latestVersionName: String,
     val releaseNotes: String,
-    val playStoreUrl: String
+    val playStoreUrl: String,
+    val updatedAtMillis: Long = 0L
 )
 
 object AppUpdateChecker {
@@ -38,7 +46,19 @@ object AppUpdateChecker {
     private const val PREFS_NAME = "bibliobf_app_updates"
     private const val KEY_DISMISSED_VERSION = "dismissed_version_code"
     private const val KEY_DISMISSED_AT = "dismissed_at_ms"
+    private const val KEY_DISMISSED_UPDATED_AT = "dismissed_updated_at_ms"
     private const val DISMISS_COOLDOWN_MS = 12 * 60 * 60 * 1000L // 12 heures
+
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _liveUpdateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val liveUpdateInfo: StateFlow<AppUpdateInfo?> = _liveUpdateInfo.asStateFlow()
+
+    @Volatile
+    private var realtimeListener: ListenerRegistration? = null
+
+    @Volatile
+    private var lastCheckAttemptMs: Long = 0L
 
     private val restClient by lazy {
         OkHttpClient.Builder()
@@ -64,9 +84,15 @@ object AppUpdateChecker {
         currentCode: Int,
         dismissedVersionCode: Int,
         dismissedAtMillis: Long,
-        nowMillis: Long
+        nowMillis: Long,
+        remoteUpdatedAtMillis: Long = 0L,
+        dismissedUpdatedAtMillis: Long = 0L
     ): Boolean {
         if (remoteCode <= currentCode) return false
+        // If admin explicitly republished/updated the version notice after the user dismissed it, prompt again
+        if (remoteUpdatedAtMillis > 0L && remoteUpdatedAtMillis > dismissedUpdatedAtMillis) {
+            return true
+        }
         if (dismissedVersionCode >= remoteCode && (nowMillis - dismissedAtMillis) < DISMISS_COOLDOWN_MS) {
             return false
         }
@@ -75,11 +101,12 @@ object AppUpdateChecker {
 
     private fun resolveFirestore(context: Context): FirebaseFirestore? {
         return try {
+            ensureFirebaseApp(context)
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
                 ""
-            }
+            }.ifBlank { "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53" }
             if (dbId.isNotBlank()) {
                 FirebaseFirestore.getInstance(dbId)
             } else {
@@ -96,8 +123,8 @@ object AppUpdateChecker {
             val app = ensureFirebaseApp(context)
             val projectId = app?.options?.projectId?.trim()?.takeIf { it.isNotBlank() }
                 ?: FIREBASE_FALLBACK_PROJECT_ID
-            val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
-                ?: FIREBASE_FALLBACK_API_KEY
+            val apiKey = resolveFirebaseWebApiKey(context)
+            if (apiKey.isBlank()) return null
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
@@ -105,18 +132,18 @@ object AppUpdateChecker {
             }.ifBlank { "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53" }
             Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            Triple(
-                FIREBASE_FALLBACK_PROJECT_ID,
-                FIREBASE_FALLBACK_API_KEY,
-                "ai-studio-android-bibliobf-a83d9e6e-2b19-4d42-b4e8-4f90d8f25d53"
-            )
+            null
         }
     }
 
     private fun executeRestGet(endpoint: String): String? {
-        for (client in listOf(restClient, restHttp11Client)) {
+        for (client in listOf(restHttp11Client, restClient)) {
             try {
-                val req = Request.Builder().url(endpoint).get().build()
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         return resp.body?.string()
@@ -132,6 +159,7 @@ object AppUpdateChecker {
                 readTimeout = 10_000
                 useCaches = false
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
             }
             val code = conn.responseCode
             val body = if (code in 200..299) conn.inputStream?.bufferedReader()?.use { it.readText() } else null
@@ -160,13 +188,17 @@ object AppUpdateChecker {
                 ?.takeIf { it.isNotBlank() } ?: "Nouvelles améliorations et corrections."
             val url = fields.optJSONObject("playStoreUrl")?.optString("stringValue")
                 ?.takeIf { it.isNotBlank() } ?: "https://play.google.com/store/apps/details?id=${context.packageName}"
+            val updatedAt = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull()
+                ?: fields.optJSONObject("updatedAt")?.optLong("integerValue", 0L)
+                ?: 0L
 
             AppUpdateInfo(
                 hasUpdate = remoteCode > BuildConfig.VERSION_CODE,
                 latestVersionCode = remoteCode,
                 latestVersionName = remoteName,
                 releaseNotes = notes,
-                playStoreUrl = url
+                playStoreUrl = url,
+                updatedAtMillis = updatedAt
             )
         } catch (e: Throwable) {
             Log.w(TAG, "REST parse warning: ${e.message}")
@@ -174,51 +206,47 @@ object AppUpdateChecker {
         }
     }
 
-    suspend fun checkForUpdate(context: Context): AppUpdateInfo = withContext(Dispatchers.IO) {
+    private suspend fun fetchViaSdkServer(context: Context): AppUpdateInfo? {
         val defaultUrl = "https://play.google.com/store/apps/details?id=${context.packageName}"
-        val defaultInfo = AppUpdateInfo(
-            hasUpdate = false,
-            latestVersionCode = BuildConfig.VERSION_CODE,
-            latestVersionName = BuildConfig.VERSION_NAME,
-            releaseNotes = "",
-            playStoreUrl = defaultUrl
-        )
-        if (!NetworkHelper.isOnline(context)) return@withContext defaultInfo
-
-        var fetched: AppUpdateInfo? = null
-        try {
-            val db = resolveFirestore(context)
-            val snapshot = if (db != null) {
-                withTimeoutOrNull(4_500L) {
-                    db.collection(COLLECTION_META).document(DOCUMENT_VERSION).get().await()
-                }
-            } else null
-
+        return try {
+            val db = resolveFirestore(context) ?: return null
+            val snapshot = withTimeoutOrNull(4_500L) {
+                db.collection(COLLECTION_META).document(DOCUMENT_VERSION)
+                    .get(Source.SERVER)
+                    .await()
+            }
             if (snapshot != null && snapshot.exists()) {
                 val remoteCode = (snapshot.get("latestVersionCode") as? Number)?.toInt()
-                    ?: BuildConfig.VERSION_CODE
+                    ?: return null
                 val remoteName = snapshot.getString("latestVersionName")?.takeIf { it.isNotBlank() }
                     ?: "1.0.$remoteCode"
                 val notes = snapshot.getString("releaseNotes")?.takeIf { it.isNotBlank() }
                     ?: "Nouvelles améliorations et corrections."
                 val url = snapshot.getString("playStoreUrl")?.takeIf { it.isNotBlank() }
                     ?: defaultUrl
+                val updatedAt = (snapshot.get("updatedAt") as? Number)?.toLong() ?: 0L
 
-                fetched = AppUpdateInfo(
+                AppUpdateInfo(
                     hasUpdate = remoteCode > BuildConfig.VERSION_CODE,
                     latestVersionCode = remoteCode,
                     latestVersionName = remoteName,
                     releaseNotes = notes,
-                    playStoreUrl = url
+                    playStoreUrl = url,
+                    updatedAtMillis = updatedAt
                 )
+            } else {
+                null
             }
         } catch (e: Throwable) {
-            Log.w(TAG, "Firestore update check warning: ${e.message}")
+            Log.w(TAG, "Firestore SERVER update check warning: ${e.message}")
+            null
         }
+    }
 
-        val resolved = fetched ?: fetchViaRest(context) ?: return@withContext defaultInfo
-        if (!resolved.hasUpdate) {
-            return@withContext resolved.copy(hasUpdate = false)
+    private fun evaluateAndPublish(context: Context, resolved: AppUpdateInfo): AppUpdateInfo {
+        if (!resolved.hasUpdate || resolved.latestVersionCode <= BuildConfig.VERSION_CODE) {
+            _liveUpdateInfo.value = null
+            return resolved.copy(hasUpdate = false)
         }
 
         // Send at most ONE unobtrusive system notification for this newer version
@@ -236,22 +264,125 @@ object AppUpdateChecker {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val dismissedVersion = prefs.getInt(KEY_DISMISSED_VERSION, 0)
         val dismissedAt = prefs.getLong(KEY_DISMISSED_AT, 0L)
+        val dismissedUpdatedAt = prefs.getLong(KEY_DISMISSED_UPDATED_AT, 0L)
         val shouldShowDialog = evaluateShouldPrompt(
             remoteCode = resolved.latestVersionCode,
             currentCode = BuildConfig.VERSION_CODE,
             dismissedVersionCode = dismissedVersion,
             dismissedAtMillis = dismissedAt,
-            nowMillis = System.currentTimeMillis()
+            nowMillis = System.currentTimeMillis(),
+            remoteUpdatedAtMillis = resolved.updatedAtMillis,
+            dismissedUpdatedAtMillis = dismissedUpdatedAt
         )
 
-        resolved.copy(hasUpdate = shouldShowDialog)
+        val finalInfo = resolved.copy(hasUpdate = shouldShowDialog)
+        _liveUpdateInfo.value = if (shouldShowDialog) finalInfo else null
+        return finalInfo
     }
 
-    fun markUpdatePromptDismissed(context: Context, versionCode: Int) {
+    fun startRealtimeListener(context: Context) {
+        if (realtimeListener != null) return
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            val db = resolveFirestore(appCtx) ?: return
+            realtimeListener = db.collection(COLLECTION_META).document(DOCUMENT_VERSION)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                    // Ignore stale local-only cache emits on startup; wait for server-synced or live update
+                    if (snapshot.metadata.isFromCache) return@addSnapshotListener
+                    val remoteCode = (snapshot.get("latestVersionCode") as? Number)?.toInt() ?: return@addSnapshotListener
+                    val defaultUrl = "https://play.google.com/store/apps/details?id=${appCtx.packageName}"
+                    val remoteName = snapshot.getString("latestVersionName")?.takeIf { it.isNotBlank() }
+                        ?: "1.0.$remoteCode"
+                    val notes = snapshot.getString("releaseNotes")?.takeIf { it.isNotBlank() }
+                        ?: "Nouvelles améliorations et corrections."
+                    val url = snapshot.getString("playStoreUrl")?.takeIf { it.isNotBlank() }
+                        ?: defaultUrl
+                    val updatedAt = (snapshot.get("updatedAt") as? Number)?.toLong() ?: 0L
+
+                    val resolved = AppUpdateInfo(
+                        hasUpdate = remoteCode > BuildConfig.VERSION_CODE,
+                        latestVersionCode = remoteCode,
+                        latestVersionName = remoteName,
+                        releaseNotes = notes,
+                        playStoreUrl = url,
+                        updatedAtMillis = updatedAt
+                    )
+                    evaluateAndPublish(appCtx, resolved)
+                }
+        }.onFailure { e ->
+            Log.d(TAG, "Realtime update listener deferred: ${e.message}")
+        }
+    }
+
+    suspend fun fetchPublishedVersionStatus(context: Context): AppUpdateInfo? = withContext(Dispatchers.IO) {
+        if (!NetworkHelper.isOnline(context)) return@withContext null
+        fetchViaRest(context) ?: fetchViaSdkServer(context)
+    }
+
+    suspend fun checkForUpdate(context: Context, forceNetwork: Boolean = false): AppUpdateInfo = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext ?: context
+        startRealtimeListener(appCtx)
+        val defaultUrl = "https://play.google.com/store/apps/details?id=${appCtx.packageName}"
+        val defaultInfo = AppUpdateInfo(
+            hasUpdate = false,
+            latestVersionCode = BuildConfig.VERSION_CODE,
+            latestVersionName = BuildConfig.VERSION_NAME,
+            releaseNotes = "",
+            playStoreUrl = defaultUrl
+        )
+        if (!NetworkHelper.isOnline(appCtx)) return@withContext defaultInfo
+
+        val now = System.currentTimeMillis()
+        if (!forceNetwork && (now - lastCheckAttemptMs) < 15_000L && _liveUpdateInfo.value != null) {
+            return@withContext _liveUpdateInfo.value ?: defaultInfo
+        }
+        lastCheckAttemptMs = now
+
+        // Prefer direct Firestore REST first (never serves stale SQLite cache and avoids VPN/gRPC hangs),
+        // then fall back to Firestore SDK with Source.SERVER.
+        val resolved = fetchViaRest(appCtx) ?: fetchViaSdkServer(appCtx) ?: return@withContext defaultInfo
+        evaluateAndPublish(appCtx, resolved)
+    }
+
+    fun triggerBackgroundCheck(context: Context, forceNetwork: Boolean = false) {
+        val appCtx = context.applicationContext ?: context
+        backgroundScope.launch {
+            runCatching { checkForUpdate(appCtx, forceNetwork = forceNetwork) }
+        }
+    }
+
+    fun markUpdatePromptDismissed(context: Context, versionCode: Int, updatedAtMillis: Long = 0L) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putInt(KEY_DISMISSED_VERSION, versionCode)
             .putLong(KEY_DISMISSED_AT, System.currentTimeMillis())
+            .putLong(KEY_DISMISSED_UPDATED_AT, updatedAtMillis)
             .apply()
+        _liveUpdateInfo.value = null
+    }
+
+    fun clearActivePrompt() {
+        _liveUpdateInfo.value = null
+    }
+
+    private fun parseFirestoreRestError(rawBody: String?, httpCode: Int): String {
+        if (!rawBody.isNullOrBlank()) {
+            try {
+                val errObj = JSONObject(rawBody).optJSONObject("error")
+                val msg = errObj?.optString("message")?.trim().orEmpty()
+                val status = errObj?.optString("status")?.trim().orEmpty()
+                if (status == "PERMISSION_DENIED" || httpCode == 403) {
+                    return "Accès refusé par Firestore (règles de sécurité à déployer)."
+                }
+                if (msg.isNotBlank()) return "Erreur serveur ($httpCode) : $msg"
+            } catch (_: Throwable) {
+            }
+        }
+        return if (httpCode == 403) {
+            "Accès refusé par Firestore (403). Vérifiez le déploiement des règles."
+        } else {
+            "Erreur serveur HTTP $httpCode lors de la publication."
+        }
     }
 
     suspend fun publishPlayStoreVersion(
@@ -268,6 +399,67 @@ object AppUpdateChecker {
         val playUrl = "https://play.google.com/store/apps/details?id=${context.packageName}"
         val now = System.currentTimeMillis()
 
+        // 1. Direct REST PATCH first so success guarantees immediate server commit (no local offline queue illusion)
+        var restServerError: String? = null
+        val cfg = resolveRestConfig(context)
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOCUMENT_VERSION?key=$apiKey"
+            val fields = JSONObject()
+                .put("latestVersionCode", JSONObject().put("integerValue", latestVersionCode.toString()))
+                .put("latestVersionName", JSONObject().put("stringValue", cleanName))
+                .put("releaseNotes", JSONObject().put("stringValue", cleanNotes))
+                .put("playStoreUrl", JSONObject().put("stringValue", playUrl))
+                .put("updatedAt", JSONObject().put("integerValue", now.toString()))
+            val body = JSONObject().put("fields", fields).toString()
+
+            for (client in listOf(restHttp11Client, restClient)) {
+                try {
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val respBody = resp.body?.string()
+                        if (resp.isSuccessful) {
+                            return@withContext Result.success(Unit)
+                        } else if (resp.code in 400..499) {
+                            restServerError = parseFirestoreRestError(respBody, resp.code)
+                            Log.w(TAG, "REST publish rejected (${resp.code}): $respBody")
+                        }
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "REST publish transport warning: ${e.message}")
+                }
+            }
+            if (restServerError == null) {
+                try {
+                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                        connectTimeout = 10_000
+                        readTimeout = 12_000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    }
+                    val code = conn.responseCode
+                    val errText = if (code !in 200..299) conn.errorStream?.bufferedReader()?.use { it.readText() } else null
+                    conn.disconnect()
+                    if (code in 200..299) return@withContext Result.success(Unit)
+                    if (code in 400..499) {
+                        restServerError = parseFirestoreRestError(errText, code)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        if (restServerError != null) {
+            return@withContext Result.failure(Exception(restServerError))
+        }
+
+        // 2. Fallback to Firestore SDK
         val data = mapOf(
             "latestVersionCode" to latestVersionCode,
             "latestVersionName" to cleanName,
@@ -275,11 +467,10 @@ object AppUpdateChecker {
             "playStoreUrl" to playUrl,
             "updatedAt" to now
         )
-
         try {
             val db = resolveFirestore(context)
             val ok = if (db != null) {
-                withTimeoutOrNull(5_000L) {
+                withTimeoutOrNull(6_000L) {
                     db.collection(COLLECTION_META).document(DOCUMENT_VERSION)
                         .set(data, SetOptions.merge())
                         .await()
@@ -289,49 +480,10 @@ object AppUpdateChecker {
             if (ok) return@withContext Result.success(Unit)
         } catch (e: Throwable) {
             Log.w(TAG, "SDK publish version warning: ${e.message}")
+            return@withContext Result.failure(Exception("Erreur Firestore : ${e.message ?: "échec d'enregistrement"}"))
         }
 
-        // REST fallback
-        val (projectId, apiKey, dbId) = resolveRestConfig(context)
-            ?: return@withContext Result.failure(Exception("Aucune connexion Internet."))
-        val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOCUMENT_VERSION?key=$apiKey"
-        val fields = JSONObject()
-            .put("latestVersionCode", JSONObject().put("integerValue", latestVersionCode.toString()))
-            .put("latestVersionName", JSONObject().put("stringValue", cleanName))
-            .put("releaseNotes", JSONObject().put("stringValue", cleanNotes))
-            .put("playStoreUrl", JSONObject().put("stringValue", playUrl))
-            .put("updatedAt", JSONObject().put("integerValue", now.toString()))
-        val body = JSONObject().put("fields", fields).toString()
-
-        for (client in listOf(restClient, restHttp11Client)) {
-            try {
-                val req = Request.Builder()
-                    .url(endpoint)
-                    .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) return@withContext Result.success(Unit)
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        try {
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("X-HTTP-Method-Override", "PATCH")
-                connectTimeout = 10_000
-                readTimeout = 12_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) return@withContext Result.success(Unit)
-        } catch (_: Throwable) {
-        }
-
-        Result.failure(Exception("Aucune connexion Internet. Veuillez réessayer."))
+        Result.failure(Exception("Impossible de joindre le serveur Firestore. Vérifiez votre connexion."))
     }
 
     fun openPlayStore(context: Context, url: String) {

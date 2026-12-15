@@ -2047,84 +2047,84 @@ internal fun calculateContextualSuggestions(
         val pools = when {
             isTechOrPro -> listOf(
                 listOf(
-                    "📂 Trouve-moi des documents de $userGrade",
-                    "💡 Donne-moi des astuces pour réussir en TP et en atelier",
-                    "⚡ Calculer P = U × I et rendement électrique",
-                    "📏 Règles du cartouche et dessin technique",
-                    "📊 Bilan, TVA et comptabilité analytique",
-                    "🎯 Conseils pour réussir l'examen du $examLabel"
+                    "Trouve-moi des documents de $userGrade",
+                    "Donne-moi des astuces pour réussir en TP et en atelier",
+                    "Calculer P = U × I et rendement électrique",
+                    "Règles du cartouche et dessin technique",
+                    "Bilan, TVA et comptabilité analytique",
+                    "Conseils pour réussir l'examen du $examLabel"
                 ),
                 listOf(
-                    "🔧 Résoudre un exercice d'électrotechnique / atelier",
-                    "📐 Trigonométrie et géométrie appliquées aux chantiers",
-                    "💼 Rédiger un rapport de stage ou lettre pro",
-                    "🔌 Lois de Kirchhoff et circuits série / parallèle",
-                    "📅 Créer mon planning de révision $examLabel"
+                    "Résoudre un exercice d'électrotechnique / atelier",
+                    "Trigonométrie et géométrie appliquées aux chantiers",
+                    "Rédiger un rapport de stage ou lettre pro",
+                    "Lois de Kirchhoff et circuits série / parallèle",
+                    "Créer mon planning de révision $examLabel"
                 ),
                 listOf(
-                    "⚙️ Calcul de couple, vitesse et puissance mécanique",
-                    "📄 Comprendre un dossier technique pas à pas",
-                    "🇬🇧 Vocabulaire technique essentiel en anglais",
-                    "🧮 Équations et proportionnalité appliquée",
-                    "🎯 Gérer son temps aux épreuves pratiques"
+                    "Calcul de couple, vitesse et puissance mécanique",
+                    "Comprendre un dossier technique pas à pas",
+                    "Vocabulaire technique essentiel en anglais",
+                    "Équations et proportionnalité appliquée",
+                    "Gérer son temps aux épreuves pratiques"
                 )
             )
             isBtsOrHigher -> listOf(
                 listOf(
-                    "📂 Documents et annales pour $userGrade",
-                    "💡 Astuces de révision et mémorisation efficace",
-                    "📊 Méthodologie de l'étude de cas ($examLabel)",
-                    "📝 Structurer un rapport de stage / mémoire",
-                    "🎯 Stratégie de révision pour les partiels"
+                    "Documents et annales pour $userGrade",
+                    "Astuces de révision et mémorisation efficace",
+                    "Méthodologie de l'étude de cas ($examLabel)",
+                    "Structurer un rapport de stage / mémoire",
+                    "Stratégie de révision pour les partiels"
                 ),
                 listOf(
-                    "📈 Analyse quantitative et statistiques appliquées",
-                    "💼 Préparer la soutenance orale efficacement",
-                    "🇬🇧 Rédaction professionnelle en anglais",
-                    "📅 Planning de révisions intensives"
+                    "Analyse quantitative et statistiques appliquées",
+                    "Préparer la soutenance orale efficacement",
+                    "Rédaction professionnelle en anglais",
+                    "Planning de révisions intensives"
                 )
             )
             isTeacher -> listOf(
                 listOf(
-                    "📝 Générer une fiche de cours structurée",
-                    "🧪 Créer un QCM d'évaluation pour ma classe",
-                    "📂 Chercher des annales dans la bibliothèque",
-                    "💡 Suggère des astuces méthodologiques de l'app",
-                    "🎯 Idées d'activités pédagogiques en classe"
+                    "Générer une fiche de cours structurée",
+                    "Créer un QCM d'évaluation pour ma classe",
+                    "Chercher des annales dans la bibliothèque",
+                    "Suggère des astuces méthodologiques de l'app",
+                    "Idées d'activités pédagogiques en classe"
                 )
             )
             isCollege -> listOf(
                 listOf(
-                    "📂 Trouve-moi des documents de $userGrade",
-                    "💡 Donne-moi des astuces de l'application pour bien réviser",
-                    if (gLower.contains("3e") || gLower.contains("4e")) "📐 Expliquer le théorème de Thalès & Pythagore" else "📐 Maîtriser fractions, angles et périmètres",
-                    "🧪 Comprendre les bases de Physique-Chimie",
-                    "✍️ Rédiger une rédaction claire et sans fautes",
-                    if (gLower.contains("3e")) "🎯 Conseils pour réussir le BEPC" else "🎯 Méthode pour réussir mes compositions"
+                    "Trouve-moi des documents de $userGrade",
+                    "Donne-moi des astuces de l'application pour bien réviser",
+                    if (gLower.contains("3e") || gLower.contains("4e")) "Expliquer le théorème de Thalès & Pythagore" else "Maîtriser fractions, angles et périmètres",
+                    "Comprendre les bases de Physique-Chimie",
+                    "Rédiger une rédaction claire et sans fautes",
+                    if (gLower.contains("3e")) "Conseils pour réussir le BEPC" else "Méthode pour réussir mes compositions"
                 ),
                 listOf(
-                    "🌿 Découvrir l'organisation de la cellule (SVT)",
-                    "⚡ Circuit électrique simple et intensité",
-                    "🔢 Résoudre une équation du 1er degré pas à pas",
-                    "🌍 Relief, climat et hydrographie du Burkina",
-                    "📅 Organiser mon planning de devoirs"
+                    "Découvrir l'organisation de la cellule (SVT)",
+                    "Circuit électrique simple et intensité",
+                    "Résoudre une équation du 1er degré pas à pas",
+                    "Relief, climat et hydrographie du Burkina",
+                    "Organiser mon planning de devoirs"
                 )
             )
             else -> listOf( // Lycée Général (2nde, 1ère, Terminale)
                 listOf(
-                    "📂 Trouve-moi des documents de $userGrade",
-                    "💡 Quelles astuces de l'app pour mieux mémoriser ?",
-                    "📈 Dérivées, limites et étude de fonction",
-                    "🧪 Équilibrer une réaction chimique et bilan molaire",
-                    "📝 Méthode de la dissertation / commentaire",
-                    "🎯 Conseils pour viser une mention au BAC"
+                    "Trouve-moi des documents de $userGrade",
+                    "Quelles astuces de l'app pour mieux mémoriser ?",
+                    "Dérivées, limites et étude de fonction",
+                    "Équilibrer une réaction chimique et bilan molaire",
+                    "Méthode de la dissertation / commentaire",
+                    "Conseils pour viser une mention au BAC"
                 ),
                 listOf(
-                    "🧬 Comprendre la génétique et l'ADN (SVT)",
-                    "🚀 Appliquer les lois de Newton pas à pas",
-                    "🔢 Calculer des probabilités et suites numériques",
-                    "🌍 Enjeux contemporains et géographie du Burkina",
-                    "📅 Planning efficace jusqu'au Baccalauréat"
+                    "Comprendre la génétique et l'ADN (SVT)",
+                    "Appliquer les lois de Newton pas à pas",
+                    "Calculer des probabilités et suites numériques",
+                    "Enjeux contemporains et géographie du Burkina",
+                    "Planning efficace jusqu'au Baccalauréat"
                 )
             )
         }
@@ -2141,15 +2141,15 @@ internal fun calculateContextualSuggestions(
         recentText.contains("dérivé") || recentText.contains("probab") || recentText.contains("géométrie") -> {
             if (variant == 0) {
                 listOf(
-                    "💡 Donne-moi un exemple résolu pas à pas",
-                    "📝 Propose-moi un exercice d'entraînement",
-                    "🎯 Quel piège éviter sur ce chapitre ($examLabel) ?"
+                    "Donne-moi un exemple résolu pas à pas",
+                    "Propose-moi un exercice d'entraînement",
+                    "Quel piège éviter sur ce chapitre ($examLabel) ?"
                 )
             } else {
                 listOf(
-                    "📐 Quelles sont les formules indispensables ?",
-                    "🔍 Peux-tu réexpliquer cette étape plus simplement ?",
-                    "✏️ Comment vérifier mon résultat facilement ?"
+                    "Quelles sont les formules indispensables ?",
+                    "Peux-tu réexpliquer cette étape plus simplement ?",
+                    "Comment vérifier mon résultat facilement ?"
                 )
             }
         }
@@ -2158,15 +2158,15 @@ internal fun calculateContextualSuggestions(
         recentText.contains("immun") || recentText.contains("séisme") || recentText.contains("reproduction") -> {
             if (variant == 0) {
                 listOf(
-                    "🧬 Décris le mécanisme étape par étape",
-                    "📝 Propose un schéma annoté récapitulatif",
-                    "🎯 Quelle question type d'examen porte sur ce sujet ?"
+                    "Décris le mécanisme étape par étape",
+                    "Propose un schéma annoté récapitulatif",
+                    "Quelle question type d'examen porte sur ce sujet ?"
                 )
             } else {
                 listOf(
-                    "🌿 Explique le rôle biologique concret",
-                    "💡 Quels sont les mots-clés exigés au corrigé ?",
-                    "🔬 Quelle expérience met ce phénomène en évidence ?"
+                    "Explique le rôle biologique concret",
+                    "Quels sont les mots-clés exigés au corrigé ?",
+                    "Quelle expérience met ce phénomène en évidence ?"
                 )
             }
         }
@@ -2175,15 +2175,15 @@ internal fun calculateContextualSuggestions(
         recentText.contains("newton") || recentText.contains("molaire") || recentText.contains("optique") -> {
             if (variant == 0) {
                 listOf(
-                    "🧪 Explique la formule avec ses unités (SI)",
-                    "⚡ Comment poser correctement les calculs ?",
-                    "🎯 Quel est le point clé à retenir pour le devoir ?"
+                    "Explique la formule avec ses unités (SI)",
+                    "Comment poser correctement les calculs ?",
+                    "Quel est le point clé à retenir pour le devoir ?"
                 )
             } else {
                 listOf(
-                    "🔬 Donne-moi un protocole d'expérience type",
-                    "💡 Astuce pour convertir les unités sans erreur",
-                    "📝 Propose une application numérique pour m'exercer"
+                    "Donne-moi un protocole d'expérience type",
+                    "Astuce pour convertir les unités sans erreur",
+                    "Propose une application numérique pour m'exercer"
                 )
             }
         }
@@ -2193,15 +2193,15 @@ internal fun calculateContextualSuggestions(
         recentText.contains("philo") || recentText.contains("citation") -> {
             if (variant == 0) {
                 listOf(
-                    "✍️ Comment rédiger une bonne accroche ?",
-                    "📚 Proposer des citations d'auteurs africains",
-                    "📝 Faire un plan détaillé (Thèse, Antithèse)"
+                    "Comment rédiger une bonne accroche ?",
+                    "Proposer des citations d'auteurs africains",
+                    "Faire un plan détaillé (Thèse, Antithèse)"
                 )
             } else {
                 listOf(
-                    "💡 Peux-tu analyser ce passage clé ?",
-                    "🎯 Quels procédés littéraires relever en priorité ?",
-                    "📝 Comment réussir la transition entre deux parties ?"
+                    "Peux-tu analyser ce passage clé ?",
+                    "Quels procédés littéraires relever en priorité ?",
+                    "Comment réussir la transition entre deux parties ?"
                 )
             }
         }
@@ -2211,15 +2211,15 @@ internal fun calculateContextualSuggestions(
         recentText.contains("afrique") || recentText.contains("décolonisation") -> {
             if (variant == 0) {
                 listOf(
-                    "🇧🇫 Résumer les causes et conséquences",
-                    "🌍 Expliquer le relief et le climat du Burkina",
-                    "📝 Poser une question de quiz pour vérifier mes connaissances"
+                    "Résumer les causes et conséquences",
+                    "Expliquer le relief et le climat du Burkina",
+                    "Poser une question de quiz pour vérifier mes connaissances"
                 )
             } else {
                 listOf(
-                    "🗺️ Quels repères spatiaux placer sur la carte ?",
-                    "📜 Quelles sont les dates clés à mémoriser ?",
-                    "🎯 Plan type pour un sujet de bac sur ce thème"
+                    "Quels repères spatiaux placer sur la carte ?",
+                    "Quelles sont les dates clés à mémoriser ?",
+                    "Plan type pour un sujet de bac sur ce thème"
                 )
             }
         }
@@ -2227,15 +2227,15 @@ internal fun calculateContextualSuggestions(
         recentText.contains("anglais") || recentText.contains("english") || recentText.contains("grammar") -> {
             if (variant == 0) {
                 listOf(
-                    "🇬🇧 Donne-moi 3 phrases d'exemple en contexte",
-                    "📝 Comment éviter les faux amis courants ?",
-                    "🎯 Astuce pour la rédaction en anglais"
+                    "Donne-moi 3 phrases d'exemple en contexte",
+                    "Comment éviter les faux amis courants ?",
+                    "Astuce pour la rédaction en anglais"
                 )
             } else {
                 listOf(
-                    "💡 Explique la règle grammaticale simplement",
-                    "✍️ Propose un exercice de traduction",
-                    "🗣️ Vocabulaire indispensable sur ce sujet"
+                    "Explique la règle grammaticale simplement",
+                    "Propose un exercice de traduction",
+                    "Vocabulaire indispensable sur ce sujet"
                 )
             }
         }
@@ -2243,15 +2243,15 @@ internal fun calculateContextualSuggestions(
         else -> {
             if (variant == 0) {
                 listOf(
-                    "💡 Peux-tu m'expliquer cela avec une analogie simple ?",
-                    "📝 Donne-moi un exemple concret d'application",
-                    "🎯 Quels sont les points clés à retenir ?"
+                    "Peux-tu m'expliquer cela avec une analogie simple ?",
+                    "Donne-moi un exemple concret d'application",
+                    "Quels sont les points clés à retenir ?"
                 )
             } else {
                 listOf(
-                    "📚 Quels chapitres sont liés à ce sujet ?",
-                    "✍️ Rédige un mémo synthétique à copier",
-                    "❓ Pose-moi une question pour voir si j'ai compris"
+                    "Quels chapitres sont liés à ce sujet ?",
+                    "Rédige un mémo synthétique à copier",
+                    "Pose-moi une question pour voir si j'ai compris"
                 )
             }
         }

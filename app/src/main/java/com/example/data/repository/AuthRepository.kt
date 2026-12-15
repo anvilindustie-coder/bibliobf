@@ -698,7 +698,7 @@ class AuthRepository(
     // PASSWORD RESET VIA SECRET QUESTION (NO EMAIL / NO PHONE REQUIRED)
     // -------------------------------------------------------------
     suspend fun lookupSecretQuestionForReset(fullName: String): Result<UserEntity> = withContext(Dispatchers.IO) {
-        val cleanName = fullName.trim()
+        val cleanName = fullName.trim().replace(Regex("\\s+"), " ")
         if (cleanName.isBlank()) {
             return@withContext Result.failure(Exception("Veuillez saisir votre prénom et nom complet."))
         }
@@ -794,13 +794,17 @@ class AuthRepository(
         val newPassHash = hashPassword(cleanNewPass)
         val updatedUser = user.copy(password = newPassHash)
 
-        if (NetworkHelper.isOnline(context)) {
-            syncToBothCloudsBestEffort(updatedUser)
-        }
-
         userDao.updatePassword(updatedUser.id, newPassHash)
         userDao.insertUser(updatedUser)
         setCurrentUserId(updatedUser.id)
+
+        val synced = if (NetworkHelper.isOnline(context)) {
+            syncToBothCloudsBestEffort(updatedUser)
+        } else {
+            false
+        }
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, !synced)
+
         Result.success(updatedUser)
     }
 
@@ -821,9 +825,69 @@ class AuthRepository(
         val answerHash = hashSecretAnswer(cleanA)
         userDao.updateSecretRecovery(userId, cleanQ, answerHash)
         val updated = userDao.getUserDirect(userId)
-        if (updated != null && NetworkHelper.isOnline(context)) {
+        val synced = if (updated != null && NetworkHelper.isOnline(context)) {
             syncToBothCloudsBestEffort(updated)
+        } else {
+            false
         }
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, userId, !synced)
+        Result.success(Unit)
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val userId = _currentUserId.value
+            ?: return@withContext Result.failure(Exception("Session non active."))
+        val user = userDao.getUserDirect(userId)
+            ?: return@withContext Result.failure(Exception("Compte introuvable."))
+
+        if (user.id == "admin_master_anvil") {
+            return@withContext Result.failure(
+                Exception("Le mot de passe du compte administrateur principal est géré par le système.")
+            )
+        }
+
+        val cleanCurrent = currentPassword.trim()
+        val cleanNew = newPassword.trim()
+
+        if (user.password.isNotBlank()) {
+            if (cleanCurrent.isBlank()) {
+                return@withContext Result.failure(Exception("Veuillez saisir votre mot de passe actuel."))
+            }
+            val currentHash = hashPassword(cleanCurrent)
+            val matches = user.password == currentHash || user.password == cleanCurrent
+            if (!matches) {
+                return@withContext Result.failure(Exception("Le mot de passe actuel est incorrect."))
+            }
+        }
+
+        if (cleanNew.length < 4) {
+            return@withContext Result.failure(
+                Exception("Le nouveau mot de passe doit contenir au moins 4 caractères.")
+            )
+        }
+
+        if (cleanCurrent.isNotBlank() && cleanNew == cleanCurrent) {
+            return@withContext Result.failure(
+                Exception("Le nouveau mot de passe doit être différent de l'ancien.")
+            )
+        }
+
+        val newPassHash = hashPassword(cleanNew)
+        val updatedUser = user.copy(password = newPassHash)
+
+        userDao.updatePassword(updatedUser.id, newPassHash)
+        userDao.insertUser(updatedUser)
+
+        val synced = if (NetworkHelper.isOnline(context)) {
+            syncToBothCloudsBestEffort(updatedUser)
+        } else {
+            false
+        }
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, !synced)
+
         Result.success(Unit)
     }
 

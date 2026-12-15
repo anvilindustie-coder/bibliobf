@@ -6,8 +6,8 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.R
 import com.example.util.AppErrorReporter
-import com.example.util.FIREBASE_FALLBACK_API_KEY
 import com.example.util.FIREBASE_FALLBACK_PROJECT_ID
+import com.example.util.resolveFirebaseWebApiKey
 import com.example.util.NetworkHelper
 import com.example.util.ensureFirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
@@ -1179,8 +1179,8 @@ object RemoteApiKeyManager {
             val app = ensureFirebaseApp(context)
             val projectId = app?.options?.projectId?.trim()?.takeIf { it.isNotBlank() }
                 ?: FIREBASE_FALLBACK_PROJECT_ID
-            val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
-                ?: FIREBASE_FALLBACK_API_KEY
+            val apiKey = resolveFirebaseWebApiKey(context)
+            if (apiKey.isBlank()) return null
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
@@ -1188,7 +1188,7 @@ object RemoteApiKeyManager {
             }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
             Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            Triple(FIREBASE_FALLBACK_PROJECT_ID, FIREBASE_FALLBACK_API_KEY, DEFAULT_FIRESTORE_DB_ID)
+            null
         }
     }
 

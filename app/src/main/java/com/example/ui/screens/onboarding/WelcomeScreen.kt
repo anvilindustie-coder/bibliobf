@@ -57,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -274,7 +275,7 @@ private fun OnboardingHeaderBar(
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (isDark) OnboardingPalette.CardBgDark else Color.White,
+                color = Color(0xFF0024B8),
                 shadowElevation = if (isDark) 0.dp else 2.dp
             ) {
                 Image(
@@ -282,7 +283,8 @@ private fun OnboardingHeaderBar(
                     contentDescription = "Logo BiblioBF",
                     modifier = Modifier
                         .size(logoSize)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp)),
+                    contentScale = ContentScale.Crop
                 )
             }
             Spacer(modifier = Modifier.width(if (metrics.isNarrowWidth) 8.dp else 10.dp))

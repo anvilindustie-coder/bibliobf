@@ -746,8 +746,8 @@ object AppAnalyticsManager {
             val app = ensureFirebaseApp(context)
             val projectId = app?.options?.projectId?.trim()?.takeIf { it.isNotBlank() }
                 ?: FIREBASE_FALLBACK_PROJECT_ID
-            val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
-                ?: FIREBASE_FALLBACK_API_KEY
+            val apiKey = resolveFirebaseWebApiKey(context)
+            if (apiKey.isBlank()) return null
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
@@ -755,7 +755,7 @@ object AppAnalyticsManager {
             }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
             Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            Triple(FIREBASE_FALLBACK_PROJECT_ID, FIREBASE_FALLBACK_API_KEY, DEFAULT_FIRESTORE_DB_ID)
+            null
         }
     }
 

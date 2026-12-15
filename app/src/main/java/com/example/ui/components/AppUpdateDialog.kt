@@ -32,7 +32,10 @@ fun AppUpdateDialog(
 
     Dialog(
         onDismissRequest = onDismissLater,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false
+        )
     ) {
         Surface(
             modifier = Modifier

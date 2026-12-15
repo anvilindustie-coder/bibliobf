@@ -264,23 +264,17 @@ fun AuthScreen(
                             Surface(
                                 modifier = Modifier.size(64.dp),
                                 shape = RoundedCornerShape(18.dp),
-                                color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
-                                border = BorderStroke(1.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD)),
+                                color = Color(0xFF0024B8),
                                 shadowElevation = 4.dp
                             ) {
-                                Box(
+                                Image(
+                                    painter = painterResource(id = R.drawable.icone_biblio_bf),
+                                    contentDescription = "Logo BiblioBF",
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.icone_biblio_bf),
-                                        contentDescription = "Logo BiblioBF",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Fit
-                                    )
-                                }
+                                        .clip(RoundedCornerShape(18.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))

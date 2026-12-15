@@ -3,8 +3,8 @@ package com.example.data.model
 import android.content.Context
 import android.util.Log
 import com.example.R
-import com.example.util.FIREBASE_FALLBACK_API_KEY
 import com.example.util.FIREBASE_FALLBACK_PROJECT_ID
+import com.example.util.resolveFirebaseWebApiKey
 import com.example.util.NetworkHelper
 import com.example.util.ensureFirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
@@ -329,7 +329,7 @@ object RemoteSchoolsManager {
         }
 
         // 2. REST Fallback
-        val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(appCtx)
+        val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(appCtx) ?: return false
         val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_SCHOOLS_CONFIG?key=$apiKey"
         val fields = JSONObject()
             .put("customSchoolsJson", JSONObject().put("stringValue", jsonStr))
@@ -364,13 +364,13 @@ object RemoteSchoolsManager {
         return false
     }
 
-    private fun resolveFirestoreRestConfig(context: Context): Triple<String, String, String> {
+    private fun resolveFirestoreRestConfig(context: Context): Triple<String, String, String>? {
         return try {
             val app = ensureFirebaseApp(context)
             val projectId = app?.options?.projectId?.trim()?.takeIf { it.isNotBlank() }
                 ?: FIREBASE_FALLBACK_PROJECT_ID
-            val apiKey = app?.options?.apiKey?.trim()?.takeIf { it.isNotBlank() }
-                ?: FIREBASE_FALLBACK_API_KEY
+            val apiKey = resolveFirebaseWebApiKey(context)
+            if (apiKey.isBlank()) return null
             val dbId = try {
                 context.applicationContext.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
@@ -378,12 +378,12 @@ object RemoteSchoolsManager {
             }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
             Triple(projectId, apiKey, dbId)
         } catch (_: Throwable) {
-            Triple(FIREBASE_FALLBACK_PROJECT_ID, FIREBASE_FALLBACK_API_KEY, DEFAULT_FIRESTORE_DB_ID)
+            null
         }
     }
 
     private fun fetchViaFirestoreRest(context: Context): Map<String, List<String>>? {
-        val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(context)
+        val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(context) ?: return null
         val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_SCHOOLS_CONFIG?key=$apiKey"
         return try {
             val req = Request.Builder()

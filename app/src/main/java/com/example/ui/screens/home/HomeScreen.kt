@@ -41,9 +41,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -125,7 +128,8 @@ fun HomeScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Permission requested without sending any unwanted automatic notifications
+        context.getSharedPreferences("bibliobf_promo_prefs", Context.MODE_PRIVATE)
+            .edit().putBoolean("asked_post_notifications_perm", true).apply()
     }
 
     // Automatic silent cloud sync when online
@@ -280,12 +284,9 @@ fun HomeScreen(
                     val alreadyAsked = withContext(Dispatchers.IO) {
                         sharedPrefs.getBoolean("asked_post_notifications_perm", false)
                     }
-                    if (!alreadyAsked) {
+                    if (!alreadyAsked && !SmartNotificationManager.areSystemNotificationsEnabled(context)) {
                         delay(900)
                         if (activeModalPopup == null && !showNotificationsTrayModal && activeCelebrationPopup == null) {
-                            withContext(Dispatchers.IO) {
-                                sharedPrefs.edit().putBoolean("asked_post_notifications_perm", true).apply()
-                            }
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
@@ -466,18 +467,11 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .padding(end = 8.dp)
-                                            .clickable { onOpenGradePicker() }
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(42.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isDark) Color(0xFF1E293B) else SkyBlueContainer)
-                                                .border(
-                                                    1.dp,
-                                                    if (isDark) DarkGlassBorder else Color(0xFFBAE6FD),
-                                                    RoundedCornerShape(12.dp)
-                                                ),
+                                                .clip(RoundedCornerShape(12.dp)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Image(
@@ -486,7 +480,7 @@ fun HomeScreen(
                                                 modifier = Modifier
                                                     .fillMaxSize()
                                                     .clip(RoundedCornerShape(12.dp)),
-                                                contentScale = ContentScale.Fit
+                                                contentScale = ContentScale.Crop
                                             )
                                         }
 
@@ -510,22 +504,6 @@ fun HomeScreen(
                                                     letterSpacing = (-0.5).sp,
                                                     maxLines = 1
                                                 )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (isDark) Color(0xFF1E293B) else SkyBlueContainer,
-                                                    border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else Color(0xFFBAE6FD))
-                                                ) {
-                                                    Text(
-                                                        text = userGrade,
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isDark) SkyBlueLight else SkyBlueOnContainer,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
                                             }
                                             Text(
                                                 text = "Bibliothèque",
@@ -703,19 +681,71 @@ fun HomeScreen(
                                         .fillMaxWidth()
                                         .padding(horizontal = 18.dp, vertical = 2.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "$greetingText, ",
-                                            fontSize = 15.sp,
-                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                    val greetingHooks = remember(greetingText) {
+                                        listOf(
+                                            "$greetingText, " to " • Cap sur la réussite !",
+                                            "En forme, " to " ? Un quiz rapide ?",
+                                            "Courage, " to " • 15 min de révision",
+                                            "Prêt, " to " ? Explore un sujet clé",
+                                            "Bravo, " to " • Garde le bon rythme !",
+                                            "$greetingText, " to " • Révise à ton rythme",
+                                            "Objectif du jour, " to " : progresser !",
+                                            "Un chapitre de plus, " to " !"
                                         )
+                                    }
+                                    var greetingPhraseIdx by remember {
+                                        mutableIntStateOf((greetingHooks.indices).random())
+                                    }
+                                    LaunchedEffect(greetingHooks.size) {
+                                        while (true) {
+                                            delay(5500L)
+                                            greetingPhraseIdx = (greetingPhraseIdx + 1) % greetingHooks.size
+                                        }
+                                    }
+                                    val activeHook = greetingHooks[greetingPhraseIdx % greetingHooks.size]
+
+                                    AnimatedContent(
+                                        targetState = activeHook,
+                                        transitionSpec = {
+                                            (fadeIn(animationSpec = tween(350)) + slideInVertically { it / 3 }) togetherWith
+                                                (fadeOut(animationSpec = tween(250)) + slideOutVertically { -it / 3 })
+                                        },
+                                        label = "home_dynamic_greeting"
+                                    ) { (prefix, suffix) ->
                                         Text(
-                                            text = studentName,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isDark) SkyBlueLight else AcademicBluePrimary
+                                            text = buildAnnotatedString {
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                        fontWeight = FontWeight.Normal
+                                                    )
+                                                ) {
+                                                    append(prefix)
+                                                }
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = if (isDark) SkyBlueLight else AcademicBluePrimary,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                ) {
+                                                    append(studentName)
+                                                }
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                ) {
+                                                    append(suffix)
+                                                }
+                                            },
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("home_dynamic_greeting_text")
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -990,180 +1020,12 @@ fun HomeScreen(
                             }
 
                             // -------------------------------------------------------------
-                            // 5. SUBJECTS PROGRAM SHORTCUTS (MINIMALIST & CLEAN)
-                            // -------------------------------------------------------------
-                            item {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Matières",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                        )
-                                        IconButton(
-                                            onClick = { onNavigateToSearch(null, userGrade, null, null, null) },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                contentDescription = "Tout voir",
-                                                tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(10.dp))
-
-                                    val userPreferredSubjectsList = remember(currentUser?.preferredSubjects) {
-                                        currentUser?.preferredSubjects
-                                            ?.split(",", ";", "/")
-                                            ?.map { it.trim() }
-                                            ?.filter { it.isNotBlank() }
-                                            ?: emptyList()
-                                    }
-
-                                    val quickSubjects = remember(userGrade, userSeries, isTechnicalStudent, userPreferredSubjectsList) {
-                                        val baseLevel = GradeMatcher.extractBaseLevel(userGrade)
-                                        val defaultSubjects = when {
-                                            isTechnicalStudent -> {
-                                                val tech = GradeMatcher.extractTechnicalSeries(userGrade, userSeries)
-                                                when (tech) {
-                                                    "f3" -> listOf(
-                                                        Triple("Électrotech.", "Électrotechnique", Icons.Filled.Build),
-                                                        Triple("Schémas", "Schémas", Icons.Filled.Settings),
-                                                        Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                        Triple("PC", "Physique-Chimie", Icons.Filled.Science)
-                                                    )
-                                                    "f1" -> listOf(
-                                                        Triple("Génie Méc.", "Génie Mécanique", Icons.Filled.Build),
-                                                        Triple("Dessin Tech.", "Dessin Technique", Icons.Filled.Settings),
-                                                        Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                        Triple("PC", "Physique-Chimie", Icons.Filled.Science)
-                                                    )
-                                                    "g1", "g2" -> listOf(
-                                                        Triple("Comptabilité", "Comptabilité", Icons.Filled.Calculate),
-                                                        Triple("Économie", "Économie", Icons.Filled.MenuBook),
-                                                        Triple("Français", "Français", Icons.Filled.MenuBook),
-                                                        Triple("Maths", "Mathématiques", Icons.Filled.Calculate)
-                                                    )
-                                                    else -> listOf(
-                                                        Triple("Technique", "Technique", Icons.Filled.Build),
-                                                        Triple("Dessin Tech.", "Dessin Technique", Icons.Filled.Settings),
-                                                        Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                        Triple("Français", "Français", Icons.Filled.MenuBook)
-                                                    )
-                                                }
-                                            }
-                                            baseLevel in listOf("6e", "5e") -> listOf(
-                                                Triple("Français", "Français", Icons.Filled.MenuBook),
-                                                Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                Triple("SVT", "SVT", Icons.Filled.Biotech),
-                                                Triple("Hist-Géo", "Histoire-Géographie", Icons.Filled.School)
-                                            )
-                                            userSeries.contains("A", ignoreCase = true) || userGrade.endsWith("A", ignoreCase = true) || userSeries.contains("Littéraire", ignoreCase = true) -> listOf(
-                                                Triple("Français", "Français", Icons.Filled.MenuBook),
-                                                Triple("Philo", "Philosophie", Icons.Filled.AutoStories),
-                                                Triple("Hist-Géo", "Histoire-Géographie", Icons.Filled.School),
-                                                Triple("Anglais", "Anglais", Icons.Filled.AutoStories)
-                                            )
-                                            userSeries.contains("D", ignoreCase = true) || userGrade.endsWith("D", ignoreCase = true) -> listOf(
-                                                Triple("SVT", "SVT", Icons.Filled.Biotech),
-                                                Triple("PC", "Physique-Chimie", Icons.Filled.Science),
-                                                Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                Triple("Français", "Français", Icons.Filled.MenuBook)
-                                            )
-                                            userSeries.contains("C", ignoreCase = true) || userGrade.endsWith("C", ignoreCase = true) -> listOf(
-                                                Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                Triple("PC", "Physique-Chimie", Icons.Filled.Science),
-                                                Triple("SVT", "SVT", Icons.Filled.Biotech),
-                                                Triple("Français", "Français", Icons.Filled.MenuBook)
-                                            )
-                                            else -> listOf(
-                                                Triple("Maths", "Mathématiques", Icons.Filled.Calculate),
-                                                Triple("PC", "Physique-Chimie", Icons.Filled.Science),
-                                                Triple("SVT", "SVT", Icons.Filled.Biotech),
-                                                Triple("Français", "Français", Icons.Filled.MenuBook)
-                                            )
-                                        }
-
-                                        if (userPreferredSubjectsList.isNotEmpty()) {
-                                            // Helper mapping for user's selected subjects of interest
-                                            fun mapSubjectToQuickItem(rawSubject: String): Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector> {
-                                                val s = rawSubject.trim()
-                                                val lower = s.lowercase()
-                                                return when {
-                                                    lower.startsWith("math") -> Triple("Maths", "Mathématiques", Icons.Filled.Calculate)
-                                                    lower.startsWith("physique") || lower.contains("chimie") || lower == "pc" -> Triple("PC", "Physique-Chimie", Icons.Filled.Science)
-                                                    lower.startsWith("svt") || lower.contains("biologie") || lower.contains("vie et de la terre") -> Triple("SVT", "SVT", Icons.Filled.Biotech)
-                                                    lower.startsWith("français") || lower.startsWith("francais") || lower.contains("littérature") -> Triple("Français", "Français", Icons.Filled.MenuBook)
-                                                    lower.startsWith("histoire") || lower.startsWith("géo") || lower.contains("hist-géo") || lower.contains("hist-geo") -> Triple("Hist-Géo", "Histoire-Géographie", Icons.Filled.School)
-                                                    lower.startsWith("philo") -> Triple("Philo", "Philosophie", Icons.Filled.AutoStories)
-                                                    lower.startsWith("anglais") || lower.startsWith("english") -> Triple("Anglais", "Anglais", Icons.Filled.AutoStories)
-                                                    lower.startsWith("allemand") || lower.startsWith("deutsch") -> Triple("Allemand", "Allemand", Icons.Filled.AutoStories)
-                                                    lower.startsWith("écono") || lower.startsWith("econo") || lower.contains("droit") || lower == "ses" -> Triple("Économie", s, Icons.Filled.MenuBook)
-                                                    lower.startsWith("info") || lower.contains("technologie") || lower == "tic" -> Triple("Info.", "Informatique", Icons.Filled.Settings)
-                                                    lower.contains("électrotech") || lower.contains("electrotech") -> Triple("Électrotech.", s, Icons.Filled.Build)
-                                                    lower.contains("électron") || lower.contains("electron") -> Triple("Électronique", s, Icons.Filled.Settings)
-                                                    lower.contains("mécanique") || lower.contains("mecanique") || lower.contains("construction") -> Triple("Génie Méc.", s, Icons.Filled.Build)
-                                                    lower.contains("génie civil") || lower.contains("genie civil") || lower.contains("bâtiment") || lower.contains("batiment") -> Triple("Génie Civil", s, Icons.Filled.Build)
-                                                    lower.contains("dessin") || lower.contains("dao") -> Triple("Dessin Tech.", s, Icons.Filled.Settings)
-                                                    lower.contains("compta") || lower.contains("finance") -> Triple("Comptabilité", s, Icons.Filled.Calculate)
-                                                    lower.contains("secrétariat") || lower.contains("secretariat") || lower.contains("communication") -> Triple("Secrétariat", s, Icons.Filled.Description)
-                                                    lower.contains("schéma") || lower.contains("schema") -> Triple("Schémas", s, Icons.Filled.Settings)
-                                                    else -> {
-                                                        val short = if (s.length > 11) s.take(9) + "." else s
-                                                        Triple(short, s, Icons.Filled.MenuBook)
-                                                    }
-                                                }
-                                            }
-
-                                            val customCards = userPreferredSubjectsList.map { mapSubjectToQuickItem(it) }
-                                            val distinctCustom = customCards.distinctBy { it.second.lowercase() }
-                                            if (distinctCustom.size >= 4) {
-                                                distinctCustom.take(4)
-                                            } else {
-                                                val existingQueries = distinctCustom.map { it.second.lowercase() }.toSet()
-                                                val remainingDefaults = defaultSubjects.filter { it.second.lowercase() !in existingQueries }
-                                                (distinctCustom + remainingDefaults).take(4)
-                                            }
-                                        } else {
-                                            defaultSubjects
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        quickSubjects.forEach { (subTitle, subQuery, subIcon) ->
-                                            SubjectQuickCard(
-                                                title = subTitle,
-                                                subtitle = "",
-                                                icon = subIcon,
-                                                modifier = Modifier.weight(1f)
-                                            ) { onNavigateToSearch(null, userGrade, subQuery, null, null) }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // -------------------------------------------------------------
-                            // 6. SUGGESTIONS RECOMMANDÉES PAR 2 (GRILLE DEUX PAR LIGNE)
+                            // 5. SUGGESTIONS RECOMMANDÉES PAR 2 (GRILLE DEUX PAR LIGNE)
                             // -------------------------------------------------------------
 
                             // En-tête des suggestions et sélecteur interactif de catégories
                             item {
-                                Spacer(modifier = Modifier.height(18.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1581,6 +1443,11 @@ fun HomeScreen(
                             else -> onNavigateToNotifications()
                         }
                     },
+                    onMarkNotificationAsRead = { notifId ->
+                        scope.launch {
+                            repository.markNotificationAsRead(notifId)
+                        }
+                    },
                     documentRequests = studentRequests,
                     onOpenFulfilledDocument = { req ->
                         val docId = req.fulfilledDocId
@@ -1741,63 +1608,6 @@ private fun HomeFilterPill(
     }
 }
 
-@Composable
-private fun SubjectQuickCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val isDark = ThemeState.isDarkMode
-
-    Surface(
-        modifier = modifier
-            .heightIn(min = 76.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .border(
-                BorderStroke(1.dp, if (isDark) DarkGlassBorder else LightGlassBorder),
-                RoundedCornerShape(14.dp)
-            ),
-        shape = RoundedCornerShape(14.dp),
-        color = if (isDark) DarkGlassSurface else LightGlassSurface,
-        shadowElevation = if (isDark) 0.dp else 1.5.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(if (isDark) Color(0xFF0F172A) else SkyBlueContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = if (isDark) SkyBlueLight else AcademicBluePrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = title,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-}
 
 @Composable
 private fun HeroCarouselSlide(

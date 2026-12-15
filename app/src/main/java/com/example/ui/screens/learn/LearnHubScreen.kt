@@ -185,6 +185,11 @@ fun LearnHubScreen(
                     onNavigateToDoc(notif.targetDocId)
                 }
             },
+            onMarkNotificationAsRead = { notifId ->
+                coroutineScope.launch {
+                    repository.markNotificationAsRead(notifId)
+                }
+            },
             documentRequests = documentRequests,
             onOpenFulfilledDocument = { req ->
                 val docId = req.fulfilledDocId

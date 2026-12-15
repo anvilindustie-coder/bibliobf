@@ -295,6 +295,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         com.example.util.AppForegroundTracker.setForeground(true)
         com.example.util.SmartNotificationManager.recordAppActivity(applicationContext)
+        com.example.util.AppUpdateChecker.triggerBackgroundCheck(applicationContext, forceNetwork = true)
         if (::repository.isInitialized && ::authRepository.isInitialized) {
             lifecycleScope.launch(Dispatchers.IO) {
                 val u = runCatching { authRepository.getCurrentUser() }.getOrNull()
@@ -304,6 +305,7 @@ class MainActivity : ComponentActivity() {
                         userId = u.id,
                         city = u.city
                     )
+                    runCatching { repository.syncBroadcastNotifications(applicationContext, u) }
                 }
             }
             com.example.util.AppStudyTimeTracker.startTracking(

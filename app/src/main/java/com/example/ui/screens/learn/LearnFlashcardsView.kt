@@ -84,9 +84,13 @@ fun LearnFlashcardsView(
         }
     }
 
-    // Intercept Back button during active study
-    BackHandler(enabled = activeDeckForStudy != null) {
-        activeDeckForStudy = null
+    // Intercept Back button during sheet or active study
+    BackHandler(enabled = showDocGeneratorSheet || activeDeckForStudy != null) {
+        if (showDocGeneratorSheet) {
+            showDocGeneratorSheet = false
+        } else {
+            activeDeckForStudy = null
+        }
     }
 
     val currentStudyDeck = activeDeckForStudy
@@ -419,7 +423,13 @@ fun LearnFlashcardsView(
                                 ) {
                                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Créer mes premières flashcards", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(
+                                        text = "Créer mes cartes",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -544,9 +554,17 @@ private fun DeckCatalogCard(
                 onClick = onClick,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Réviser", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                Text(
+                    text = "Réviser",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

@@ -134,13 +134,6 @@ service cloud.firestore {
              isOptionalInt(data, 'updatedAt', 0);
     }
 
-    function isValidAiConfigMeta(data) {
-      return (!data.keys().hasAny(['apiKeys']) || (data.apiKeys is list && data.apiKeys.size() <= 30)) &&
-             (!data.keys().hasAny(['disabledKeys']) || (data.disabledKeys is list && data.disabledKeys.size() <= 30)) &&
-             isOptionalString(data, 'remoteConfigUrl', 500) &&
-             isOptionalInt(data, 'updatedAt', 0);
-    }
-
     function isValidAiStatsMeta(data) {
       return isOptionalInt(data, 'totalRequests', 0) &&
              isOptionalInt(data, 'totalSuccesses', 0) &&
@@ -225,9 +218,8 @@ service cloud.firestore {
     }
 
     match /bibliobf_meta/{metaId} {
-      allow read: if true;
-      allow create, update: if isValidId(metaId) && (
-        (metaId == 'ai_config' && isValidAiConfigMeta(request.resource.data)) ||
+      allow read: if metaId != 'ai_config';
+      allow create, update: if isValidId(metaId) && metaId != 'ai_config' && (
         (metaId == 'ai_stats' && isValidAiStatsMeta(request.resource.data)) ||
         (metaId == 'app_analytics' && isValidAppAnalyticsMeta(request.resource.data)) ||
         (metaId == 'schools_config' && isValidSchoolsConfigMeta(request.resource.data)) ||

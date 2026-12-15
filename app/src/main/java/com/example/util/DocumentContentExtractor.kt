@@ -7,7 +7,10 @@ import android.util.Base64
 import android.util.Log
 import com.example.data.firebase.FirebaseService
 import com.example.data.model.DocumentEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
@@ -32,21 +35,28 @@ object DocumentContentExtractor {
         context: Context,
         doc: DocumentEntity,
         preferredStartPage: Int = 0,
-        onStatus: (String) -> Unit = {}
+        onStatus: (String) -> Unit = {},
+        onProgress: (Float, String) -> Unit = { _, _ -> }
     ): Result<ExtractedDocumentContent> = withContext(Dispatchers.IO) {
+        fun report(progress: Float, label: String) {
+            onStatus(label)
+            onProgress(progress.coerceIn(0f, 1f), label)
+        }
         try {
+            currentCoroutineContext().ensureActive()
             val isScanned = ExternalPdfLauncher.isScannedDocument(doc)
 
             if (isScanned) {
-                onStatus("Lecture des pages scannées...")
-                val scannedResult = extractFromScannedDocument(context, doc, onStatus)
+                report(0.08f, "Lecture des pages...")
+                val scannedResult = extractFromScannedDocument(context, doc, ::report)
                 if (scannedResult != null) {
                     return@withContext Result.success(scannedResult)
                 }
             }
 
+            currentCoroutineContext().ensureActive()
             // Try genuine PDF (local or remote — never synthetic metadata fallback)
-            onStatus("Chargement du document...")
+            report(0.10f, "Chargement du document...")
             var pdfFile = PdfStorageManager.downloadRealPdfOnly(context, doc)
             if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
                 Log.w(TAG, "Local file for ${doc.id} is synthetic metadata fallback; attempting remote real PDF fetch")
@@ -61,8 +71,8 @@ object DocumentContentExtractor {
             }
 
             if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
-                onStatus("Analyse des pages du PDF...")
-                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, onStatus)
+                report(0.18f, "Analyse du document...")
+                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, ::report)
                 if (pdfExtracted != null) {
                     return@withContext Result.success(pdfExtracted)
                 }
@@ -169,7 +179,7 @@ object DocumentContentExtractor {
     private suspend fun extractFromRealPdfFile(
         pdfFile: File,
         preferredStartPage: Int,
-        onStatus: (String) -> Unit
+        onProgress: (Float, String) -> Unit
     ): ExtractedDocumentContent? {
         var renderer: SafePdfRenderer? = null
         return try {
@@ -178,7 +188,7 @@ object DocumentContentExtractor {
             if (totalPages <= 0) return null
 
             val lastIdx = totalPages - 1
-            val maxPagesToScan = 30
+            val maxPagesToScan = 12
             val representativeIndices = buildList {
                 if (preferredStartPage in 0..lastIdx) add(preferredStartPage)
                 when {
@@ -201,7 +211,9 @@ object DocumentContentExtractor {
             var totalChars = 0
 
             for ((idxPosition, pageIdx) in representativeIndices.withIndex()) {
-                onStatus("Extraction OCR PDF (${idxPosition + 1}/${representativeIndices.size})...")
+                currentCoroutineContext().ensureActive()
+                val frac = 0.18f + (0.24f * (idxPosition + 1).toFloat() / representativeIndices.size.coerceAtLeast(1))
+                onProgress(frac, "Lecture des pages (${idxPosition + 1}/${representativeIndices.size})...")
                 val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 900) ?: continue
                 val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
                 if (pageText.isNotBlank()) {
@@ -238,6 +250,8 @@ object DocumentContentExtractor {
                 sourceKind = "PDF",
                 segments = segments
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "extractFromRealPdfFile error: ${e.message}")
             null
@@ -249,19 +263,21 @@ object DocumentContentExtractor {
     private suspend fun extractFromScannedDocument(
         context: Context,
         doc: DocumentEntity,
-        onStatus: (String) -> Unit
+        onProgress: (Float, String) -> Unit
     ): ExtractedDocumentContent? {
         val rawPaths = collectScannedImageSources(doc)
         if (rawPaths.isEmpty()) return null
 
-        val pathsToScan = rawPaths.take(20)
+        val pathsToScan = rawPaths.take(10)
         val firebase = FirebaseService(context)
         val bitmaps = mutableListOf<Bitmap>()
         val ocrTexts = mutableListOf<String>()
         var totalChars = 0
 
         for ((index, rawPath) in pathsToScan.withIndex()) {
-            onStatus("OCR photo ${index + 1}/${pathsToScan.size}...")
+            currentCoroutineContext().ensureActive()
+            val frac = 0.12f + (0.30f * (index + 1).toFloat() / pathsToScan.size.coerceAtLeast(1))
+            onProgress(frac, "Lecture des pages (${index + 1}/${pathsToScan.size})...")
             val bmp = loadImageBitmap(context, firebase, rawPath) ?: continue
             val ocr = OcrScannerHelper.extractTextFromBitmap(bmp)
             if (ocr.isNotBlank()) {

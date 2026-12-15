@@ -1432,7 +1432,7 @@ class BibliobfRepository(
                 ratingsCount > 0 && downloads > 0 -> "Tu as téléchargé $downloads documents et noté $ratingsCount fiches !"
                 downloads > 0 -> "Tu as $downloads documents téléchargés pour réviser hors connexion."
                 reads > 0 -> "Bravo pour tes lectures en cours ! Continue ainsi."
-                else -> "Bienvenue sur Bibliobf ! Commence ta première lecture aujourd'hui."
+                else -> "Bienvenue sur BiblioBF ! Commence ta première lecture aujourd'hui."
             }
 
             UserStats(
@@ -2088,6 +2088,9 @@ class BibliobfRepository(
     fun getUnreadNotificationsCount(userId: String): Flow<Int> =
         notificationDao.getUnreadCount(userId)
 
+    suspend fun markNotificationAsRead(notificationId: String) =
+        notificationDao.markAsRead(notificationId)
+
     suspend fun markAllNotificationsAsRead(userId: String) =
         notificationDao.markAllAsRead(userId)
 
@@ -2220,7 +2223,7 @@ class BibliobfRepository(
             }
 
             // Sync with Firestore instantly so all remote devices receive it right away
-            try {
+            val cloudSent = try {
                 resolvedFirebaseService?.broadcastNotification(
                     targetType = targetType.uppercase(),
                     targetGrade = targetGrade,
@@ -2229,25 +2232,32 @@ class BibliobfRepository(
                     message = message,
                     category = category,
                     targetDocId = targetDocId
-                )
+                ) == true
             } catch (e: Exception) {
                 Log.w(TAG, "Firestore broadcast notification sync warning: ${e.message}")
+                false
+            }
+            if (!cloudSent) {
+                return@withContext Result.failure(
+                    Exception("Impossible de diffuser sur le serveur. Vérifiez votre connexion Internet.")
+                )
             }
 
             // Determine if the current device user should receive/display this notification
             val authPrefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
             val legacyPrefs = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
             val currentSenderId = authPrefs.getString("current_user_id", null) ?: legacyPrefs.getString("current_user_id", null)
+            val currentSenderUser = if (currentSenderId != null) userDao.getUserDirect(currentSenderId) else null
+            val isSenderAdmin = currentSenderUser?.role.equals("ADMIN", ignoreCase = true)
 
             val now = System.currentTimeMillis()
 
-            val isCurrentDeviceRecipient = when (targetType.uppercase()) {
+            val isCurrentDeviceRecipient = !isSenderAdmin && when (targetType.uppercase()) {
                 "ALL" -> true
                 "GRADE" -> {
-                    val currentUser = if (currentSenderId != null) userDao.getUserDirect(currentSenderId) else null
                     targetGrade.isNullOrBlank() ||
                         targetGrade.equals("Tous", ignoreCase = true) ||
-                        currentUser?.gradeLevel.equals(targetGrade, ignoreCase = true)
+                        currentSenderUser?.gradeLevel.equals(targetGrade, ignoreCase = true)
                 }
                 "USER" -> {
                     !targetUserId.isNullOrBlank() && currentSenderId == targetUserId
@@ -2256,7 +2266,7 @@ class BibliobfRepository(
             }
 
             // Only insert into local DB and show system notification if the current logged-in user is an intended recipient
-            if (isCurrentDeviceRecipient && currentSenderId != null) {
+            if (isCurrentDeviceRecipient && currentSenderId != null && !com.example.util.AdminPopupManager.isAdminPopupCategory(category)) {
                 val notifEntity = NotificationEntity(
                     id = "notif_admin_${System.currentTimeMillis()}_${currentSenderId.takeLast(6)}",
                     userId = currentSenderId,
@@ -2301,23 +2311,41 @@ class BibliobfRepository(
                 if (notifId.isNotBlank()) {
                     val targetUserId = userId ?: "device_guest"
                     val scopedRowId = "${targetUserId}_$notifId"
+                    val title = item.optString("title", "Nouvelle notification")
+                    val message = item.optString("message", "")
+                    val category = item.optString("category", "SYSTEM")
+                    val targetDocId = item.optString("target_doc_id").takeIf { it.isNotBlank() }
+                    val createdAt = item.optLong("created_at", System.currentTimeMillis())
+                    val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(context, createdAt)
+                    val isAdminPopup = com.example.util.AdminPopupManager.isAdminPopupCategory(category)
+
+                    if (isAdminPopup) {
+                        if (!isPreInstall && !user?.role.equals("ADMIN", ignoreCase = true)) {
+                            com.example.util.AdminPopupManager.enqueueIfNotDismissed(
+                                context = context,
+                                popup = com.example.util.AdminBroadcastPopup(
+                                    id = notifId,
+                                    title = title,
+                                    message = message,
+                                    style = com.example.util.AdminPopupManager.extractStyle(category),
+                                    targetDocId = targetDocId,
+                                    createdAt = createdAt
+                                ),
+                                userId = userId
+                            )
+                        }
+                    }
+
                     val existing = notificationDao.getNotificationById(targetUserId, scopedRowId)
                         ?: notificationDao.getNotificationById(targetUserId, notifId)
                     if (existing == null) {
-                        val title = item.optString("title", "Nouvelle notification")
-                        val message = item.optString("message", "")
-                        val category = item.optString("category", "SYSTEM")
-                        val targetDocId = item.optString("target_doc_id").takeIf { it.isNotBlank() }
-                        val createdAt = item.optLong("created_at", System.currentTimeMillis())
-
-                        val isPreInstall = SmartNotificationManager.isPreInstallTimestamp(context, createdAt)
                         val entity = NotificationEntity(
                             id = scopedRowId,
                             userId = targetUserId,
                             title = title,
                             message = message,
                             timestamp = createdAt,
-                            type = category,
+                            type = if (isAdminPopup) com.example.util.AdminPopupManager.extractStyle(category) else category,
                             targetDocId = targetDocId,
                             isRead = isPreInstall
                         )
@@ -2329,14 +2357,29 @@ class BibliobfRepository(
                             newCount++
                             val alreadyShownOnDevice = NotificationManagerHelper.hasNotificationBeenShownOnDevice(context, notifId)
                             if (!alreadyShownOnDevice) {
-                                NotificationManagerHelper.deliverNotification(
-                                    context = context,
-                                    uniqueId = notifId,
-                                    title = title,
-                                    message = message,
-                                    category = category,
-                                    targetDocId = targetDocId
-                                )
+                                if (isAdminPopup) {
+                                    if (!com.example.util.AppForegroundTracker.isInForeground) {
+                                        NotificationManagerHelper.sendSystemNotification(
+                                            context = context,
+                                            uniqueId = notifId,
+                                            title = title,
+                                            message = message,
+                                            category = com.example.util.AdminPopupManager.extractStyle(category),
+                                            targetDocId = targetDocId
+                                        )
+                                    } else {
+                                        NotificationManagerHelper.markNotificationAsShownOnDevice(context, notifId)
+                                    }
+                                } else {
+                                    NotificationManagerHelper.deliverNotification(
+                                        context = context,
+                                        uniqueId = notifId,
+                                        title = title,
+                                        message = message,
+                                        category = category,
+                                        targetDocId = targetDocId
+                                    )
+                                }
                             }
                         }
                     }
