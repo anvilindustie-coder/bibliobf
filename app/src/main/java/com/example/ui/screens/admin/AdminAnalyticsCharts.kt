@@ -7,12 +7,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,13 +40,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.DocumentEntity
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.theme.*
 import com.example.util.AppAnalyticsManager
 import kotlin.math.roundToInt
 
 private enum class DailyChartMode {
-    BOTH, OPENS, CONSULTATIONS
+    BOTH, OPENS, NEW_OPENS, CONSULTATIONS
 }
 
 @Composable
@@ -48,16 +55,19 @@ fun AdminDailyMetricsChartCard(
     opens14Days: List<AppAnalyticsManager.DailyPoint>,
     consultations14Days: List<AppAnalyticsManager.DailyPoint>,
     isDark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    newOpens14Days: List<AppAnalyticsManager.DailyPoint> = emptyList()
 ) {
     var mode by remember { mutableStateOf(DailyChartMode.BOTH) }
-    val pointCount = maxOf(opens14Days.size, consultations14Days.size).coerceAtLeast(1)
+    val pointCount = maxOf(opens14Days.size, newOpens14Days.size, consultations14Days.size).coerceAtLeast(1)
     var selectedIdx by remember(pointCount) { mutableIntStateOf((pointCount - 1).coerceAtLeast(0)) }
 
     val totalOpens14 = remember(opens14Days) { opens14Days.sumOf { it.count } }
+    val totalNewOpens14 = remember(newOpens14Days) { newOpens14Days.sumOf { it.count } }
     val totalConsults14 = remember(consultations14Days) { consultations14Days.sumOf { it.count } }
 
     val openColor = ElectricBluePrimary
+    val newOpenColor = BibliobfOrange
     val consultColor = BibliobfGreen
     val gridColor = if (isDark) Color(0x3394A3B8) else Color(0x3364748B)
     val textPrimary = if (isDark) DarkTextPrimary else LightTextPrimary
@@ -116,44 +126,48 @@ fun AdminDailyMetricsChartCard(
 
             // Mode selector pills with comfortable spacing & >=48dp interactive target
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val modes = listOf(
                     DailyChartMode.BOTH to "Vue globale",
                     DailyChartMode.OPENS to "Ouvertures ($totalOpens14)",
+                    DailyChartMode.NEW_OPENS to "Nouvelles ($totalNewOpens14)",
                     DailyChartMode.CONSULTATIONS to "Consultations ($totalConsults14)"
                 )
                 modes.forEach { (itemMode, label) ->
                     val selected = mode == itemMode
-                    val pillColor = when {
-                        !selected -> if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9)
-                        itemMode == DailyChartMode.CONSULTATIONS -> consultColor.copy(alpha = 0.18f)
-                        else -> ElectricBluePrimary.copy(alpha = 0.18f)
-                    }
-                    val borderColor = when {
-                        !selected -> if (isDark) DarkGlassBorder else LightGlassBorder
-                        itemMode == DailyChartMode.CONSULTATIONS -> consultColor
+                    val accent = when (itemMode) {
+                        DailyChartMode.CONSULTATIONS -> consultColor
+                        DailyChartMode.NEW_OPENS -> newOpenColor
                         else -> ElectricBluePrimary
                     }
-                    val labelColor = when {
-                        !selected -> textSecondary
-                        itemMode == DailyChartMode.CONSULTATIONS -> consultColor
-                        else -> ElectricBlueGlow
+                    val pillColor = if (!selected) {
+                        if (isDark) Color(0x331E293B) else Color(0xFFF1F5F9)
+                    } else {
+                        accent.copy(alpha = 0.18f)
                     }
+                    val borderColor = if (!selected) {
+                        if (isDark) DarkGlassBorder else LightGlassBorder
+                    } else {
+                        accent
+                    }
+                    val labelColor = if (!selected) textSecondary else accent
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = pillColor,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier
-                            .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { mode = itemMode }
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 text = label,
@@ -161,16 +175,17 @@ fun AdminDailyMetricsChartCard(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = labelColor,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                         }
                     }
                 }
             }
 
-            val maxVal = remember(opens14Days, consultations14Days, mode) {
+            val maxVal = remember(opens14Days, newOpens14Days, consultations14Days, mode) {
                 val rawMax = when (mode) {
                     DailyChartMode.OPENS -> opens14Days.maxOfOrNull { it.count } ?: 0L
+                    DailyChartMode.NEW_OPENS -> newOpens14Days.maxOfOrNull { it.count } ?: 0L
                     DailyChartMode.CONSULTATIONS -> consultations14Days.maxOfOrNull { it.count } ?: 0L
                     DailyChartMode.BOTH -> maxOf(
                         opens14Days.maxOfOrNull { it.count } ?: 0L,
@@ -183,8 +198,9 @@ fun AdminDailyMetricsChartCard(
             // Selected day pill readout
             val safeIdx = selectedIdx.coerceIn(0, (pointCount - 1).coerceAtLeast(0))
             val selOpen = opens14Days.getOrNull(safeIdx)
+            val selNewOpen = newOpens14Days.getOrNull(safeIdx)
             val selConsult = consultations14Days.getOrNull(safeIdx)
-            val selLabel = selOpen?.shortLabel ?: selConsult?.shortLabel ?: "--/--"
+            val selLabel = selOpen?.shortLabel ?: selConsult?.shortLabel ?: selNewOpen?.shortLabel ?: "--/--"
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -203,7 +219,7 @@ fun AdminDailyMetricsChartCard(
                         fontWeight = FontWeight.Bold,
                         color = textPrimary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
@@ -211,10 +227,10 @@ fun AdminDailyMetricsChartCard(
                                     .clip(CircleShape)
                                     .background(openColor)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "${selOpen?.count ?: 0L} ouv.",
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = openColor
                             )
@@ -224,12 +240,27 @@ fun AdminDailyMetricsChartCard(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
+                                    .background(newOpenColor)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${selNewOpen?.count ?: 0L} nouv.",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = newOpenColor
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
                                     .background(consultColor)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "${selConsult?.count ?: 0L} consult.",
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = consultColor
                             )
@@ -297,16 +328,20 @@ fun AdminDailyMetricsChartCard(
                     )
 
                     val opensPoints = mutableListOf<Offset>()
+                    val newOpensPoints = mutableListOf<Offset>()
                     val consultPoints = mutableListOf<Offset>()
 
                     for (i in 0 until pointCount) {
                         val openVal = opens14Days.getOrNull(i)?.count ?: 0L
+                        val newOpenVal = newOpens14Days.getOrNull(i)?.count ?: 0L
                         val consultVal = consultations14Days.getOrNull(i)?.count ?: 0L
                         val openH = (openVal.toFloat() / maxVal.toFloat()) * chartH
+                        val newOpenH = (newOpenVal.toFloat() / maxVal.toFloat()) * chartH
                         val consultH = (consultVal.toFloat() / maxVal.toFloat()) * chartH
 
                         val centerX = i * slotW + slotW / 2f
                         opensPoints.add(Offset(centerX, topPad + chartH - openH))
+                        newOpensPoints.add(Offset(centerX, topPad + chartH - newOpenH))
                         consultPoints.add(Offset(centerX, topPad + chartH - consultH))
 
                         when (mode) {
@@ -346,6 +381,22 @@ fun AdminDailyMetricsChartCard(
                                     )
                                 }
                             }
+                            DailyChartMode.NEW_OPENS -> {
+                                val barW = (slotW * 0.52f).coerceIn(5f, 16.dp.toPx())
+                                if (newOpenH > 0f) {
+                                    drawRoundRect(
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                newOpenColor,
+                                                newOpenColor.copy(alpha = 0.45f)
+                                            )
+                                        ),
+                                        topLeft = Offset(centerX - barW / 2f, topPad + chartH - newOpenH),
+                                        size = Size(barW, newOpenH),
+                                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                    )
+                                }
+                            }
                             DailyChartMode.CONSULTATIONS -> {
                                 val barW = (slotW * 0.52f).coerceIn(5f, 16.dp.toPx())
                                 if (consultH > 0f) {
@@ -368,10 +419,15 @@ fun AdminDailyMetricsChartCard(
                     // Overlay smooth trend curve when viewing a single series
                     val activePts = when (mode) {
                         DailyChartMode.OPENS -> opensPoints
+                        DailyChartMode.NEW_OPENS -> newOpensPoints
                         DailyChartMode.CONSULTATIONS -> consultPoints
                         DailyChartMode.BOTH -> null
                     }
-                    val activeColor = if (mode == DailyChartMode.CONSULTATIONS) consultColor else ElectricBlueGlow
+                    val activeColor = when (mode) {
+                        DailyChartMode.CONSULTATIONS -> consultColor
+                        DailyChartMode.NEW_OPENS -> newOpenColor
+                        else -> ElectricBlueGlow
+                    }
                     if (activePts != null && activePts.size >= 2) {
                         val linePath = Path().apply {
                             moveTo(activePts.first().x, activePts.first().y)
@@ -847,6 +903,365 @@ fun AdminCityActivityCard(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminTopSearchesCard(
+    queries: List<AppAnalyticsManager.SearchQueryStat>,
+    isDark: Boolean,
+    onNavigateToImport: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showAll by remember { mutableStateOf(false) }
+    val textPrimary = if (isDark) DarkTextPrimary else LightTextPrimary
+    val textSecondary = if (isDark) DarkTextSecondary else LightTextSecondary
+    val displayed = remember(queries, showAll) {
+        if (showAll) queries.take(15) else queries.take(6)
+    }
+
+    LiquidGlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("admin_top_searches_card"),
+        cornerRadius = 20.dp
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BibliobfOrange.copy(alpha = 0.14f),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = BibliobfOrange,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Documents recherchés",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Mots-clés saisis par les élèves pour repérer les besoins",
+                            fontSize = 11.sp,
+                            color = textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ElectricBluePrimary.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onNavigateToImport() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.AddCircleOutline,
+                            contentDescription = "Importer des documents",
+                            tint = ElectricBlueGlow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Ajouter",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ElectricBlueGlow
+                        )
+                    }
+                }
+            }
+
+            if (displayed.isEmpty()) {
+                Text(
+                    text = "Aucune recherche enregistrée pour le moment.",
+                    fontSize = 12.sp,
+                    color = textSecondary
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    displayed.forEachIndexed { idx, stat ->
+                        val hasMissing = stat.zeroResultCount > 0L
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (hasMissing) BibliobfOrange.copy(alpha = 0.45f)
+                                else if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (idx < 3) BibliobfOrange.copy(alpha = 0.18f) else ElectricBluePrimary.copy(alpha = 0.14f),
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (idx < 3) BibliobfOrange else ElectricBlueGlow
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = stat.query,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (hasMissing) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Filled.WarningAmber,
+                                                    contentDescription = null,
+                                                    tint = BibliobfOrange,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text(
+                                                    text = "${stat.zeroResultCount} sans résultat",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = BibliobfOrange
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ElectricBluePrimary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "${stat.count} rech.",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ElectricBlueGlow,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = queries.size > 6) {
+                    TextButton(
+                        onClick = { showAll = !showAll },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Text(
+                            text = if (showAll) "Réduire la liste" else "Voir plus de recherches (${queries.size})",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminTopReadDocsCard(
+    allDocs: List<DocumentEntity>,
+    docReadsOverlay: Map<String, Long>,
+    isDark: Boolean,
+    onOpenDoc: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val textPrimary = if (isDark) DarkTextPrimary else LightTextPrimary
+    val textSecondary = if (isDark) DarkTextSecondary else LightTextSecondary
+    val rankedDocs = remember(allDocs, docReadsOverlay) {
+        allDocs.map { doc ->
+            val effectiveReads = maxOf(doc.readCount.toLong(), docReadsOverlay[doc.id] ?: 0L)
+            doc to effectiveReads
+        }
+            .filter { (doc, reads) -> reads > 0L || doc.downloadCount > 0 }
+            .sortedWith(
+                compareByDescending<Pair<DocumentEntity, Long>> { it.second }
+                    .thenByDescending { it.first.downloadCount }
+            )
+            .take(8)
+    }
+
+    LiquidGlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("admin_top_read_docs_card"),
+        cornerRadius = 20.dp
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = BibliobfGreen.copy(alpha = 0.14f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.AutoStories,
+                            contentDescription = null,
+                            tint = BibliobfGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Documents les plus lus",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Ressources les plus consultées par les élèves",
+                        fontSize = 11.sp,
+                        color = textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (rankedDocs.isEmpty()) {
+                Text(
+                    text = "Aucune lecture enregistrée pour le moment.",
+                    fontSize = 12.sp,
+                    color = textSecondary
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rankedDocs.forEachIndexed { idx, (doc, reads) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
+                            border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenDoc(doc.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (idx < 3) BibliobfGreen.copy(alpha = 0.18f) else ElectricBluePrimary.copy(alpha = 0.14f),
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (idx < 3) BibliobfGreen else ElectricBlueGlow
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = doc.title,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${doc.subject} • ${doc.gradeLevel}",
+                                            fontSize = 10.5.sp,
+                                            color = textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = BibliobfGreen.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            text = "$reads lu(s)",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = BibliobfGreen,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (doc.downloadCount > 0) {
+                                        Text(
+                                            text = "${doc.downloadCount} téléch.",
+                                            fontSize = 10.sp,
+                                            color = textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

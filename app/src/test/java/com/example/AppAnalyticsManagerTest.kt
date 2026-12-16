@@ -140,4 +140,46 @@ class AppAnalyticsManagerTest {
         assertEquals("Ouagadougou", report.cityLeaderboard.first().cityName)
         assertEquals(10L, report.cityLeaderboard.first().opensCount)
     }
+
+    @Test
+    fun newOpens_searchQueries_andDocReads_trackAndMergeCorrectly() {
+        val baseTime = 1_765_000_000_000L
+        val todayKey = AppAnalyticsManager.formatDayKey(baseTime)
+
+        // First open marks both totalOpens=1 and totalNewOpens=1
+        AppAnalyticsManager.recordAppOpen(context, userId = null, city = "Kaya", nowMillis = baseTime)
+        // Second open after cooldown increments totalOpens=2, but totalNewOpens stays 1
+        AppAnalyticsManager.recordAppOpen(context, userId = "u1", city = "Kaya", nowMillis = baseTime + 20L * 60_000L)
+
+        // Document consultation increments docReads[docId]
+        AppAnalyticsManager.recordDocumentConsultation(context, userId = "u1", city = "Kaya", docId = "doc_elec_1", nowMillis = baseTime)
+
+        // Search queries: ignore short <3, deduplicate repeats within 10min, track 0-result count
+        AppAnalyticsManager.recordSearchQuery(context, rawQuery = "ab", resultsCount = 0, nowMillis = baseTime)
+        AppAnalyticsManager.recordSearchQuery(context, rawQuery = "Électrotechnique BEP", resultsCount = 0, nowMillis = baseTime)
+        AppAnalyticsManager.recordSearchQuery(context, rawQuery = "electrotechnique bep", resultsCount = 0, nowMillis = baseTime + 60_000L)
+        AppAnalyticsManager.recordSearchQuery(context, rawQuery = "Physique Terminale", resultsCount = 5, nowMillis = baseTime + 60_000L)
+
+        val snap = AppAnalyticsManager.getCurrentSnapshot(context)
+        assertEquals(2L, snap.totalOpens)
+        assertEquals(1L, snap.totalNewOpens)
+        assertEquals(1L, snap.dailyNewOpens[todayKey])
+        assertEquals(1L, snap.docReads["doc_elec_1"])
+        assertEquals(2, snap.searchQueries.size)
+        val elecStat = snap.searchQueries["electrotechnique bep"]
+        assertNotNull(elecStat)
+        assertEquals(1L, elecStat!!.count)
+        assertEquals(1L, elecStat.zeroResultCount)
+
+        val report = AppAnalyticsManager.buildAdminAnalyticsReport(
+            snapshot = snap,
+            userSummaries = emptyList(),
+            nowMillis = baseTime
+        )
+        assertEquals(1L, report.totalNewOpens)
+        assertEquals(1L, report.newOpensToday)
+        assertEquals(14, report.newOpens14Days.size)
+        assertEquals(2, report.topSearchQueries.size)
+        assertEquals(1L, report.docReadsOverlay["doc_elec_1"])
+    }
 }

@@ -1010,26 +1010,33 @@ class SyncAndAiResilienceTest {
             val invalidUrlSync = com.example.data.ai.RemoteApiKeyManager.syncRemoteConfigUrlNow(context, "http://insecure.example.com/keys.json")
             assertTrue(invalidUrlSync.isFailure)
 
-            com.example.data.ai.RemoteApiKeyManager.recordAttemptResult(
-                context = context,
-                apiKey = "firebase_ai_logic",
-                httpCode = 200,
-                endpointLabel = "Firebase AI Logic",
-                modelName = "gemini-4-hydrogen",
-                succeeded = true
-            )
-            val summary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
-            val firebaseMetric = summary.perKeyMetrics.firstOrNull { it.keyId == "firebase_ai_logic" }
-            assertNotNull(firebaseMetric)
-            assertEquals("Service IA Google", firebaseMetric!!.maskedPreview)
-            assertEquals("Firebase AI Logic", firebaseMetric.providerLabel)
-
             val aqUrls = AiEducationalTutor.resolveBaseUrlOrderForKey(context, vertexKey)
             assertEquals(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_VERTEX_V1, aqUrls.first())
             val aizaUrls = AiEducationalTutor.resolveBaseUrlOrderForKey(context, geminiKey)
             assertEquals(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA, aizaUrls.first())
-            val models = AiEducationalTutor.resolveModelOrderForKey(geminiKey, context)
-            assertEquals("gemini-2.5-flash", models.first())
+
+            val aizaModels = AiEducationalTutor.resolveModelOrderForKey(geminiKey, context)
+            assertEquals("gemini-2.5-flash", aizaModels.first())
+            val aqModels = AiEducationalTutor.resolveModelOrderForKey(vertexKey, context)
+            assertEquals("gemini-3.5-flash-lite", aqModels.first())
+
+            // Re-add vertexKey with a cached working route -> sorts ahead of untested geminiKey
+            com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(context, "$geminiKey\n$vertexKey")
+            com.example.data.ai.RemoteApiKeyManager.rememberWorkingRouteForKey(
+                context = context,
+                apiKey = vertexKey,
+                baseUrl = com.example.data.ai.RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA,
+                modelName = "gemini-3.5-flash-lite"
+            )
+            val reordered = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
+            assertTrue(reordered.indexOf(vertexKey) < reordered.indexOf(geminiKey))
+
+            val noKeyMsg = aiTutor.formatAiErrorMessage(com.example.data.ai.NoAdminApiKeyException(), "fr")
+            val forbiddenTerms = listOf("403", "401", "400", "429", "503", "App Check", "GEMINI_API_KEY", "BIBLIOBF_GEMINI_KEY", "api-keys.json", "HTTP", "AIza", "AQ.")
+            forbiddenTerms.forEach { term ->
+                assertFalse("NoAdminApiKey message must not leak '$term': $noKeyMsg", noKeyMsg.contains(term, ignoreCase = true))
+            }
+            assertTrue(noKeyMsg.contains("administrateur", ignoreCase = true))
         } finally {
             com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
             prefs.edit().clear().commit()

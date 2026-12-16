@@ -341,12 +341,12 @@ class MainActivity : ComponentActivity() {
         if (::repository.isInitialized && ::authRepository.isInitialized) {
             lifecycleScope.launch(Dispatchers.IO) {
                 val u = runCatching { authRepository.getCurrentUser() }.getOrNull()
+                com.example.util.AppAnalyticsManager.recordAppOpen(
+                    context = applicationContext,
+                    userId = u?.id,
+                    city = u?.city
+                )
                 if (u != null) {
-                    com.example.util.AppAnalyticsManager.recordAppOpen(
-                        context = applicationContext,
-                        userId = u.id,
-                        city = u.city
-                    )
                     runCatching { repository.syncBroadcastNotifications(applicationContext, u) }
                 }
             }

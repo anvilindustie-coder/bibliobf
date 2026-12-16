@@ -444,7 +444,10 @@ object RemoteApiKeyManager {
         combined.addAll(buildKeys)
         combined.addAll(remoteKeys)
 
-        val healthy = mutableListOf<String>()
+        val metricsById = getTelemetrySummary(context).perKeyMetrics.associateBy { it.keyId }
+
+        val verifiedHealthy = mutableListOf<String>()
+        val untestedHealthy = mutableListOf<String>()
         val coolingDown = mutableListOf<String>()
 
         for (key in combined) {
@@ -454,10 +457,17 @@ object RemoteApiKeyManager {
             if (blockedUntil > nowMillis) {
                 coolingDown.add(key)
             } else {
-                healthy.add(key)
+                val hasWorkingRoute = getWorkingRouteForKey(context, key) != null
+                val metric = metricsById[keyHashId(key)]
+                val hasCleanHistory = metric != null && metric.successes > 0L && metric.lastHttpCode in listOf(0, 200)
+                if (hasWorkingRoute || hasCleanHistory) {
+                    verifiedHealthy.add(key)
+                } else {
+                    untestedHealthy.add(key)
+                }
             }
         }
-        return healthy + coolingDown
+        return verifiedHealthy + untestedHealthy + coolingDown
     }
 
     fun getAllConfiguredKeys(context: Context?): List<String> {
@@ -889,11 +899,20 @@ object RemoteApiKeyManager {
 
         val modelCandidates = buildList {
             cachedRoute?.second?.let { add(it) }
-            add("gemini-2.5-flash")
-            add("gemini-3.5-flash")
-            add("gemini-3.5-flash-lite")
-            add("gemini-flash-lite-latest")
-            add("gemini-3.8-flash")
+            if (cleanKey.startsWith("AQ.")) {
+                add("gemini-3.5-flash-lite")
+                add("gemini-2.5-flash")
+                add("gemini-2.5-flash-lite")
+                add("gemini-flash-lite-latest")
+                add("gemini-3.5-flash")
+                add("gemini-3.8-flash")
+            } else {
+                add("gemini-2.5-flash")
+                add("gemini-3.5-flash-lite")
+                add("gemini-3.5-flash")
+                add("gemini-flash-lite-latest")
+                add("gemini-3.8-flash")
+            }
         }.distinct()
 
         val startMs = System.currentTimeMillis()

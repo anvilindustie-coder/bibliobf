@@ -229,6 +229,20 @@ fun SearchScreen(
     val searchResults = searchState.first
     val isSearchLoading = searchState.second
 
+    LaunchedEffect(searchQuery, isSearchLoading) {
+        val trimmed = searchQuery.trim()
+        if (trimmed.length >= 3 && !isSearchLoading) {
+            delay(1300L)
+            withContext(Dispatchers.IO) {
+                com.example.util.AppAnalyticsManager.recordSearchQuery(
+                    context = context,
+                    rawQuery = trimmed,
+                    resultsCount = searchResults.size
+                )
+            }
+        }
+    }
+
     LiquidGlassBackground {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },

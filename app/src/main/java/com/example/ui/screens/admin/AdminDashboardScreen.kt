@@ -333,6 +333,16 @@ fun AdminDashboardScreen(
             "READS" -> filtered.sortedByDescending { it.readDocumentsCount }
             "SHARES" -> filtered.sortedByDescending { it.downloadsCount }
             "RECENT" -> filtered.sortedByDescending { it.user.createdAt }
+            "OLDEST" -> filtered.sortedBy { it.user.createdAt }
+            "NAME_ASC" -> filtered.sortedBy { it.user.fullName.lowercase(Locale.FRENCH) }
+            "GRADE" -> filtered.sortedWith(
+                compareBy<AdminUserSummary> { it.user.gradeLevel.lowercase(Locale.FRENCH) }
+                    .thenBy { it.user.fullName.lowercase(Locale.FRENCH) }
+            )
+            "ROLE" -> filtered.sortedWith(
+                compareBy<AdminUserSummary> { if (it.user.role.equals("ADMIN", ignoreCase = true)) 0 else 1 }
+                    .thenByDescending { it.activityScore }
+            )
             else -> filtered.sortedByDescending { it.activityScore }
         }
     }
@@ -882,10 +892,32 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     AdminGlassStatCard(
+                                        title = "Nouvelles ouv. (auj. / total)",
+                                        value = "${analyticsReport.newOpensToday} / ${analyticsReport.totalNewOpens}",
+                                        color = BibliobfOrange,
+                                        icon = Icons.Filled.FiberNew,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AdminGlassStatCard(
                                         title = "Consultations (auj. / total)",
                                         value = "${analyticsReport.consultationsToday} / ${analyticsReport.totalConsultations}",
                                         color = BibliobfGreen,
                                         icon = Icons.Filled.Visibility,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AdminGlassStatCard(
+                                        title = "Actifs (7 jours)",
+                                        value = "${analyticsReport.retention.active7dCount} / ${analyticsReport.retention.totalUsers}",
+                                        color = BibliobfPurple,
+                                        icon = Icons.Filled.TrendingUp,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -895,6 +927,7 @@ fun AdminDashboardScreen(
                                 AdminDailyMetricsChartCard(
                                     opens14Days = analyticsReport.opens14Days,
                                     consultations14Days = analyticsReport.consultations14Days,
+                                    newOpens14Days = analyticsReport.newOpens14Days,
                                     isDark = isDark
                                 )
                             }
@@ -910,6 +943,23 @@ fun AdminDashboardScreen(
                                 AdminCityActivityCard(
                                     cities = analyticsReport.cityLeaderboard,
                                     isDark = isDark
+                                )
+                            }
+
+                            item {
+                                AdminTopSearchesCard(
+                                    queries = analyticsReport.topSearchQueries,
+                                    isDark = isDark,
+                                    onNavigateToImport = { selectedTab = 7 }
+                                )
+                            }
+
+                            item {
+                                AdminTopReadDocsCard(
+                                    allDocs = allDocs,
+                                    docReadsOverlay = analyticsReport.docReadsOverlay,
+                                    isDark = isDark,
+                                    onOpenDoc = onNavigateToDetail
                                 )
                             }
 
@@ -1635,22 +1685,41 @@ fun AdminDashboardScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val sortOptions = listOf(
-                                    "SCORE" to "🏆 Score global",
-                                    "TIME" to "⏱ Temps d'étude",
-                                    "UPLOADS" to "📤 Importations",
-                                    "READS" to "📖 Lectures",
-                                    "SHARES" to "📥 Partages",
-                                    "RECENT" to "📅 Date d'inscription"
+                                    Triple("SCORE", "Score global", Icons.Filled.EmojiEvents),
+                                    Triple("RECENT", "Plus récents", Icons.Filled.Schedule),
+                                    Triple("OLDEST", "Plus anciens", Icons.Filled.History),
+                                    Triple("NAME_ASC", "Nom A–Z", Icons.Filled.SortByAlpha),
+                                    Triple("GRADE", "Classe", Icons.Filled.School),
+                                    Triple("ROLE", "Rôle", Icons.Filled.AdminPanelSettings),
+                                    Triple("TIME", "Temps d'étude", Icons.Filled.Timer),
+                                    Triple("READS", "Lectures", Icons.Filled.AutoStories),
+                                    Triple("UPLOADS", "Importations", Icons.Filled.UploadFile),
+                                    Triple("SHARES", "Partages", Icons.Filled.Download)
                                 )
-                                items(sortOptions) { (key, label) ->
+                                items(sortOptions) { (key, label, sortIcon) ->
                                     val isSelected = userSortBy == key
                                     FilterChip(
                                         selected = isSelected,
                                         onClick = { userSortBy = key },
-                                        label = { Text(label, fontSize = 10.5.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = sortIcon,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("admin_user_sort_$key"),
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = if (key == "SCORE") BibliobfOrange else ElectricBluePrimary,
-                                            selectedLabelColor = Color.White
+                                            selectedLabelColor = Color.White,
+                                            selectedLeadingIconColor = Color.White
                                         )
                                     )
                                 }
@@ -1681,12 +1750,6 @@ fun AdminDashboardScreen(
                                     itemsIndexed(filteredUsers, key = { _, it -> "user_${it.user.id}" }) { index, summary ->
                                         val u = summary.user
                                         val rank = index + 1
-                                        val rankMedal = when (rank) {
-                                            1 -> "🥇"
-                                            2 -> "🥈"
-                                            3 -> "🥉"
-                                            else -> "#$rank"
-                                        }
 
                                         LiquidGlassCard(
                                             modifier = Modifier.fillMaxWidth(),
@@ -1696,7 +1759,7 @@ fun AdminDashboardScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                // Rank badge
+                                                // Rank badge (SVG Trophy for Top 3, numeric for 4+)
                                                 Surface(
                                                     shape = CircleShape,
                                                     color = when (rank) {
@@ -1717,12 +1780,25 @@ fun AdminDashboardScreen(
                                                     modifier = Modifier.size(32.dp)
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        Text(
-                                                            text = rankMedal,
-                                                            fontSize = if (rank <= 3) 14.sp else 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                                        )
+                                                        if (rank <= 3) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.EmojiEvents,
+                                                                contentDescription = "Rang $rank",
+                                                                tint = when (rank) {
+                                                                    1 -> Color(0xFFD97706)
+                                                                    2 -> Color(0xFF64748B)
+                                                                    else -> Color(0xFFB45309)
+                                                                },
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        } else {
+                                                            Text(
+                                                                text = "#$rank",
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                            )
+                                                        }
                                                     }
                                                 }
 
@@ -2746,9 +2822,6 @@ fun AdminDashboardScreen(
                         val keyHealthList = remember(configVersion, refreshCounter, telemetrySummary) {
                             com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
                         }
-                        val firebaseMetric = remember(telemetrySummary) {
-                            telemetrySummary.perKeyMetrics.firstOrNull { it.keyId == "firebase_ai_logic" }
-                        }
 
                         LaunchedEffect(Unit) {
                             com.example.data.ai.RemoteApiKeyManager.prefetchIfNeeded(context)
@@ -2815,11 +2888,7 @@ fun AdminDashboardScreen(
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
-                                                    text = if (firebaseMetric != null) {
-                                                        "Bascule hybride active • Service Google : ${firebaseMetric.successes}/${firebaseMetric.requests} OK"
-                                                    } else {
-                                                        "Bascule automatique multi-clés & Service Google actif"
-                                                    },
+                                                    text = "Mode 100% APIs Admin • Bascule multi-clés automatique active",
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = Color(0xFF10B981),

@@ -2,25 +2,12 @@ package com.example.data.ai
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.example.util.AppErrorReporter
 import com.example.util.NetworkHelper
 import com.example.util.ensureFirebaseApp
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -54,6 +41,10 @@ class GeminiRestException(
     message: String,
     cause: Throwable? = null
 ) : Exception(message, cause)
+
+class NoAdminApiKeyException(
+    message: String = "Aucune clé API active configurée côté administration."
+) : Exception(message)
 
 data class ChatMessage(
     val id: String = "msg_${System.currentTimeMillis()}",
@@ -219,46 +210,9 @@ Règles essentielles :
 
         private val restStreamingClient: OkHttpClient by lazy {
             NetworkHelper.vpnResilientHttp11Client.newBuilder()
-                .readTimeout(45, TimeUnit.SECONDS)
-                .writeTimeout(35, TimeUnit.SECONDS)
+                .readTimeout(75, TimeUnit.SECONDS)
+                .writeTimeout(45, TimeUnit.SECONDS)
                 .build()
-        }
-
-        private val quizSchema: Schema by lazy {
-            Schema.obj(
-                properties = mapOf(
-                    "questions" to Schema.array(
-                        items = Schema.obj(
-                            properties = mapOf(
-                                "question" to Schema.string(description = "Texte de la question"),
-                                "a" to Schema.string(description = "Option A"),
-                                "b" to Schema.string(description = "Option B"),
-                                "c" to Schema.string(description = "Option C"),
-                                "d" to Schema.string(description = "Option D"),
-                                "correctIndex" to Schema.integer(description = "Index 0..3 de la bonne réponse"),
-                                "explanation" to Schema.string(description = "Explication pédagogique courte")
-                            )
-                        ),
-                        description = "Liste des questions QCM"
-                    )
-                )
-            )
-        }
-
-        private val flashcardsSchema: Schema by lazy {
-            Schema.obj(
-                properties = mapOf(
-                    "cards" to Schema.array(
-                        items = Schema.obj(
-                            properties = mapOf(
-                                "question" to Schema.string(description = "Question, concept clé ou formule recto"),
-                                "answer" to Schema.string(description = "Réponse détaillée ou définition verso")
-                            )
-                        ),
-                        description = "Liste des flashcards"
-                    )
-                )
-            )
         }
 
         internal fun isVertexExpressApiKey(apiKey: String): Boolean {
@@ -295,15 +249,27 @@ Règles essentielles :
 
         internal fun resolveModelOrderForKey(apiKey: String, ctx: Context? = null): List<String> {
             val cachedRouteModel = RemoteApiKeyManager.getWorkingRouteForKey(ctx, apiKey)?.second
-            return listOfNotNull(
-                cachedRouteModel,
-                LEGACY_FLASH_MODEL_NAME,
-                "gemini-2.5-flash-lite",
-                EVERGREEN_LITE_MODEL_NAME,
-                FALLBACK_LITE_MODEL_NAME,
-                CAPABLE_FALLBACK_MODEL_NAME,
-                PRIMARY_MODEL_NAME
-            ).distinct()
+            return if (isVertexExpressApiKey(apiKey)) {
+                listOfNotNull(
+                    cachedRouteModel,
+                    FALLBACK_LITE_MODEL_NAME,
+                    EVERGREEN_LITE_MODEL_NAME,
+                    LEGACY_FLASH_MODEL_NAME,
+                    "gemini-2.5-flash-lite",
+                    CAPABLE_FALLBACK_MODEL_NAME,
+                    PRIMARY_MODEL_NAME
+                ).distinct()
+            } else {
+                listOfNotNull(
+                    cachedRouteModel,
+                    LEGACY_FLASH_MODEL_NAME,
+                    "gemini-2.5-flash-lite",
+                    EVERGREEN_LITE_MODEL_NAME,
+                    FALLBACK_LITE_MODEL_NAME,
+                    CAPABLE_FALLBACK_MODEL_NAME,
+                    PRIMARY_MODEL_NAME
+                ).distinct()
+            }
         }
 
         internal fun isKeyLevelHttpFailure(httpCode: Int, message: String?): Boolean {
@@ -391,10 +357,8 @@ Règles essentielles :
             put("required", JSONArray(listOf("cards")))
         }
 
-        private const val PRIMARY_CHAT_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_CHAT_TIMEOUT_MS = 35_000L
-        private const val STRUCTURED_PRIMARY_TIMEOUT_MS = 40_000L
-        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 50_000L
+        private const val FALLBACK_CHAT_TIMEOUT_MS = 45_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 75_000L
         private val TRANSIENT_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
         private val NON_TRANSIENT_STATUS_REGEX = Regex("""\b(?:400|401|403)\b""")
         private val TRANSIENT_PHRASES = listOf(
@@ -429,84 +393,6 @@ Règles essentielles :
         FLASHCARDS
     }
 
-    private fun createChatModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            systemInstruction = content { text(STATIC_BIBLIOBF_SYSTEM_INSTRUCTION) },
-            generationConfig = generationConfig {
-                temperature = 0.55f
-                maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            }
-        )
-
-    private fun createStructuredModel(
-        modelName: String,
-        level: ThinkingLevel,
-        schema: Schema
-    ): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = schema
-                temperature = 0.35f
-                maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            }
-        )
-
-    private val primaryChatModel: GenerativeModel by lazy {
-        createChatModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
-    }
-
-    private val fallbackChatModel: GenerativeModel by lazy {
-        createChatModel(FALLBACK_LITE_MODEL_NAME, ThinkingLevel.MINIMAL)
-    }
-
-    private val primaryQuizModel: GenerativeModel by lazy {
-        createStructuredModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW, quizSchema)
-    }
-
-    private val fallbackQuizModel: GenerativeModel by lazy {
-        createStructuredModel(FALLBACK_LITE_MODEL_NAME, ThinkingLevel.MINIMAL, quizSchema)
-    }
-
-    private val primaryFlashcardsModel: GenerativeModel by lazy {
-        createStructuredModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW, flashcardsSchema)
-    }
-
-    private val fallbackFlashcardsModel: GenerativeModel by lazy {
-        createStructuredModel(FALLBACK_LITE_MODEL_NAME, ThinkingLevel.MINIMAL, flashcardsSchema)
-    }
-
-    private suspend fun <T> runFirebaseAiWithFallback(
-        primaryTimeoutMs: Long,
-        fallbackTimeoutMs: Long,
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
-    ): T {
-        try {
-            return withTimeout(primaryTimeoutMs) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w("AiEducationalTutor", "Primary Firebase AI model timed out after ${primaryTimeoutMs}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
-            }
-            Log.w("AiEducationalTutor", "Primary Firebase AI model hit transient failure; falling back: ${e.message}", e)
-        }
-        return withTimeout(fallbackTimeoutMs) { block(fallback) }
-    }
-
     private fun scaleBitmapForVision(bitmap: Bitmap, maxDim: Int = 960): Pair<Bitmap, Boolean> {
         val maxSide = maxOf(bitmap.width, bitmap.height)
         if (maxSide <= maxDim || bitmap.width <= 0 || bitmap.height <= 0) {
@@ -516,21 +402,6 @@ Règles essentielles :
         val targetW = (bitmap.width * ratio).toInt().coerceAtLeast(1)
         val targetH = (bitmap.height * ratio).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true) to true
-    }
-
-    private fun decodeInlineBitmap(imageBase64: String?): Bitmap? {
-        if (imageBase64.isNullOrBlank()) return null
-        return try {
-            val clean = imageBase64.substringAfter("base64,").trim()
-            val bytes = Base64.decode(clean, Base64.DEFAULT)
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            val (scaled, createdNew) = scaleBitmapForVision(decoded, maxDim = 1280)
-            if (createdNew && !decoded.isRecycled) decoded.recycle()
-            scaled
-        } catch (e: Exception) {
-            Log.w("AiEducationalTutor", "Bitmap decode failed: ${e.message}")
-            null
-        }
     }
 
     internal fun buildLeanDynamicContext(
@@ -825,6 +696,7 @@ Règles essentielles :
                     }
 
                     val eventBuffer = StringBuilder()
+                    val nonSseBuffer = StringBuilder()
                     respBody.charStream().buffered().use { reader ->
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -845,10 +717,32 @@ Règles essentielles :
                                         }
                                     }
                                 }
+                                else -> {
+                                    if (eventBuffer.isEmpty()) {
+                                        nonSseBuffer.append(line).append('\n')
+                                    }
+                                }
                             }
                         }
                         if (eventBuffer.isNotEmpty()) {
                             val delta = parseGeminiSseDataPayload(eventBuffer.toString())
+                            if (delta.isNotEmpty()) {
+                                gotText = true
+                                onChunk(delta)
+                            }
+                        } else if (!gotText && nonSseBuffer.isNotBlank()) {
+                            val rawNonSse = nonSseBuffer.toString().trim()
+                            val delta = if (rawNonSse.startsWith("[")) {
+                                val arr = JSONArray(rawNonSse)
+                                val combined = StringBuilder()
+                                for (i in 0 until arr.length()) {
+                                    val chunk = arr.optJSONObject(i)?.toString() ?: continue
+                                    combined.append(parseGeminiSseDataPayload(chunk))
+                                }
+                                combined.toString()
+                            } else {
+                                parseGeminiSseDataPayload(rawNonSse)
+                            }
                             if (delta.isNotEmpty()) {
                                 gotText = true
                                 onChunk(delta)
@@ -865,8 +759,7 @@ Règles essentielles :
 
     private fun extractHttpCodeFromThrowable(t: Throwable): Int {
         if (t is GeminiRestException) return t.httpCode
-        if (t is QuotaExceededException) return 429
-        if (t is RequestTimeoutException || t is TimeoutCancellationException) return 408
+        if (t is TimeoutCancellationException) return 408
         val msg = t.message.orEmpty()
         val match = Regex("""\b(400|401|403|404|408|429|500|503|504)\b""").find(msg)
         return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -884,11 +777,12 @@ Règles essentielles :
         for (apiKey in keys) {
             val baseUrls = resolveBaseUrlOrderForKey(effectiveCtx, apiKey)
             val models = resolveModelOrderForKey(apiKey, effectiveCtx)
-            var keyAuthRejectedAllRoutes = false
-            var authFailCountForKey = 0
+            var hadAuth401Or403 = false
+            var deadRouteCount = 0
 
             outerBase@ for (baseUrl in baseUrls) {
                 val epLabel = RemoteApiKeyManager.endpointLabel(baseUrl)
+                var lastBaseCode = 0
                 for (modelName in models) {
                     currentCoroutineContext().ensureActive()
                     var omitThinking = false
@@ -937,6 +831,7 @@ Règles essentielles :
                             throw ce
                         } catch (re: GeminiRestException) {
                             lastError = re
+                            lastBaseCode = re.httpCode
                             if (hasPartialOutput()) {
                                 Log.w("AiEducationalTutor", "REST stream cut after partial output: ${re.message}")
                                 return null
@@ -953,7 +848,7 @@ Règles essentielles :
                                 continue
                             }
                             if (code == 404) {
-                                // Model unavailable on this endpoint -> silently probe next model
+                                // Model unavailable on this endpoint -> probe next model
                                 break
                             }
                             RemoteApiKeyManager.recordAttemptResult(
@@ -970,8 +865,8 @@ Règles essentielles :
                                 break@outerBase
                             }
                             if (code == 401 || code == 403) {
-                                authFailCountForKey++
-                                keyAuthRejectedAllRoutes = authFailCountForKey >= baseUrls.size
+                                hadAuth401Or403 = true
+                                deadRouteCount++
                                 continue@outerBase
                             }
                             if (isKeyLevelHttpFailure(code, errMsg)) {
@@ -999,8 +894,11 @@ Règles essentielles :
                         }
                     }
                 }
+                if (lastBaseCode == 404) {
+                    deadRouteCount++
+                }
             }
-            if (keyAuthRejectedAllRoutes) {
+            if (hadAuth401Or403 && deadRouteCount >= baseUrls.size) {
                 RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 403)
             }
         }
@@ -1008,9 +906,8 @@ Règles essentielles :
     }
 
     /**
-     * Ask the educational assistant with hybrid streaming:
-     * uses configured Gemini/Vertex REST keys with automatic failover when available,
-     * and Firebase AI Logic (`Firebase.ai`) seamlessly as primary or backup.
+     * Ask the educational assistant exclusively using admin-configured Gemini/Vertex REST keys
+     * with automatic multi-key failover and working-route pinning.
      */
     fun askTutorStream(
         question: String,
@@ -1063,8 +960,13 @@ Règles essentielles :
 
         var lastFailure: Throwable? = null
 
-        // 1. Try REST keys first when configured (fast, zero App Check dependency, automatic multi-key failover)
-        if (restKeys.isNotEmpty()) {
+        if (restKeys.isEmpty()) {
+            lastFailure = if (effectiveCtx != null && !NetworkHelper.isOnline(effectiveCtx)) {
+                IllegalStateException("Connexion Internet requise (hors ligne).")
+            } else {
+                NoAdminApiKeyException("Aucune clé API active configurée dans l'administration.")
+            }
+        } else {
             lastFailure = executeRestStreamWithKeys(
                 effectiveCtx = effectiveCtx,
                 keys = restKeys,
@@ -1090,110 +992,15 @@ Règles essentielles :
                     }
                 }
             )
-        }
 
-        // 2. Try Firebase AI Logic (`Firebase.ai`) as primary (if no REST keys) or backup (if REST keys failed)
-        if (accumulatedSoFar.isBlank()) {
-            val normalizedTurns = buildNormalizedChatTurns(dynamicHeader, effectiveQuestion, chatHistory)
-            val historyContents: List<Content> = normalizedTurns
-                .dropLast(1)
-                .map { (role, msgText) ->
-                    content(role) { text(msgText) }
-                }
-            val finalPromptText = normalizedTurns.lastOrNull()?.second ?: effectiveQuestion
-            val attachedBitmap = decodeInlineBitmap(imageBase64)
-
-            val userTurnContent: Content = content("user") {
-                text(finalPromptText)
-                if (attachedBitmap != null) {
-                    image(attachedBitmap)
-                }
-            }
-
-            var firebaseSucceeded = false
-            try {
-                runFirebaseAiWithFallback(
-                    primaryTimeoutMs = PRIMARY_CHAT_TIMEOUT_MS,
-                    fallbackTimeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
-                    primary = primaryChatModel,
-                    fallback = fallbackChatModel
-                ) { model ->
-                    val chat = model.startChat(history = historyContents)
-                    try {
-                        chat.sendMessageStream(userTurnContent).collect { chunk ->
-                            currentCoroutineContext().ensureActive()
-                            val delta = chunk.text
-                            if (!delta.isNullOrEmpty()) {
-                                val cleaned = cleanAiToken(delta)
-                                if (cleaned.isNotEmpty()) {
-                                    accumulatedSoFar.append(cleaned)
-                                    emit(cleaned)
-                                }
-                            }
-                        }
-                    } catch (streamErr: Exception) {
-                        if (streamErr is CancellationException && streamErr !is TimeoutCancellationException) {
-                            throw streamErr
-                        }
-                        if (accumulatedSoFar.isNotEmpty()) {
-                            Log.w("AiEducationalTutor", "Chat stream ended after partial output: ${streamErr.message}")
-                        } else {
-                            throw streamErr
-                        }
-                    }
-                }
-                if (accumulatedSoFar.isNotBlank()) {
-                    firebaseSucceeded = true
-                    RemoteApiKeyManager.recordAttemptResult(
-                        context = effectiveCtx,
-                        apiKey = "firebase_ai_logic",
-                        httpCode = 200,
-                        endpointLabel = "Firebase AI",
-                        modelName = PRIMARY_MODEL_NAME,
-                        succeeded = true,
-                        diagnostic = "OK"
-                    )
-                }
-            } catch (e: CancellationException) {
-                if (e is TimeoutCancellationException) {
-                    lastFailure = e
-                    RemoteApiKeyManager.recordAttemptResult(
-                        context = effectiveCtx,
-                        apiKey = "firebase_ai_logic",
-                        httpCode = 408,
-                        endpointLabel = "Firebase AI",
-                        modelName = PRIMARY_MODEL_NAME,
-                        succeeded = false,
-                        diagnostic = e.message.orEmpty()
-                    )
-                } else {
-                    throw e
-                }
-            } catch (e: Exception) {
-                lastFailure = e
-                RemoteApiKeyManager.recordAttemptResult(
-                    context = effectiveCtx,
-                    apiKey = "firebase_ai_logic",
-                    httpCode = extractHttpCodeFromThrowable(e),
-                    endpointLabel = "Firebase AI",
-                    modelName = PRIMARY_MODEL_NAME,
-                    succeeded = false,
-                    diagnostic = e.message.orEmpty()
-                )
-                Log.w("AiEducationalTutor", "Firebase AI chat failed: ${e.message}")
-            } finally {
-                if (attachedBitmap != null && !attachedBitmap.isRecycled) {
-                    attachedBitmap.recycle()
-                }
-            }
-
-            // 3. Last-chance refresh if Firebase AI failed and we didn't have REST keys initially
-            if (!firebaseSucceeded && accumulatedSoFar.isBlank() && restKeys.isEmpty() && effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
-                val refreshedKeys = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
-                if (refreshedKeys.isNotEmpty()) {
+            // If all cached keys failed, refresh once from Firestore in case the admin just rotated keys
+            if (accumulatedSoFar.isBlank() && effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
+                val refreshed = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
+                val freshUntried = refreshed.filter { it !in restKeys }
+                if (freshUntried.isNotEmpty()) {
                     lastFailure = executeRestStreamWithKeys(
                         effectiveCtx = effectiveCtx,
-                        keys = refreshedKeys,
+                        keys = freshUntried,
                         timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
                         requestFactory = { modelName, omitThinking ->
                             buildGeminiRestChatRequestJson(
@@ -1363,19 +1170,19 @@ Règles essentielles :
             "invalid argument" in msgLower
 
         val isTimeout = t is TimeoutCancellationException ||
-            t is RequestTimeoutException ||
             t is SocketTimeoutException ||
             "deadline" in msgLower ||
             "timed out" in msgLower
 
-        val isQuotaOrDemand = t is QuotaExceededException ||
-            Regex("""\b(?:429|503|504)\b""").containsMatchIn(msgLower) ||
+        val isQuotaOrDemand = Regex("""\b(?:429|503|504)\b""").containsMatchIn(msgLower) ||
             "quota" in msgLower || "rate limit" in msgLower ||
             "too many requests" in msgLower || "resource_exhausted" in msgLower ||
             "resource exhausted" in msgLower || "unavailable" in msgLower ||
             "overloaded" in msgLower || "high demand" in msgLower
 
-        val isNetworkError = !isBadInputOnly && !isTimeout && !isQuotaOrDemand && (
+        val isNoAdminKey = t is NoAdminApiKeyException
+
+        val isNetworkError = !isBadInputOnly && !isTimeout && !isQuotaOrDemand && !isNoAdminKey && (
             hasNetworkConnectivityFailure(t) ||
                 (effectiveCtx != null && !NetworkHelper.isOnline(effectiveCtx))
             )
@@ -1416,6 +1223,11 @@ Règles essentielles :
                 "ar" -> "**يلزم الاتصال بالإنترنت**\n\nتحقق من شبكة Wi-Fi أو بيانات الهاتف وحاول مجدداً."
                 else -> "**Connexion Internet requise**\n\nVérifie ton Wi-Fi ou tes données mobiles puis réessaie."
             }
+            isNoAdminKey -> when (lang) {
+                "en" -> "**Service not configured**\n\nNo active API key is currently available from administration. Contact the administrator."
+                "ar" -> "**الخدمة غير مهيأة حالياً**\n\nلا يوجد مفتاح نشط حالياً. يرجى التواصل مع المسؤول."
+                else -> "**Service IA non configuré**\n\nAucune clé active n'est disponible côté administration pour le moment. Contacte l'administrateur."
+            }
             else -> when (lang) {
                 "en" -> "**Service temporarily unavailable**\n\nPlease try again in a moment."
                 "ar" -> "**الخدمة غير متاحة مؤقتاً**\n\nيرجى المحاولة مرة أخرى بعد لحظات."
@@ -1425,16 +1237,13 @@ Règles essentielles :
     }
 
     internal fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
         if (e is GeminiRestException) {
             if (e.httpCode in setOf(400, 401, 403, 404)) return false
             if (e.httpCode in setOf(429, 503, 504)) return true
         }
         return isTransientErrorDetails(
             isRequestTimeoutOrQuota = e is TimeoutCancellationException,
-            isServerException = e is GeminiRestException || e is ServerException,
+            isServerException = e is GeminiRestException,
             message = e.message
         )
     }
@@ -1467,10 +1276,6 @@ Règles essentielles :
         val effectiveCtx = context ?: appContext
         effectiveCtx?.let { ensureFirebaseApp(it) }
 
-        val (primaryModel, fallbackModel) = when (target) {
-            StructuredTarget.QUIZ -> primaryQuizModel to fallbackQuizModel
-            StructuredTarget.FLASHCARDS -> primaryFlashcardsModel to fallbackFlashcardsModel
-        }
         val schemaJson = when (target) {
             StructuredTarget.QUIZ -> buildRestQuizSchemaJson()
             StructuredTarget.FLASHCARDS -> buildRestFlashcardsSchemaJson()
@@ -1492,8 +1297,13 @@ Règles essentielles :
             val restOutput = StringBuilder()
             var lastFailure: Throwable? = null
 
-            // 1. Try configured REST keys first
-            if (restKeys.isNotEmpty()) {
+            if (restKeys.isEmpty()) {
+                lastFailure = if (effectiveCtx != null && !NetworkHelper.isOnline(effectiveCtx)) {
+                    IllegalStateException("Connexion Internet requise (hors ligne).")
+                } else {
+                    NoAdminApiKeyException("Aucune clé API active configurée côté administration.")
+                }
+            } else {
                 lastFailure = executeRestStreamWithKeys(
                     effectiveCtx = effectiveCtx,
                     keys = restKeys,
@@ -1517,102 +1327,36 @@ Règles essentielles :
                 if (restOutput.isNotBlank()) {
                     return restOutput.toString()
                 }
-            }
 
-            // 2. Try Firebase AI Logic (`Firebase.ai`)
-            val inputContent = content {
-                text(promptText)
-                scaledBitmaps.forEach { (bmp, _) ->
-                    image(bmp)
-                }
-            }
-            var firebaseResult = ""
-            try {
-                firebaseResult = runFirebaseAiWithFallback(
-                    primaryTimeoutMs = STRUCTURED_PRIMARY_TIMEOUT_MS,
-                    fallbackTimeoutMs = STRUCTURED_FALLBACK_TIMEOUT_MS,
-                    primary = primaryModel,
-                    fallback = fallbackModel
-                ) { model ->
-                    val out = StringBuilder()
-                    model.generateContentStream(inputContent).collect { chunk ->
-                        currentCoroutineContext().ensureActive()
-                        val delta = chunk.text
-                        if (!delta.isNullOrEmpty()) {
-                            out.append(delta)
-                            onStreamProgress(out.length)
+                // Refresh once in case an admin just rotated or re-enabled keys
+                if (effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
+                    val refreshed = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
+                    val freshUntried = refreshed.filter { it !in restKeys }
+                    if (freshUntried.isNotEmpty()) {
+                        restOutput.setLength(0)
+                        lastFailure = executeRestStreamWithKeys(
+                            effectiveCtx = effectiveCtx,
+                            keys = freshUntried,
+                            timeoutMs = STRUCTURED_FALLBACK_TIMEOUT_MS,
+                            requestFactory = { modelName, omitThinking ->
+                                buildGeminiRestStructuredRequestJson(
+                                    promptText = promptText,
+                                    pageBitmaps = scaledBitmaps.map { it.first },
+                                    responseSchemaJson = schemaJson,
+                                    thinkingLevel = "low",
+                                    omitThinkingConfig = omitThinking,
+                                    modelName = modelName
+                                )
+                            },
+                            hasPartialOutput = { restOutput.isNotEmpty() },
+                            onTextChunk = { delta ->
+                                restOutput.append(delta)
+                                onStreamProgress(restOutput.length)
+                            }
+                        )
+                        if (restOutput.isNotBlank()) {
+                            return restOutput.toString()
                         }
-                    }
-                    out.toString()
-                }
-                if (firebaseResult.isNotBlank()) {
-                    RemoteApiKeyManager.recordAttemptResult(
-                        context = effectiveCtx,
-                        apiKey = "firebase_ai_logic",
-                        httpCode = 200,
-                        endpointLabel = "Firebase AI",
-                        modelName = PRIMARY_MODEL_NAME,
-                        succeeded = true,
-                        diagnostic = "OK"
-                    )
-                    return firebaseResult
-                }
-            } catch (e: CancellationException) {
-                if (e is TimeoutCancellationException) {
-                    lastFailure = e
-                    RemoteApiKeyManager.recordAttemptResult(
-                        context = effectiveCtx,
-                        apiKey = "firebase_ai_logic",
-                        httpCode = 408,
-                        endpointLabel = "Firebase AI",
-                        modelName = PRIMARY_MODEL_NAME,
-                        succeeded = false,
-                        diagnostic = e.message.orEmpty()
-                    )
-                } else {
-                    throw e
-                }
-            } catch (e: Exception) {
-                lastFailure = e
-                RemoteApiKeyManager.recordAttemptResult(
-                    context = effectiveCtx,
-                    apiKey = "firebase_ai_logic",
-                    httpCode = extractHttpCodeFromThrowable(e),
-                    endpointLabel = "Firebase AI",
-                    modelName = PRIMARY_MODEL_NAME,
-                    succeeded = false,
-                    diagnostic = e.message.orEmpty()
-                )
-                Log.w("AiEducationalTutor", "Firebase AI structured generation failed: ${e.message}")
-            }
-
-            // 3. Last-chance refresh if Firebase AI failed and no initial REST keys were loaded
-            if (restKeys.isEmpty() && effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
-                val refreshed = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
-                if (refreshed.isNotEmpty()) {
-                    restOutput.setLength(0)
-                    lastFailure = executeRestStreamWithKeys(
-                        effectiveCtx = effectiveCtx,
-                        keys = refreshed,
-                        timeoutMs = STRUCTURED_FALLBACK_TIMEOUT_MS,
-                        requestFactory = { modelName, omitThinking ->
-                            buildGeminiRestStructuredRequestJson(
-                                promptText = promptText,
-                                pageBitmaps = scaledBitmaps.map { it.first },
-                                responseSchemaJson = schemaJson,
-                                thinkingLevel = "low",
-                                omitThinkingConfig = omitThinking,
-                                modelName = modelName
-                            )
-                        },
-                        hasPartialOutput = { restOutput.isNotEmpty() },
-                        onTextChunk = { delta ->
-                            restOutput.append(delta)
-                            onStreamProgress(restOutput.length)
-                        }
-                    )
-                    if (restOutput.isNotBlank()) {
-                        return restOutput.toString()
                     }
                 }
             }
@@ -1759,7 +1503,8 @@ Règles essentielles :
                     cleanContent
                 }.ifBlank { cleanContent }.take(10_500)
 
-                val bitmapsForBatch = if (segmentText.length < 150 || (batchIdx == 0 && pageBitmaps.isNotEmpty())) {
+                val needsVisionFallback = segmentText.length < 250 || (sourceType == "SCANNED" && segmentText.length < 500)
+                val bitmapsForBatch = if (needsVisionFallback && pageBitmaps.isNotEmpty()) {
                     pageBitmaps
                 } else {
                     emptyList()
@@ -1966,7 +1711,8 @@ Règles essentielles :
                     cleanContent
                 }.ifBlank { cleanContent }.take(10_500)
 
-                val bitmapsForBatch = if (segmentText.length < 150 || (batchIdx == 0 && pageBitmaps.isNotEmpty())) {
+                val needsVisionFallback = segmentText.length < 250 || (batchIdx == 0 && segmentText.length < 500)
+                val bitmapsForBatch = if (needsVisionFallback && pageBitmaps.isNotEmpty()) {
                     pageBitmaps
                 } else {
                     emptyList()

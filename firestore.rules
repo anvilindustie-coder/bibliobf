@@ -151,10 +151,14 @@ service cloud.firestore {
 
     function isValidAppAnalyticsMeta(data) {
       return isOptionalInt(data, 'totalOpens', 0) &&
+             isOptionalInt(data, 'totalNewOpens', 0) &&
              isOptionalInt(data, 'totalConsultations', 0) &&
              isOptionalString(data, 'dailyOpensJson', 30000) &&
+             isOptionalString(data, 'dailyNewOpensJson', 30000) &&
              isOptionalString(data, 'dailyConsultationsJson', 30000) &&
              isOptionalString(data, 'cityStatsJson', 30000) &&
+             isOptionalString(data, 'searchQueriesJson', 30000) &&
+             isOptionalString(data, 'docReadsJson', 30000) &&
              isOptionalInt(data, 'updatedAt', 0);
     }
 
