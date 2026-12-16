@@ -8,8 +8,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.example.ui.screens.onboarding.WelcomeScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.ThemeState
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +25,19 @@ class OnboardingScreenTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    private var prevReduceAnimations = false
+
+    @Before
+    fun setUp() {
+        prevReduceAnimations = ThemeState.reduceAnimations
+        ThemeState.reduceAnimations = true
+    }
+
+    @After
+    fun tearDown() {
+        ThemeState.reduceAnimations = prevReduceAnimations
+    }
 
     @Test
     fun onboardingFlow_navigatesAcrossAllFourScreensAndRedirectsToSignUp() {

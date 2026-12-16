@@ -496,7 +496,10 @@ fun DocumentGeneratorPickerSheet(
                 val rawMsg = e.message.orEmpty()
                 if (rawMsg.contains("n'est pas accessible", ignoreCase = true) ||
                     rawMsg.contains("contient pas assez", ignoreCase = true) ||
-                    rawMsg.contains("Contenu réel", ignoreCase = true)
+                    rawMsg.contains("Contenu réel", ignoreCase = true) ||
+                    rawMsg.contains("Impossible de télécharger", ignoreCase = true) ||
+                    rawMsg.contains("Impossible de lire", ignoreCase = true) ||
+                    rawMsg.contains("Connexion Internet requise", ignoreCase = true)
                 ) {
                     errorMessage = rawMsg
                 } else {

@@ -2723,14 +2723,37 @@ fun AdminDashboardScreen(
                     }
 
                     4 -> {
-                        // TAB 4: SERVICE IA GOOGLE & TÉLÉMÉTRIE D'UTILISATION
+                        // TAB 4: APIs IA, CLÉS GEMINI / VERTEX EXPRESS & TÉLÉMÉTRIE
+                        val configVersion by com.example.data.ai.RemoteApiKeyManager.configVersionFlow.collectAsStateWithLifecycle()
+                        var refreshCounter by remember { mutableIntStateOf(0) }
                         var isRefreshingStats by remember { mutableStateOf(false) }
+                        var isTestingAllKeys by remember { mutableStateOf(false) }
+                        var testingSingleKeyHash by remember { mutableStateOf<String?>(null) }
+                        var isSyncingRemoteUrl by remember { mutableStateOf(false) }
+                        var showAddKeyDialog by remember { mutableStateOf(false) }
+                        var newApiKeyInput by remember { mutableStateOf("") }
+                        var isAddingKey by remember { mutableStateOf(false) }
+                        var remoteUrlInput by remember {
+                            mutableStateOf(com.example.data.ai.RemoteApiKeyManager.getCustomGithubConfigUrl(context))
+                        }
                         var telemetrySummary by remember {
                             mutableStateOf(com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context))
                         }
+                        var liveDiagnosticsByKeyId by remember {
+                            mutableStateOf<Map<String, com.example.data.ai.RemoteApiKeyManager.KeyDiagnosticResult>>(emptyMap())
+                        }
+
+                        val keyHealthList = remember(configVersion, refreshCounter, telemetrySummary) {
+                            com.example.data.ai.RemoteApiKeyManager.getKeyHealthStatus(context)
+                        }
+                        val firebaseMetric = remember(telemetrySummary) {
+                            telemetrySummary.perKeyMetrics.firstOrNull { it.keyId == "firebase_ai_logic" }
+                        }
 
                         LaunchedEffect(Unit) {
+                            com.example.data.ai.RemoteApiKeyManager.prefetchIfNeeded(context)
                             telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
+                            refreshCounter++
                         }
 
                         LazyColumn(
@@ -2740,22 +2763,40 @@ fun AdminDashboardScreen(
                             item {
                                 LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Filled.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = ElectricBlueGlow,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Service IA Google",
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 16.sp,
-                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = ElectricBlueGlow,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Service IA & Clés API",
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 16.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = ElectricBluePrimary.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "${keyHealthList.count { it.isEnabled }}/${keyHealthList.size} active(s)",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ElectricBlueGlow,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
@@ -2774,8 +2815,12 @@ fun AdminDashboardScreen(
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
-                                                    text = "Protection active & configuration sécurisée",
-                                                    fontSize = 12.sp,
+                                                    text = if (firebaseMetric != null) {
+                                                        "Bascule hybride active • Service Google : ${firebaseMetric.successes}/${firebaseMetric.requests} OK"
+                                                    } else {
+                                                        "Bascule automatique multi-clés & Service Google actif"
+                                                    },
+                                                    fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = Color(0xFF10B981),
                                                     maxLines = 1,
@@ -2832,43 +2877,501 @@ fun AdminDashboardScreen(
                             }
 
                             item {
-                                Button(
-                                    onClick = {
-                                        if (isRefreshingStats) return@Button
-                                        isRefreshingStats = true
-                                        coroutineScope.launch {
-                                            telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
-                                            isRefreshingStats = false
-                                            snackbarHostState.showSnackbar("Statistiques actualisées.")
-                                        }
-                                    },
-                                    enabled = !isRefreshingStats,
-                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("admin_refresh_ai_stats_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (isRefreshingStats) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = Color.White
+                                    Button(
+                                        onClick = { showAddKeyDialog = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BibliobfGreen),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_add_api_key_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Ajouter clé",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    } else {
-                                        Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (isRefreshingStats) "Actualisation..." else "Actualiser stats",
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+
+                                    Button(
+                                        onClick = {
+                                            if (isTestingAllKeys) return@Button
+                                            isTestingAllKeys = true
+                                            coroutineScope.launch {
+                                                val results = com.example.data.ai.RemoteApiKeyManager.diagnoseAllKeys(context)
+                                                val updatedMap = liveDiagnosticsByKeyId.toMutableMap()
+                                                results.forEach { updatedMap[it.keyId] = it }
+                                                liveDiagnosticsByKeyId = updatedMap
+                                                telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+                                                refreshCounter++
+                                                isTestingAllKeys = false
+                                                val okCount = results.count { it.working }
+                                                snackbarHostState.showSnackbar(
+                                                    if (results.isEmpty()) "Aucune clé active à tester."
+                                                    else "$okCount/${results.size} clé(s) opérationnelle(s)."
+                                                )
+                                            }
+                                        },
+                                        enabled = !isTestingAllKeys,
+                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricBluePrimary),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_test_all_keys_btn")
+                                    ) {
+                                        if (isTestingAllKeys) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Color.White
+                                            )
+                                        } else {
+                                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isTestingAllKeys) "Test..." else "Tester tout",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
+
+                            item {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CloudSync,
+                                                contentDescription = null,
+                                                tint = ElectricBlueGlow,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Source distante (api-keys.json)",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = remoteUrlInput,
+                                            onValueChange = { remoteUrlInput = it },
+                                            placeholder = { Text("https://.../api-keys.json", fontSize = 12.sp) },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_remote_keys_url_input")
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (isSyncingRemoteUrl) return@OutlinedButton
+                                                    isSyncingRemoteUrl = true
+                                                    coroutineScope.launch {
+                                                        val res = com.example.data.ai.RemoteApiKeyManager.syncRemoteConfigUrlNow(
+                                                            context = context,
+                                                            urlInput = remoteUrlInput
+                                                        )
+                                                        isSyncingRemoteUrl = false
+                                                        refreshCounter++
+                                                        res.fold(
+                                                            onSuccess = { count ->
+                                                                snackbarHostState.showSnackbar("URL synchronisée ($count clé(s) trouvée(s)).")
+                                                            },
+                                                            onFailure = { err ->
+                                                                snackbarHostState.showSnackbar(err.message ?: "Échec de synchronisation.")
+                                                            }
+                                                        )
+                                                    }
+                                                },
+                                                enabled = !isSyncingRemoteUrl,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_sync_remote_url_btn")
+                                            ) {
+                                                if (isSyncingRemoteUrl) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Synchro URL",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (isRefreshingStats) return@OutlinedButton
+                                                    isRefreshingStats = true
+                                                    coroutineScope.launch {
+                                                        telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
+                                                        refreshCounter++
+                                                        isRefreshingStats = false
+                                                        snackbarHostState.showSnackbar("Statistiques actualisées.")
+                                                    }
+                                                },
+                                                enabled = !isRefreshingStats,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_refresh_ai_stats_button")
+                                            ) {
+                                                if (isRefreshingStats) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Filled.Assessment, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Actualiser stats",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (keyHealthList.isEmpty()) {
+                                item {
+                                    EmptyStateView(
+                                        icon = Icons.Filled.VpnKey,
+                                        title = "Aucune clé API configurée",
+                                        description = "Ajoute une clé Gemini (AIza...) ou Vertex Express (AQ....) pour activer le secours multi-clés."
+                                    )
+                                }
+                            } else {
+                                items(keyHealthList, key = { it.rawKey }) { keyInfo ->
+                                    val keyHash = remember(keyInfo.rawKey) { keyInfo.metrics.keyId }
+                                    val liveDiag = liveDiagnosticsByKeyId[keyHash]
+                                    val isTestingThis = testingSingleKeyHash == keyHash
+                                    val statusColor = when (keyInfo.status) {
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE -> Color(0xFF10B981)
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429 -> BibliobfOrange
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED -> BibliobfRed
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.DISABLED -> Color(0xFF64748B)
+                                    }
+                                    val statusLabel = when (keyInfo.status) {
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.ACTIVE -> "ACTIVE"
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.COOLDOWN_429 -> "QUOTA 429"
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.REJECTED -> "REFUSÉE"
+                                        com.example.data.ai.RemoteApiKeyManager.KeyStatus.DISABLED -> "DÉSACTIVÉE"
+                                    }
+
+                                    LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.VpnKey,
+                                                        contentDescription = null,
+                                                        tint = statusColor,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Column {
+                                                        Text(
+                                                            text = keyInfo.maskedPreview,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 14.sp,
+                                                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                            maxLines = 1
+                                                        )
+                                                        Text(
+                                                            text = if (keyInfo.isBuiltInFallback) {
+                                                                "${keyInfo.providerLabel} • Intégrée"
+                                                            } else {
+                                                                keyInfo.providerLabel
+                                                            },
+                                                            fontSize = 11.sp,
+                                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                        )
+                                                    }
+                                                }
+
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = statusColor.copy(alpha = 0.16f),
+                                                    border = BorderStroke(0.8.dp, statusColor.copy(alpha = 0.45f))
+                                                ) {
+                                                    Text(
+                                                        text = statusLabel,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = statusColor,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            val m = keyInfo.metrics
+                                            Text(
+                                                text = "Req: ${m.requests}  •  OK: ${m.successes}  •  429: ${m.quota429s}  •  Err: ${m.authErrors + m.otherErrors}",
+                                                fontSize = 11.5.sp,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                            )
+
+                                            val diagText = liveDiag?.let { d ->
+                                                "${d.diagnosticMessage} (${d.latencyMs} ms)"
+                                            } ?: m.lastDiagnostic
+                                            if (diagText.isNotBlank()) {
+                                                val diagIsOk = liveDiag?.working == true || (liveDiag == null && m.lastHttpCode == 200)
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = (if (diagIsOk) Color(0xFF10B981) else BibliobfRed).copy(alpha = 0.10f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = diagText,
+                                                        fontSize = 11.sp,
+                                                        color = if (diagIsOk) Color(0xFF10B981) else BibliobfRed,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Switch(
+                                                        checked = keyInfo.isEnabled,
+                                                        onCheckedChange = { checked ->
+                                                            coroutineScope.launch {
+                                                                val res = com.example.data.ai.RemoteApiKeyManager.setKeyEnabled(
+                                                                    context = context,
+                                                                    rawKey = keyInfo.rawKey,
+                                                                    enabled = checked
+                                                                )
+                                                                refreshCounter++
+                                                                res.fold(
+                                                                    onSuccess = {
+                                                                        snackbarHostState.showSnackbar(
+                                                                            if (checked) "Clé activée." else "Clé désactivée."
+                                                                        )
+                                                                    },
+                                                                    onFailure = { err ->
+                                                                        snackbarHostState.showSnackbar(err.message ?: "Erreur mise à jour.")
+                                                                    }
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = if (keyInfo.isEnabled) "Active" else "En pause",
+                                                        fontSize = 12.sp,
+                                                        color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                    )
+                                                }
+
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            if (isTestingThis) return@OutlinedButton
+                                                            testingSingleKeyHash = keyHash
+                                                            coroutineScope.launch {
+                                                                val diag = com.example.data.ai.RemoteApiKeyManager.diagnoseSingleKey(
+                                                                    context = context,
+                                                                    rawKey = keyInfo.rawKey
+                                                                )
+                                                                liveDiagnosticsByKeyId = liveDiagnosticsByKeyId + (keyHash to diag)
+                                                                telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+                                                                refreshCounter++
+                                                                testingSingleKeyHash = null
+                                                                snackbarHostState.showSnackbar(
+                                                                    if (diag.working) "Clé OK (${diag.latencyMs} ms)"
+                                                                    else "Échec test : ${diag.diagnosticMessage}"
+                                                                )
+                                                            }
+                                                        },
+                                                        enabled = !isTestingThis,
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
+                                                        if (isTestingThis) {
+                                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                        } else {
+                                                            Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        }
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Tester", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                                    }
+
+                                                    IconButton(
+                                                        onClick = {
+                                                            coroutineScope.launch {
+                                                                val res = com.example.data.ai.RemoteApiKeyManager.deleteConfiguredKey(
+                                                                    context = context,
+                                                                    rawKey = keyInfo.rawKey
+                                                                )
+                                                                refreshCounter++
+                                                                res.fold(
+                                                                    onSuccess = {
+                                                                        snackbarHostState.showSnackbar(
+                                                                            if (keyInfo.isBuiltInFallback) "Clé intégrée désactivée."
+                                                                            else "Clé supprimée."
+                                                                        )
+                                                                    },
+                                                                    onFailure = { err ->
+                                                                        snackbarHostState.showSnackbar(err.message ?: "Erreur lors de la suppression.")
+                                                                    }
+                                                                )
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(48.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.DeleteOutline,
+                                                            contentDescription = "Supprimer cette clé",
+                                                            tint = BibliobfRed
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showAddKeyDialog) {
+                            AlertDialog(
+                                onDismissRequest = { if (!isAddingKey) showAddKeyDialog = false },
+                                title = {
+                                    Text(
+                                        text = "Ajouter une clé API IA",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "Saisis une clé Gemini (AIza...) ou Vertex Express (AQ....). Tu peux en coller plusieurs séparées par des virgules.",
+                                            fontSize = 12.5.sp,
+                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                        )
+                                        OutlinedTextField(
+                                            value = newApiKeyInput,
+                                            onValueChange = { newApiKeyInput = it },
+                                            placeholder = { Text("AIza... ou AQ....") },
+                                            singleLine = false,
+                                            maxLines = 3,
+                                            enabled = !isAddingKey,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_new_api_key_field")
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            if (isAddingKey) return@Button
+                                            val rawInput = newApiKeyInput.trim()
+                                            isAddingKey = true
+                                            coroutineScope.launch {
+                                                val res = com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(
+                                                    context = context,
+                                                    rawKeyInput = rawInput
+                                                )
+                                                res.fold(
+                                                    onSuccess = {
+                                                        val addedKeys = com.example.data.ai.RemoteApiKeyManager.splitAndFilterKeys(rawInput)
+                                                        val firstDiag = addedKeys.firstOrNull()?.let { k ->
+                                                            com.example.data.ai.RemoteApiKeyManager.diagnoseSingleKey(context, k)
+                                                        }
+                                                        if (firstDiag != null) {
+                                                            liveDiagnosticsByKeyId = liveDiagnosticsByKeyId + (firstDiag.keyId to firstDiag)
+                                                        }
+                                                        telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+                                                        refreshCounter++
+                                                        isAddingKey = false
+                                                        newApiKeyInput = ""
+                                                        showAddKeyDialog = false
+                                                        snackbarHostState.showSnackbar(
+                                                            when {
+                                                                firstDiag?.working == true -> "Clé ajoutée et validée (${firstDiag.latencyMs} ms)."
+                                                                firstDiag != null -> "Clé ajoutée (test : ${firstDiag.diagnosticMessage})."
+                                                                else -> "Clé ajoutée."
+                                                            }
+                                                        )
+                                                    },
+                                                    onFailure = { err ->
+                                                        isAddingKey = false
+                                                        snackbarHostState.showSnackbar(err.message ?: "Clé invalide.")
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        enabled = !isAddingKey && newApiKeyInput.isNotBlank()
+                                    ) {
+                                        if (isAddingKey) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                        Text("Ajouter & tester", maxLines = 1, softWrap = false)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { showAddKeyDialog = false },
+                                        enabled = !isAddingKey
+                                    ) {
+                                        Text("Annuler")
+                                    }
+                                }
+                            )
                         }
                     }
 

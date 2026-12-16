@@ -46,8 +46,14 @@ sealed class Screen(val route: String) {
     
     object AiAssistant : Screen("ai_assistant?docId={docId}&question={question}") {
         fun createRoute(docId: String? = null, question: String? = null): String {
-            val docParam = if (!docId.isNullOrBlank()) android.net.Uri.encode(docId) else ""
-            val qParam = if (!question.isNullOrBlank()) android.net.Uri.encode(question) else ""
+            val cleanDocId = docId?.trim()?.takeIf { it.isNotBlank() }
+            val cleanQ = question
+                ?.replace(Regex("[\\r\\n]+"), " ")
+                ?.trim()
+                ?.take(400)
+                ?.takeIf { it.isNotBlank() }
+            val docParam = cleanDocId?.let { android.net.Uri.encode(it) } ?: ""
+            val qParam = cleanQ?.let { android.net.Uri.encode(it) } ?: ""
             return "ai_assistant?docId=$docParam&question=$qParam"
         }
     }

@@ -426,30 +426,33 @@ object PdfStorageManager {
 
             val candidateUrls = buildCandidateUrls(doc)
             if (candidateUrls.isNotEmpty()) {
-                for (candidateUrl in candidateUrls) {
-                    try {
-                        onProgress(0.25f)
-                        val ok = NetworkHelper.downloadUrlToFileResilient(
-                            url = candidateUrl,
-                            targetFile = tempFile,
-                            userAgent = "BiblioBF-Android-Client",
-                            maxBytes = 50L * 1024L * 1024L,
-                            onProgress = onProgress
-                        )
-                        if (ok && isPdfValid(tempFile)) {
-                            if (targetFile.exists()) targetFile.delete()
-                            if (!tempFile.renameTo(targetFile)) {
-                                tempFile.copyTo(targetFile, overwrite = true)
-                                tempFile.delete()
+                val maxPasses = if (NetworkHelper.isOnline(context)) 2 else 1
+                for (pass in 1..maxPasses) {
+                    for (candidateUrl in candidateUrls) {
+                        try {
+                            onProgress(if (pass == 1) 0.15f else 0.25f)
+                            val ok = NetworkHelper.downloadUrlToFileResilient(
+                                url = candidateUrl,
+                                targetFile = tempFile,
+                                userAgent = "BiblioBF-Android-Client",
+                                maxBytes = 50L * 1024L * 1024L,
+                                onProgress = onProgress
+                            )
+                            if (ok && isPdfValid(tempFile)) {
+                                if (targetFile.exists()) targetFile.delete()
+                                if (!tempFile.renameTo(targetFile)) {
+                                    tempFile.copyTo(targetFile, overwrite = true)
+                                    tempFile.delete()
+                                }
+                                onProgress(1.0f)
+                                return@withContext targetFile
                             }
-                            onProgress(1.0f)
-                            return@withContext targetFile
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "downloadRealPdfOnly HTTP failed: ${e.message}")
-                    } finally {
-                        if (tempFile.exists()) {
-                            try { tempFile.delete() } catch (_: Exception) {}
+                        } catch (e: Exception) {
+                            Log.w(TAG, "downloadRealPdfOnly HTTP pass $pass failed: ${e.message}")
+                        } finally {
+                            if (tempFile.exists()) {
+                                try { tempFile.delete() } catch (_: Exception) {}
+                            }
                         }
                     }
                 }

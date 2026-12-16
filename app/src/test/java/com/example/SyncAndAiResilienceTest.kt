@@ -977,4 +977,82 @@ class SyncAndAiResilienceTest {
             prefs.edit().clear().commit()
         }
     }
+
+    @Test
+    fun remoteApiKeyManager_adminCrudTelemetryAndRoutingWorkReliably() = runBlocking {
+        val prefs = context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        try {
+            val geminiKey = "AIzaSyAdminTestKey00000000000001"
+            val vertexKey = "AQ.Ab8RN6AdminTestKey000000000002"
+
+            val addResult = com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(context, "$geminiKey\n$vertexKey")
+            assertTrue(addResult.isSuccess)
+            val afterAdd = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
+            assertTrue(afterAdd.contains(geminiKey))
+            assertTrue(afterAdd.contains(vertexKey))
+
+            val disableResult = com.example.data.ai.RemoteApiKeyManager.setKeyEnabled(context, geminiKey, false)
+            assertTrue(disableResult.isSuccess)
+            val afterDisable = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
+            assertFalse(afterDisable.contains(geminiKey))
+            assertTrue(afterDisable.contains(vertexKey))
+
+            val enableResult = com.example.data.ai.RemoteApiKeyManager.setKeyEnabled(context, geminiKey, true)
+            assertTrue(enableResult.isSuccess)
+            assertTrue(com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context).contains(geminiKey))
+
+            val deleteResult = com.example.data.ai.RemoteApiKeyManager.deleteConfiguredKey(context, vertexKey)
+            assertTrue(deleteResult.isSuccess)
+            assertFalse(com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context).contains(vertexKey))
+
+            val invalidUrlSync = com.example.data.ai.RemoteApiKeyManager.syncRemoteConfigUrlNow(context, "http://insecure.example.com/keys.json")
+            assertTrue(invalidUrlSync.isFailure)
+
+            com.example.data.ai.RemoteApiKeyManager.recordAttemptResult(
+                context = context,
+                apiKey = "firebase_ai_logic",
+                httpCode = 200,
+                endpointLabel = "Firebase AI Logic",
+                modelName = "gemini-4-hydrogen",
+                succeeded = true
+            )
+            val summary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+            val firebaseMetric = summary.perKeyMetrics.firstOrNull { it.keyId == "firebase_ai_logic" }
+            assertNotNull(firebaseMetric)
+            assertEquals("Service IA Google", firebaseMetric!!.maskedPreview)
+            assertEquals("Firebase AI Logic", firebaseMetric.providerLabel)
+
+            val aqUrls = AiEducationalTutor.resolveBaseUrlOrderForKey(context, vertexKey)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_VERTEX_V1, aqUrls.first())
+            val aizaUrls = AiEducationalTutor.resolveBaseUrlOrderForKey(context, geminiKey)
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA, aizaUrls.first())
+            val models = AiEducationalTutor.resolveModelOrderForKey(geminiKey, context)
+            assertEquals("gemini-2.5-flash", models.first())
+        } finally {
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            prefs.edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun aiAssistantRoute_andDocumentExtractorMessages_handlePercentAndNetworkState() {
+        val route = com.example.ui.navigation.Screen.AiAssistant.createRoute(
+            docId = "doc_123",
+            question = "Explique 100%\nde ce chapitre"
+        )
+        assertTrue(route.startsWith("ai_assistant?docId=doc_123&question="))
+        val encodedQuestion = route.substringAfter("&question=")
+        val decodedOnce = android.net.Uri.decode(encodedQuestion)
+        assertEquals("Explique 100% de ce chapitre", decodedOnce)
+
+        val onlineMsg = com.example.util.DocumentContentExtractor.buildUnavailableContentMessage(isOnline = true)
+        assertFalse(onlineMsg.contains("vérifie ta connexion", ignoreCase = true))
+        assertFalse(onlineMsg.contains("Connexion Internet requise", ignoreCase = true))
+        assertTrue(onlineMsg.contains("réseau actuel", ignoreCase = true))
+
+        val offlineMsg = com.example.util.DocumentContentExtractor.buildUnavailableContentMessage(isOnline = false)
+        assertTrue(offlineMsg.contains("Connexion Internet requise", ignoreCase = true))
+    }
 }

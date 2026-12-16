@@ -670,9 +670,14 @@ object RemoteApiKeyManager {
         diagnostic: String,
         now: Long
     ): AiTelemetrySummary {
-        val keyId = keyHashId(apiKey)
-        val masked = maskKeyPreview(apiKey)
-        val provider = if (apiKey.trim().startsWith("AQ.")) "Vertex Express" else "Gemini AI"
+        val isFirebaseAiLogic = apiKey == "firebase_ai_logic"
+        val keyId = if (isFirebaseAiLogic) "firebase_ai_logic" else keyHashId(apiKey)
+        val masked = if (isFirebaseAiLogic) "Service IA Google" else maskKeyPreview(apiKey)
+        val provider = when {
+            isFirebaseAiLogic -> "Firebase AI Logic"
+            apiKey.trim().startsWith("AQ.") -> "Vertex Express"
+            else -> "Gemini AI"
+        }
         val cleanDiag = AppErrorReporter.sanitizeSensitiveText(diagnostic).take(200)
         val is429 = !succeeded && httpCode == 429
         val isAuth = !succeeded && (httpCode == 401 || httpCode == 403)
@@ -872,20 +877,23 @@ object RemoteApiKeyManager {
         val cachedRoute = getWorkingRouteForKey(appCtx, cleanKey)
         val baseCandidates = buildList {
             cachedRoute?.first?.let { add(it) }
-            add(ENDPOINT_GEMINI_V1BETA)
-            add(ENDPOINT_VERTEX_V1)
             if (cleanKey.startsWith("AQ.")) {
+                add(ENDPOINT_VERTEX_V1)
                 add(ENDPOINT_VERTEX_V1BETA1)
+                add(ENDPOINT_GEMINI_V1BETA)
+            } else {
+                add(ENDPOINT_GEMINI_V1BETA)
+                add(ENDPOINT_VERTEX_V1)
             }
         }.distinct()
 
         val modelCandidates = buildList {
             cachedRoute?.second?.let { add(it) }
+            add("gemini-2.5-flash")
             add("gemini-3.5-flash")
             add("gemini-3.5-flash-lite")
             add("gemini-flash-lite-latest")
             add("gemini-3.8-flash")
-            add("gemini-2.5-flash")
         }.distinct()
 
         val startMs = System.currentTimeMillis()
@@ -906,34 +914,49 @@ object RemoteApiKeyManager {
                         .header("x-goog-api-key", cleanKey)
                         .build()
                     fastHttpClient.newCall(req).execute().use { resp ->
-                        bestCode = resp.code
-                        bestEndpoint = epLabel
-                        bestModel = model
+                        val respCode = resp.code
                         if (resp.isSuccessful) {
+                            bestCode = respCode
+                            bestEndpoint = epLabel
+                            bestModel = model
                             foundWorking = true
                             bestMsg = "Opérationnelle ($epLabel • $model)"
                             markKeySucceeded(cleanKey)
                             rememberWorkingRouteForKey(appCtx, cleanKey, baseUrl, model)
-                            recordAttemptResult(appCtx, cleanKey, resp.code, epLabel, model, true, bestMsg)
+                            recordAttemptResult(appCtx, cleanKey, respCode, epLabel, model, true, bestMsg)
                             break@outer
                         } else {
                             val errBody = resp.body?.string().orEmpty()
                             val apiErrMsg = runCatching {
                                 JSONObject(errBody).optJSONObject("error")?.optString("message", "").orEmpty()
                             }.getOrDefault("")
-                            bestMsg = "HTTP ${resp.code}: ${apiErrMsg.ifBlank { resp.message }.take(140)}"
-                            if (resp.code == 429) {
+                            val errDetail = "HTTP $respCode: ${apiErrMsg.ifBlank { resp.message }.take(140)}"
+                            if (respCode == 429) {
+                                bestCode = 429
+                                bestEndpoint = epLabel
+                                bestModel = model
+                                bestMsg = errDetail
                                 markKeyFailed(appCtx, cleanKey, 429)
                                 recordAttemptResult(appCtx, cleanKey, 429, epLabel, model, false, bestMsg)
                                 break@outer
                             }
-                            if (resp.code == 401 || resp.code == 403) {
+                            // Preserve non-404 errors as most informative if no model succeeds
+                            if (bestCode == 0 || respCode != 404) {
+                                bestCode = respCode
+                                bestEndpoint = epLabel
+                                bestModel = model
+                                bestMsg = errDetail
+                            }
+                            if (respCode == 401 || respCode == 403) {
+                                // Clé non autorisée sur cet endpoint -> essayer l'endpoint suivant
                                 continue@outer
                             }
                         }
                     }
                 } catch (t: Throwable) {
-                    bestMsg = t.message?.take(120) ?: "Erreur réseau"
+                    if (bestCode == 0) {
+                        bestMsg = t.message?.take(120) ?: "Erreur réseau"
+                    }
                 }
             }
         }
@@ -1292,6 +1315,44 @@ object RemoteApiKeyManager {
         )
     }
 
+    suspend fun syncRemoteConfigUrlNow(
+        context: Context,
+        urlInput: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cleanUrl = urlInput.trim()
+        if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("L'URL distante doit commencer par https://"))
+        }
+        val appCtx = context.applicationContext ?: context
+        setCustomGithubConfigUrl(appCtx, cleanUrl)
+        if (cleanUrl.isBlank()) {
+            _configVersionFlow.value = System.currentTimeMillis()
+            return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
+        }
+        if (!NetworkHelper.isOnline(appCtx)) {
+            return@withContext Result.failure(IllegalStateException("URL enregistrée, mais appareil hors ligne pour synchroniser."))
+        }
+        val body = fetchUrlText(cleanUrl)
+            ?: return@withContext Result.failure(IllegalStateException("Impossible de joindre l'URL distante configurée."))
+        val parsed = parseRemoteKeysPayload(body)
+        if (parsed.keys.isNotEmpty()) {
+            val merged = (readCachedRemoteKeys(appCtx) + parsed.keys).distinct()
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val jsonArr = JSONArray().apply { merged.forEach { put(it) } }.toString()
+            prefs.edit()
+                .putString(KEY_CACHED_REMOTE_KEYS, jsonArr)
+                .putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
+                .apply()
+            memoryRemoteKeys = merged
+            parsed.keys.forEach { k ->
+                rejectedSessionKeys.remove(k)
+                rateLimitedUntilMs.remove(k)
+            }
+            _configVersionFlow.value = System.currentTimeMillis()
+        }
+        Result.success(parsed.keys.size)
+    }
+
     private suspend fun publishCloudAiConfigInternal(
         context: Context,
         cleanKeys: List<String>,
@@ -1318,6 +1379,7 @@ object RemoteApiKeyManager {
         editor.apply()
         _configVersionFlow.value = System.currentTimeMillis()
 
+        // Best-effort sync with protected Firestore ai_config when authorized, without blocking local admin operations
         val now = System.currentTimeMillis()
         val disabledList = disabledKeys.toList()
         val data = mapOf(
@@ -1327,73 +1389,20 @@ object RemoteApiKeyManager {
             "updatedAt" to now
         )
 
-        try {
+        runCatching {
             val dbId = try {
                 appCtx.getString(R.string.firestore_database_id).trim()
             } catch (_: Throwable) {
                 ""
             }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
             val db = FirebaseFirestore.getInstance(dbId)
-            val ok = withTimeoutOrNull(5_000L) {
+            withTimeoutOrNull(3_000L) {
                 db.collection(COLLECTION_META).document(DOC_AI_CONFIG)
                     .set(data, SetOptions.merge())
                     .await()
-                true
-            } == true
-            if (ok) {
-                return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Firestore SDK ai_config write failed: ${e.message}")
         }
 
-        val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(appCtx)
-            ?: return@withContext Result.failure(Exception("Configuration Firestore indisponible."))
-        val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_AI_CONFIG?key=$apiKey"
-        val valuesArr = JSONArray().apply {
-            cleanKeys.forEach { k -> put(JSONObject().put("stringValue", k)) }
-        }
-        val disabledArr = JSONArray().apply {
-            disabledList.forEach { k -> put(JSONObject().put("stringValue", k)) }
-        }
-        val fields = JSONObject()
-            .put("apiKeys", JSONObject().put("arrayValue", JSONObject().put("values", valuesArr)))
-            .put("disabledKeys", JSONObject().put("arrayValue", JSONObject().put("values", disabledArr)))
-            .put("remoteConfigUrl", JSONObject().put("stringValue", cleanUrl))
-            .put("updatedAt", JSONObject().put("integerValue", now.toString()))
-        val body = JSONObject().put("fields", fields).toString()
-
-        try {
-            val req = Request.Builder()
-                .url(endpoint)
-                .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                .build()
-            fastHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
-                }
-            }
-        } catch (_: Throwable) {
-        }
-
-        try {
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("X-HTTP-Method-Override", "PATCH")
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) {
-                return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
-            }
-        } catch (_: Throwable) {
-        }
-
-        Result.failure(Exception("Enregistré localement, mais échec d'envoi vers Firestore (vérifiez les règles ou la connexion)."))
+        Result.success(getOrderedCandidateKeys(appCtx).size)
     }
 }

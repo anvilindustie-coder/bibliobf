@@ -35,9 +35,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.util.configureAppCheck(this, intent)
         com.example.ui.theme.ThemeState.init(applicationContext)
         com.example.ui.i18n.LanguageState.init(applicationContext)
-        com.example.util.configureAppCheck(this, intent)
         com.example.data.ai.AiEducationalTutor.initAppContext(applicationContext)
         com.example.data.ai.RemoteApiKeyManager.prefetchIfNeeded(applicationContext)
         com.example.data.model.RemoteSchoolsManager.prefetchAndListen(applicationContext)

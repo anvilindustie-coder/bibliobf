@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -114,11 +115,11 @@ fun WelcomeScreen(
         }
     }
 
-    val floatOffset = if (reduceMotion) {
-        0f
+    val floatOffsetState = if (reduceMotion) {
+        remember { mutableFloatStateOf(0f) }
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "onboarding_float")
-        val value by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = -3f,
             targetValue = 3f,
             animationSpec = infiniteRepeatable(
@@ -127,7 +128,6 @@ fun WelcomeScreen(
             ),
             label = "illustration_float"
         )
-        value
     }
 
     OnboardingAtmosphericBackground(
@@ -204,7 +204,7 @@ fun WelcomeScreen(
                             contentAlpha = contentAlpha,
                             isDark = isDark,
                             reduceMotion = reduceMotion,
-                            floatOffset = floatOffset,
+                            floatOffsetProvider = { floatOffsetState.value },
                             viewportMetrics = metrics,
                             isLandscapeSplit = isLandscapeSplit,
                             maxContentWidth = maxContentWidth,
@@ -356,7 +356,7 @@ private fun OnboardingSlideContent(
     contentAlpha: Float,
     isDark: Boolean,
     reduceMotion: Boolean,
-    floatOffset: Float,
+    floatOffsetProvider: () -> Float,
     viewportMetrics: OnboardingViewportMetrics,
     isLandscapeSplit: Boolean,
     maxContentWidth: Dp,
@@ -427,7 +427,7 @@ private fun OnboardingSlideContent(
                     contentDescription = imgDescription,
                     isDark = isDark,
                     translationXPx = heroParallaxX,
-                    translationYPx = floatOffset,
+                    translationYPxProvider = floatOffsetProvider,
                     scale = heroScale,
                     modifier = Modifier
                         .weight(0.42f)
@@ -486,7 +486,7 @@ private fun OnboardingSlideContent(
                     contentDescription = imgDescription,
                     isDark = isDark,
                     translationXPx = heroParallaxX,
-                    translationYPx = floatOffset,
+                    translationYPxProvider = floatOffsetProvider,
                     scale = heroScale,
                     modifier = Modifier
                         .fillMaxWidth()

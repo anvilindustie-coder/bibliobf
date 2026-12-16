@@ -119,10 +119,14 @@ fun AiAssistantScreen(
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val currentUser by authRepository.getCurrentUserFlow().collectAsStateWithLifecycle(initialValue = null)
-    val userGrade = currentUser?.gradeLevel ?: "3e"
-    val userId = currentUser?.id ?: ""
-    val userName = currentUser?.firstName?.takeIf { it.isNotBlank() }
-        ?: (currentUser?.fullName?.split(" ")?.firstOrNull { it.isNotBlank() } ?: "Élève")
+    val fallbackUser by produceState<UserEntity?>(initialValue = null) {
+        value = withContext(Dispatchers.IO) { authRepository.getCurrentUserSync() }
+    }
+    val effectiveUser = currentUser ?: fallbackUser
+    val userGrade = effectiveUser?.gradeLevel?.takeIf { it.isNotBlank() } ?: "3e"
+    val userId = effectiveUser?.id?.takeIf { it.isNotBlank() } ?: "local_student"
+    val userName = effectiveUser?.firstName?.takeIf { it.isNotBlank() }
+        ?: (effectiveUser?.fullName?.split(" ")?.firstOrNull { it.isNotBlank() } ?: "Élève")
 
     val activeDocument by if (!docId.isNullOrBlank()) {
         repository.getDocumentById(docId).collectAsStateWithLifecycle(initialValue = null)
@@ -384,8 +388,8 @@ fun AiAssistantScreen(
         welcomeSeed,
         userName,
         userGrade,
-        currentUser?.seriesOrOption,
-        currentUser?.preferredSubjects,
+        effectiveUser?.seriesOrOption,
+        effectiveUser?.preferredSubjects,
         activeDocument?.id,
         lastReadDoc?.id,
         userStats?.documentsReadCount,
@@ -396,7 +400,7 @@ fun AiAssistantScreen(
         buildPersonalizedWelcomeMessage(
             userName = userName,
             userGrade = userGrade,
-            user = currentUser,
+            user = effectiveUser,
             userStats = userStats,
             studyStats = studyStats,
             lastReadDoc = lastReadDoc,
@@ -431,28 +435,40 @@ fun AiAssistantScreen(
     }
 
     // Contextual Suggestions generated based on the active topic, grade, series, and refreshed dynamically
-    val userSeries = currentUser?.seriesOrOption ?: ""
+    val userSeries = effectiveUser?.seriesOrOption ?: ""
     val contextualSuggestions = remember(messages, userGrade, userSeries, suggestionSeed) {
         calculateContextualSuggestions(messages, userGrade, suggestionSeed, userSeries)
     }
 
-    // Auto-send initial question if passed from document reader or detail
-    LaunchedEffect(initialQuestion, userId, currentSessionId, activeDocument) {
-        if (!initialQuestion.isNullOrBlank() && userId.isNotEmpty()) {
+    var initialQuestionDispatched by rememberSaveable(docId, initialQuestion) { mutableStateOf(false) }
+
+    // Auto-send initial question reliably without cancelling on async Room/Flow emissions
+    LaunchedEffect(initialQuestion, docId) {
+        if (!initialQuestion.isNullOrBlank() && !initialQuestionDispatched) {
+            initialQuestionDispatched = true
             if (messages.none { it.text == initialQuestion && it.isUser }) {
                 isLoading = true
                 streamingResponse = ""
                 activeGenerationJob = coroutineScope.launch {
+                    val resolvedUser = effectiveUser ?: withContext(Dispatchers.IO) { authRepository.getCurrentUserSync() }
+                    val resolvedUserId = resolvedUser?.id?.takeIf { it.isNotBlank() } ?: userId
+                    val resolvedGrade = resolvedUser?.gradeLevel?.takeIf { it.isNotBlank() } ?: userGrade
+                    val resolvedName = resolvedUser?.firstName?.takeIf { it.isNotBlank() }
+                        ?: (resolvedUser?.fullName?.split(" ")?.firstOrNull { it.isNotBlank() } ?: userName)
+
                     val saveUserMsgJob = launch(Dispatchers.IO) {
                         repository.saveChatMessageInSession(
-                            userId = userId,
+                            userId = resolvedUserId,
                             sessionId = currentSessionId,
                             text = initialQuestion,
                             isUser = true,
                             sessionTitle = initialQuestion
                         )
                     }
-                    val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
+                    val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) {
+                        runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
+                            ?: repository.getDocumentByIdDirect(docId)
+                    } else null
                     val transcription = targetDoc?.let { doc ->
                         val rawOcr = doc.pdfSamplePagesJson.trim()
                         if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
@@ -466,7 +482,7 @@ fun AiAssistantScreen(
                         runCatching {
                             repository.buildAiLibraryCatalogContext(
                                 query = initialQuestion,
-                                userGrade = userGrade
+                                userGrade = resolvedGrade
                             ).first
                         }.getOrNull()
                     } else null
@@ -474,7 +490,7 @@ fun AiAssistantScreen(
                         runCatching {
                             repository.buildAiAstucesCatalogContext(
                                 query = initialQuestion,
-                                userGrade = userGrade
+                                userGrade = resolvedGrade
                             ).first
                         }.getOrNull()
                     } else null
@@ -484,8 +500,8 @@ fun AiAssistantScreen(
                     try {
                         aiTutor.askTutorStream(
                             question = initialQuestion,
-                            userGrade = userGrade,
-                            userName = userName,
+                            userGrade = resolvedGrade,
+                            userName = resolvedName,
                             chatHistory = messages,
                             activeDocTitle = targetDoc?.title ?: activeDocument?.title,
                             activeSubject = targetDoc?.subject ?: activeDocument?.subject,
@@ -517,7 +533,7 @@ fun AiAssistantScreen(
                         val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
                         if (textToSave.isNotBlank()) {
                             repository.saveChatMessageInSession(
-                                userId = userId,
+                                userId = resolvedUserId,
                                 sessionId = currentSessionId,
                                 text = textToSave,
                                 isUser = false

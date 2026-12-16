@@ -639,8 +639,7 @@ fun BibliobfNavGraph(
                     route = Screen.DocumentDetail.route,
                     arguments = listOf(navArgument("docId") { type = NavType.StringType })
                 ) { backStackEntry ->
-                    val rawDocId = backStackEntry.arguments?.getString("docId") ?: ""
-                    val docId = android.net.Uri.decode(rawDocId)
+                    val docId = backStackEntry.arguments?.getString("docId").orEmpty()
                     DocumentDetailScreen(
                         docId = docId,
                         repository = repository,
@@ -678,8 +677,7 @@ fun BibliobfNavGraph(
                         }
                     )
                 ) { backStackEntry ->
-                    val rawDocId = backStackEntry.arguments?.getString("docId") ?: ""
-                    val docId = android.net.Uri.decode(rawDocId)
+                    val docId = backStackEntry.arguments?.getString("docId").orEmpty()
                     val page = backStackEntry.arguments?.getInt("page") ?: 1
                     val correctionParam = backStackEntry.arguments?.getInt("correction") ?: -1
                     PdfReaderScreen(
@@ -711,10 +709,8 @@ fun BibliobfNavGraph(
                         }
                     )
                 ) { backStackEntry ->
-                    val rawDocId = backStackEntry.arguments?.getString("docId")?.ifBlank { null }
-                    val docId = rawDocId?.let { android.net.Uri.decode(it) }?.ifBlank { null }
-                    val rawQ = backStackEntry.arguments?.getString("question")?.ifBlank { null }
-                    val question = rawQ?.let { android.net.Uri.decode(it) }?.ifBlank { null }
+                    val docId = backStackEntry.arguments?.getString("docId")?.ifBlank { null }
+                    val question = backStackEntry.arguments?.getString("question")?.ifBlank { null }
                     AiAssistantScreen(
                         docId = docId,
                         initialQuestion = question,

@@ -221,7 +221,7 @@ internal fun OnboardingHeroIllustration(
     contentDescription: String,
     isDark: Boolean,
     translationXPx: Float,
-    translationYPx: Float,
+    translationYPxProvider: () -> Float,
     scale: Float,
     modifier: Modifier = Modifier
 ) {
@@ -229,7 +229,7 @@ internal fun OnboardingHeroIllustration(
     Box(
         modifier = modifier.graphicsLayer {
             translationX = translationXPx
-            translationY = translationYPx
+            translationY = translationYPxProvider()
             scaleX = scale
             scaleY = scale
         },

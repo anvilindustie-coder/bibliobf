@@ -209,17 +209,27 @@ fun DocumentDirectTransformSheet(
                 generationJob = null
                 generationProgress = 0f
                 val msg = e.message.orEmpty()
-                AppErrorReporter.reportNonFatal(
-                    context = context,
-                    category = "AI",
-                    title = "Erreur transformation document",
-                    details = msg,
-                    docId = doc.id,
-                    docTitle = displayTitle,
-                    screen = "DocumentDirectTransformSheet",
-                    throwable = e
-                )
-                errorMessage = tutor.formatAiErrorMessage(e, "fr").replace("**", "")
+                if (msg.contains("n'est pas accessible", ignoreCase = true) ||
+                    msg.contains("contient pas assez", ignoreCase = true) ||
+                    msg.contains("Contenu réel", ignoreCase = true) ||
+                    msg.contains("Impossible de télécharger", ignoreCase = true) ||
+                    msg.contains("Impossible de lire", ignoreCase = true) ||
+                    msg.contains("Connexion Internet requise", ignoreCase = true)
+                ) {
+                    errorMessage = msg
+                } else {
+                    AppErrorReporter.reportNonFatal(
+                        context = context,
+                        category = "AI",
+                        title = "Erreur transformation document",
+                        details = msg,
+                        docId = doc.id,
+                        docTitle = displayTitle,
+                        screen = "DocumentDirectTransformSheet",
+                        throwable = e
+                    )
+                    errorMessage = tutor.formatAiErrorMessage(e, "fr").replace("**", "")
+                }
             }
         }
     }

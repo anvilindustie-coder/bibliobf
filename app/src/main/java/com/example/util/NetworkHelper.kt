@@ -119,6 +119,31 @@ object NetworkHelper {
             .build()
     }
 
+    val slowNetworkHttp11Client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .dns(ipv4FirstDns)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(75, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    val slowNetworkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(75, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     fun downloadBytesResilient(
         url: String,
         userAgent: String = "BiblioBF-Android-Client",
@@ -130,7 +155,7 @@ object NetworkHelper {
             .url(cleanUrl)
             .header("User-Agent", userAgent)
             .build()
-        for (client in listOf(vpnResilientHttp11Client, vpnResilientHttpClient)) {
+        for (client in listOf(vpnResilientHttp11Client, slowNetworkHttp11Client, vpnResilientHttpClient, slowNetworkHttpClient)) {
             try {
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body
@@ -162,7 +187,10 @@ object NetworkHelper {
             .url(cleanUrl)
             .header("User-Agent", userAgent)
             .build()
-        for (client in listOf(vpnResilientHttp11Client, vpnResilientHttpClient)) {
+        for (client in listOf(vpnResilientHttp11Client, slowNetworkHttp11Client, slowNetworkHttpClient)) {
+            if (targetFile.exists()) {
+                runCatching { targetFile.delete() }
+            }
             try {
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body

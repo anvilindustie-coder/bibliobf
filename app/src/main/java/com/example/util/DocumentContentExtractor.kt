@@ -31,6 +31,14 @@ data class ExtractedDocumentContent(
 object DocumentContentExtractor {
     private const val TAG = "DocContentExtractor"
 
+    internal fun buildUnavailableContentMessage(isOnline: Boolean): String {
+        return if (!isOnline) {
+            "Connexion Internet requise pour lire ce document. Active le Wi-Fi ou les données mobiles puis réessaie."
+        } else {
+            "Impossible de télécharger le contenu réel de ce document sur le réseau actuel (connexion lente ou fichier indisponible). Réessaie dans un instant."
+        }
+    }
+
     suspend fun extractRealContent(
         context: Context,
         doc: DocumentEntity,
@@ -56,14 +64,41 @@ object DocumentContentExtractor {
 
             currentCoroutineContext().ensureActive()
             // Try genuine PDF (local or remote — never synthetic metadata fallback)
-            report(0.10f, "Chargement du document...")
-            var pdfFile = PdfStorageManager.downloadRealPdfOnly(context, doc)
+            report(0.10f, "Téléchargement du document...")
+            var pdfFile = PdfStorageManager.downloadRealPdfOnly(
+                context = context,
+                doc = doc,
+                onProgress = { dlProgress ->
+                    val mapped = 0.10f + (dlProgress.coerceIn(0f, 1f) * 0.08f)
+                    report(mapped, "Téléchargement du document...")
+                }
+            )
             if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
                 Log.w(TAG, "Local file for ${doc.id} is synthetic metadata fallback; attempting remote real PDF fetch")
                 pdfFile = PdfStorageManager.downloadRealPdfOnly(
                     context = context,
                     doc = doc,
-                    ignoreExistingLocalFile = true
+                    ignoreExistingLocalFile = true,
+                    onProgress = { dlProgress ->
+                        val mapped = 0.10f + (dlProgress.coerceIn(0f, 1f) * 0.08f)
+                        report(mapped, "Téléchargement du document...")
+                    }
+                )
+                if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
+                    pdfFile = null
+                }
+            }
+
+            if (pdfFile == null && NetworkHelper.isOnline(context) && !doc.pdfUrl.isNullOrBlank()) {
+                report(0.12f, "Nouvelle tentative de téléchargement...")
+                pdfFile = PdfStorageManager.downloadRealPdfOnly(
+                    context = context,
+                    doc = doc,
+                    ignoreExistingLocalFile = false,
+                    onProgress = { dlProgress ->
+                        val mapped = 0.12f + (dlProgress.coerceIn(0f, 1f) * 0.06f)
+                        report(mapped, "Téléchargement du document...")
+                    }
                 )
                 if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
                     pdfFile = null
@@ -130,7 +165,7 @@ object DocumentContentExtractor {
             )
             Result.failure(
                 IllegalStateException(
-                    "Le contenu réel de ce document n'est pas accessible pour le moment. Télécharge le document ou vérifie ta connexion Internet."
+                    buildUnavailableContentMessage(NetworkHelper.isOnline(context))
                 )
             )
         } catch (e: Exception) {
@@ -148,7 +183,7 @@ object DocumentContentExtractor {
             )
             Result.failure(
                 IllegalStateException(
-                    "Impossible de lire le contenu du document pour le moment."
+                    buildUnavailableContentMessage(NetworkHelper.isOnline(context))
                 )
             )
         }
