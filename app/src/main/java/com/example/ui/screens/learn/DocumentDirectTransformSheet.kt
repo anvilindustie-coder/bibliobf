@@ -214,6 +214,8 @@ fun DocumentDirectTransformSheet(
                     msg.contains("Contenu réel", ignoreCase = true) ||
                     msg.contains("Impossible de télécharger", ignoreCase = true) ||
                     msg.contains("Impossible de lire", ignoreCase = true) ||
+                    msg.contains("protégé ou illisible", ignoreCase = true) ||
+                    msg.contains("fichier PDF est", ignoreCase = true) ||
                     msg.contains("Connexion Internet requise", ignoreCase = true)
                 ) {
                     errorMessage = msg

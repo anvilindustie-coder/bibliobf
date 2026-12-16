@@ -44,16 +44,24 @@ class SafePdfRenderer(
         return null
     }
 
-    suspend fun renderPage(pageIndex: Int, targetDensityWidth: Int = 720): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun renderPage(
+        pageIndex: Int,
+        targetDensityWidth: Int = 720,
+        cacheResult: Boolean = true
+    ): Bitmap? = withContext(Dispatchers.IO) {
         if (isClosed.get() || pageIndex < 0 || pageIndex >= pageCount) return@withContext null
 
         // 1. Retour immédiat si déjà en cache mémoire
-        getCachedPage(pageIndex)?.let { return@withContext it }
+        if (cacheResult) {
+            getCachedPage(pageIndex)?.let { return@withContext it }
+        }
 
         // 2. Rendu sécurisé sous verrou
         mutex.withLock {
             if (isClosed.get()) return@withContext null
-            getCachedPage(pageIndex)?.let { return@withContext it }
+            if (cacheResult) {
+                getCachedPage(pageIndex)?.let { return@withContext it }
+            }
 
             var page: PdfRenderer.Page? = null
             try {
@@ -61,17 +69,25 @@ class SafePdfRenderer(
                 val pWidth = page.width.coerceAtLeast(1)
                 val pHeight = page.height.coerceAtLeast(1)
 
-                val targetWidth = targetDensityWidth.coerceIn(360, 800)
-                val targetHeight = ((targetWidth.toFloat() / pWidth.toFloat()) * pHeight).toInt().coerceIn(450, 1200)
+                val targetWidth = targetDensityWidth.coerceIn(360, 1280)
+                val rawHeight = ((targetWidth.toFloat() / pWidth.toFloat()) * pHeight).toInt().coerceAtLeast(1)
+                val (finalWidth, finalHeight) = if (rawHeight > 1800) {
+                    val scale = 1800f / rawHeight.toFloat()
+                    ((targetWidth * scale).toInt().coerceAtLeast(1)) to 1800
+                } else {
+                    targetWidth to rawHeight
+                }
 
-                // RGB_565 : 2x moins de mémoire, rendu ultra rapide, zéro crash OOM
-                val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.RGB_565)
+                // Android PdfRenderer.Page.render exige Bitmap.Config.ARGB_8888
+                val bitmap = Bitmap.createBitmap(finalWidth, finalHeight, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
                 canvas.drawColor(Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                synchronized(bitmapCache) {
-                    bitmapCache.put(pageIndex, bitmap)
+                if (cacheResult && !isClosed.get()) {
+                    synchronized(bitmapCache) {
+                        bitmapCache.put(pageIndex, bitmap)
+                    }
                 }
                 bitmap
             } catch (t: Throwable) {

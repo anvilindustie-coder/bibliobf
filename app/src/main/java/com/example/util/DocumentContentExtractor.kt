@@ -31,11 +31,23 @@ data class ExtractedDocumentContent(
 object DocumentContentExtractor {
     private const val TAG = "DocContentExtractor"
 
-    internal fun buildUnavailableContentMessage(isOnline: Boolean): String {
-        return if (!isOnline) {
-            "Connexion Internet requise pour lire ce document. Active le Wi-Fi ou les données mobiles puis réessaie."
-        } else {
-            "Impossible de télécharger le contenu réel de ce document sur le réseau actuel (connexion lente ou fichier indisponible). Réessaie dans un instant."
+    enum class ExtractionFailureReason {
+        OFFLINE,
+        DOWNLOAD_FAILED,
+        PDF_UNREADABLE
+    }
+
+    internal fun buildUnavailableContentMessage(
+        isOnline: Boolean,
+        reason: ExtractionFailureReason = if (isOnline) ExtractionFailureReason.DOWNLOAD_FAILED else ExtractionFailureReason.OFFLINE
+    ): String {
+        return when (reason) {
+            ExtractionFailureReason.OFFLINE ->
+                "Connexion Internet requise pour lire ce document. Active le Wi-Fi ou les données mobiles puis réessaie."
+            ExtractionFailureReason.PDF_UNREADABLE ->
+                "Ce fichier PDF est protégé ou illisible pour l'analyse automatique. Essaie un autre document."
+            ExtractionFailureReason.DOWNLOAD_FAILED ->
+                "Impossible de télécharger le contenu réel de ce document sur le réseau actuel (connexion lente ou fichier indisponible). Réessaie dans un instant."
         }
     }
 
@@ -50,6 +62,8 @@ object DocumentContentExtractor {
             onStatus(label)
             onProgress(progress.coerceIn(0f, 1f), label)
         }
+        var hadValidLocalPdf = false
+        var localPdfWasUnreadable = false
         try {
             currentCoroutineContext().ensureActive()
             val isScanned = ExternalPdfLauncher.isScannedDocument(doc)
@@ -74,7 +88,11 @@ object DocumentContentExtractor {
                 }
             )
             if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
-                Log.w(TAG, "Local file for ${doc.id} is synthetic metadata fallback; attempting remote real PDF fetch")
+                Log.w(TAG, "Local file for ${doc.id} is synthetic metadata fallback; purging cache and fetching remote real PDF")
+                runCatching {
+                    PdfStorageManager.deleteCachedPdf(context, doc.id)
+                    if (pdfFile.exists()) pdfFile.delete()
+                }
                 pdfFile = PdfStorageManager.downloadRealPdfOnly(
                     context = context,
                     doc = doc,
@@ -85,32 +103,22 @@ object DocumentContentExtractor {
                     }
                 )
                 if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
-                    pdfFile = null
-                }
-            }
-
-            if (pdfFile == null && NetworkHelper.isOnline(context) && !doc.pdfUrl.isNullOrBlank()) {
-                report(0.12f, "Nouvelle tentative de téléchargement...")
-                pdfFile = PdfStorageManager.downloadRealPdfOnly(
-                    context = context,
-                    doc = doc,
-                    ignoreExistingLocalFile = false,
-                    onProgress = { dlProgress ->
-                        val mapped = 0.12f + (dlProgress.coerceIn(0f, 1f) * 0.06f)
-                        report(mapped, "Téléchargement du document...")
+                    runCatching {
+                        PdfStorageManager.deleteCachedPdf(context, doc.id)
+                        if (pdfFile.exists()) pdfFile.delete()
                     }
-                )
-                if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
                     pdfFile = null
                 }
             }
 
             if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
+                hadValidLocalPdf = true
                 report(0.18f, "Analyse du document...")
                 val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, ::report)
                 if (pdfExtracted != null) {
                     return@withContext Result.success(pdfExtracted)
                 }
+                localPdfWasUnreadable = true
             }
 
             // Secondary path if scanned doc also had plain OCR text in pdfSamplePagesJson
@@ -153,11 +161,18 @@ object DocumentContentExtractor {
                 )
             }
 
+            val isOnline = NetworkHelper.isOnline(context)
+            val failureReason = when {
+                localPdfWasUnreadable || hadValidLocalPdf -> ExtractionFailureReason.PDF_UNREADABLE
+                !isOnline -> ExtractionFailureReason.OFFLINE
+                else -> ExtractionFailureReason.DOWNLOAD_FAILED
+            }
+
             AppErrorReporter.reportNonFatal(
                 context = context,
                 category = "DOCUMENT",
-                title = "Contenu du document non extractible",
-                details = "docType=${doc.docType}, pdfUrl=${doc.pdfUrl ?: "null"}",
+                title = "Contenu du document non extractible ($failureReason)",
+                details = "docType=${doc.docType}, pdfUrl=${doc.pdfUrl ?: "null"}, hadValidLocalPdf=$hadValidLocalPdf",
                 docId = doc.id,
                 docTitle = doc.title,
                 screen = "DocContentExtractor",
@@ -165,12 +180,18 @@ object DocumentContentExtractor {
             )
             Result.failure(
                 IllegalStateException(
-                    buildUnavailableContentMessage(NetworkHelper.isOnline(context))
+                    buildUnavailableContentMessage(isOnline, failureReason)
                 )
             )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "extractRealContent failed for ${doc.id}: ${e.message}")
+            val isOnline = NetworkHelper.isOnline(context)
+            val failureReason = when {
+                localPdfWasUnreadable || hadValidLocalPdf -> ExtractionFailureReason.PDF_UNREADABLE
+                !isOnline -> ExtractionFailureReason.OFFLINE
+                else -> ExtractionFailureReason.DOWNLOAD_FAILED
+            }
             AppErrorReporter.reportNonFatal(
                 context = context,
                 category = "DOCUMENT",
@@ -183,7 +204,7 @@ object DocumentContentExtractor {
             )
             Result.failure(
                 IllegalStateException(
-                    buildUnavailableContentMessage(NetworkHelper.isOnline(context))
+                    buildUnavailableContentMessage(isOnline, failureReason)
                 )
             )
         }
@@ -195,7 +216,7 @@ object DocumentContentExtractor {
         return try {
             renderer = SafePdfRenderer.open(file) ?: return false
             if (renderer.pageCount <= 0 || renderer.pageCount > 2) return false
-            val firstBmp = renderer.renderPage(0, targetDensityWidth = 720) ?: return false
+            val firstBmp = renderer.renderPage(0, targetDensityWidth = 720, cacheResult = false) ?: return false
             val text = try {
                 OcrScannerHelper.extractTextFromBitmap(firstBmp)
             } finally {
@@ -249,7 +270,7 @@ object DocumentContentExtractor {
                 currentCoroutineContext().ensureActive()
                 val frac = 0.18f + (0.24f * (idxPosition + 1).toFloat() / representativeIndices.size.coerceAtLeast(1))
                 onProgress(frac, "Lecture des pages (${idxPosition + 1}/${representativeIndices.size})...")
-                val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 900) ?: continue
+                val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 900, cacheResult = false) ?: continue
                 val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
                 if (pageText.isNotBlank()) {
                     textChunks.add("--- Page ${pageIdx + 1} ---\n$pageText")

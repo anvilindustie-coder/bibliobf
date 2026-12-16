@@ -1054,5 +1054,98 @@ class SyncAndAiResilienceTest {
 
         val offlineMsg = com.example.util.DocumentContentExtractor.buildUnavailableContentMessage(isOnline = false)
         assertTrue(offlineMsg.contains("Connexion Internet requise", ignoreCase = true))
+
+        val unreadableMsg = com.example.util.DocumentContentExtractor.buildUnavailableContentMessage(
+            isOnline = true,
+            reason = com.example.util.DocumentContentExtractor.ExtractionFailureReason.PDF_UNREADABLE
+        )
+        assertTrue(unreadableMsg.contains("protégé ou illisible", ignoreCase = true))
+        assertFalse(unreadableMsg.contains("Impossible de télécharger", ignoreCase = true))
+    }
+
+    @Test
+    fun pdfStorageManager_urlEncodingAndMirrorFallbackWorkWithoutDoubleEncoding() {
+        val docWithSpacesAndAccents = DocumentEntity(
+            id = "doc_electrotech_1",
+            title = "Technologie d'électrotechnique BEP",
+            description = "Cours",
+            subject = "Électrotechnique",
+            gradeLevel = "BEP 1",
+            docType = "Cours",
+            category = "BEP",
+            year = 2025,
+            pdfUrl = "https://raw.githubusercontent.com/anvilindustrie-coder/bibliobf/main/pdfs/technologie d'électrotechnique%20BEP.pdf"
+        )
+        val candidates = com.example.util.PdfStorageManager.buildCandidateUrls(docWithSpacesAndAccents)
+        assertTrue(candidates.isNotEmpty())
+        val firstEncoded = candidates.first()
+        assertFalse(firstEncoded.contains(" "))
+        assertFalse(firstEncoded.contains("%2520"))
+        assertTrue(firstEncoded.contains("technologie%20d'"))
+        assertTrue(candidates.any {
+            it.startsWith("https://cdn.jsdelivr.net/gh/anvilindustrie-coder/bibliobf@main/pdfs/")
+        })
+
+        val refsHeadsMirror = com.example.util.PdfStorageManager.buildJsDelivrMirrorUrl(
+            "https://raw.githubusercontent.com/org/repo/refs/heads/main/docs/file.pdf"
+        )
+        assertEquals("https://cdn.jsdelivr.net/gh/org/repo@main/docs/file.pdf", refsHeadsMirror)
+    }
+
+    @Test
+    fun pdfStorageManager_fallbackDoesNotPolluteDownloadsCache_andExtractorDistinguishesUnreadablePdf() = runBlocking<Unit> {
+        val docId = "doc_fallback_isolation_test"
+        com.example.util.PdfStorageManager.deleteCachedPdf(context, docId)
+        try {
+            val offlineDoc = DocumentEntity(
+                id = docId,
+                title = "Automatisme BEP",
+                description = "Cours automatisme",
+                subject = "Automatisme",
+                gradeLevel = "BEP",
+                docType = "Cours",
+                category = "BEP",
+                year = 2025,
+                pdfUrl = null
+            )
+            val fallbackRes = com.example.util.PdfStorageManager.downloadOrLoadPdf(context, offlineDoc)
+            // Under Android runtime createEducationalPdfFallback succeeds in cacheDir/pdf_fallback;
+            // under Robolectric ShadowPdfDocument.writeTo is a no-op, so either way downloads/ must remain empty.
+            if (fallbackRes.isSuccess) {
+                val fallbackFile = fallbackRes.getOrThrow()
+                assertTrue(fallbackFile.exists())
+                assertTrue(fallbackFile.absolutePath.contains("pdf_fallback"))
+                val safeRenderer = com.example.util.SafePdfRenderer.open(fallbackFile)
+                if (safeRenderer != null) {
+                    try {
+                        val bmp = safeRenderer.renderPage(0, targetDensityWidth = 720, cacheResult = false)
+                        assertNotNull(bmp)
+                        assertEquals(android.graphics.Bitmap.Config.ARGB_8888, bmp!!.config)
+                        bmp.recycle()
+                    } finally {
+                        safeRenderer.close()
+                    }
+                }
+            }
+            assertFalse(com.example.util.PdfStorageManager.isPdfCached(context, docId))
+            assertNull(com.example.util.PdfStorageManager.getLocalFile(context, docId))
+
+            // If a corrupted %PDF- file is placed in downloads/, extraction must never blame network download
+            val corruptId = "doc_corrupt_local_pdf_test"
+            com.example.util.PdfStorageManager.saveLocalPdfBytes(
+                context,
+                corruptId,
+                "%PDF-1.4\n%corrupted_body_not_renderable_padding_bytes_to_exceed_minimum_50_bytes_threshold".toByteArray()
+            )
+            val corruptDoc = offlineDoc.copy(id = corruptId, title = "Corrupted Local PDF")
+            val extractRes = com.example.util.DocumentContentExtractor.extractRealContent(context, corruptDoc)
+            assertTrue(extractRes.isFailure)
+            val errMsg = extractRes.exceptionOrNull()?.message.orEmpty()
+            assertTrue(errMsg.contains("protégé ou illisible", ignoreCase = true))
+            assertFalse(errMsg.contains("Impossible de télécharger", ignoreCase = true))
+            com.example.util.PdfStorageManager.deleteCachedPdf(context, corruptId)
+        } finally {
+            com.example.util.PdfStorageManager.deleteCachedPdf(context, docId)
+        }
     }
 }

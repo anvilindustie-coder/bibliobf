@@ -474,7 +474,7 @@ class FirebaseService(private val context: Context) {
         val db = firestore ?: return@withContext null
         for (fileKey in candidateKeys) {
             try {
-                val snapshot = withTimeoutOrNull(25_000L) {
+                val snapshot = withTimeoutOrNull(90_000L) {
                     db.collection(COLLECTION_FILE_CHUNKS)
                         .whereEqualTo("fileKey", fileKey)
                         .get()
@@ -539,9 +539,14 @@ class FirebaseService(private val context: Context) {
                             put("value", JSONObject().apply { put("stringValue", fileKey) })
                         })
                     })
-                    put("limit", 60)
+                    put("limit", 120)
                 }
-                val resp = executeRestRequest("POST", endpoint, JSONObject().put("structuredQuery", structuredQuery).toString())
+                val resp = executeRestRequest(
+                    method = "POST",
+                    endpoint = endpoint,
+                    jsonBody = JSONObject().put("structuredQuery", structuredQuery).toString(),
+                    slowRead = true
+                )
                     ?: continue
                 if (resp.code !in 200..299) continue
                 val raw = resp.body.trim()
@@ -1491,63 +1496,99 @@ class FirebaseService(private val context: Context) {
     private fun executeRestRequest(
         method: String,
         endpoint: String,
-        jsonBody: String? = null
+        jsonBody: String? = null,
+        slowRead: Boolean = false
     ): RestResponse? {
         val upperMethod = method.uppercase()
-        fun tryClient(client: OkHttpClient): RestResponse? {
+
+        fun resolveCurrentIdToken(forceRefresh: Boolean): String? {
+            val user = auth?.currentUser ?: return null
             return try {
-                val builder = Request.Builder()
-                    .url(endpoint)
-                    .header("Accept", "application/json")
-                when (upperMethod) {
-                    "POST" -> builder.post((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                    "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                    "DELETE" -> builder.delete()
-                    else -> builder.get()
-                }
-                client.newCall(builder.build()).execute().use { resp ->
-                    RestResponse(resp.code, resp.body?.string().orEmpty())
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "OkHttp REST $upperMethod failed: ${e.message}")
+                com.google.android.gms.tasks.Tasks.await(
+                    user.getIdToken(forceRefresh),
+                    4L,
+                    TimeUnit.SECONDS
+                )?.token?.takeIf { it.isNotBlank() }
+            } catch (_: Throwable) {
                 null
             }
         }
 
-        // 1. HTTP/1.1 OkHttp first (avoids VPN HTTP/2 ALPN stalls, resolves IPv4 first + DoH fallback)
-        tryClient(restHttp11Client)?.let { return it }
-
-        // 2. Standard HTTP/2 + HTTP/1.1 OkHttp fallback
-        tryClient(restHttpClient)?.let { return it }
-
-        // 3. HttpURLConnection fallback for legacy TLS stacks (supports PATCH via X-HTTP-Method-Override)
-        return try {
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                if (upperMethod == "PATCH") {
-                    requestMethod = "POST"
-                    setRequestProperty("X-HTTP-Method-Override", "PATCH")
-                } else {
-                    requestMethod = upperMethod
-                }
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                useCaches = false
-                setRequestProperty("Accept", "application/json")
-                if (jsonBody != null && (upperMethod == "POST" || upperMethod == "PATCH")) {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        fun runAttempt(bearerToken: String?): RestResponse? {
+            fun tryClient(client: OkHttpClient): RestResponse? {
+                return try {
+                    val builder = Request.Builder()
+                        .url(endpoint)
+                        .header("Accept", "application/json")
+                    if (!bearerToken.isNullOrBlank()) {
+                        builder.header("Authorization", "Bearer $bearerToken")
+                    }
+                    when (upperMethod) {
+                        "POST" -> builder.post((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                        "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                        "DELETE" -> builder.delete()
+                        else -> builder.get()
+                    }
+                    client.newCall(builder.build()).execute().use { resp ->
+                        RestResponse(resp.code, resp.body?.string().orEmpty())
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "OkHttp REST $upperMethod failed: ${e.message}")
+                    null
                 }
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            RestResponse(code, body)
-        } catch (e: Throwable) {
-            Log.w(TAG, "HttpURLConnection REST $upperMethod failed: ${e.message}")
-            null
+
+            val primaryClient = if (slowRead) NetworkHelper.slowNetworkHttp11Client else restHttp11Client
+            val secondaryClient = if (slowRead) NetworkHelper.slowNetworkHttpClient else restHttpClient
+
+            // 1. HTTP/1.1 OkHttp first (avoids VPN HTTP/2 ALPN stalls, resolves IPv4 first + DoH fallback)
+            tryClient(primaryClient)?.let { return it }
+
+            // 2. Standard HTTP/2 + HTTP/1.1 OkHttp fallback
+            tryClient(secondaryClient)?.let { return it }
+
+            // 3. HttpURLConnection fallback for legacy TLS stacks (supports PATCH via X-HTTP-Method-Override)
+            return try {
+                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    if (upperMethod == "PATCH") {
+                        requestMethod = "POST"
+                        setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                    } else {
+                        requestMethod = upperMethod
+                    }
+                    connectTimeout = if (slowRead) 25_000 else 15_000
+                    readTimeout = if (slowRead) 90_000 else 30_000
+                    useCaches = false
+                    setRequestProperty("Accept", "application/json")
+                    if (!bearerToken.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $bearerToken")
+                    }
+                    if (jsonBody != null && (upperMethod == "POST" || upperMethod == "PATCH")) {
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                    }
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                RestResponse(code, body)
+            } catch (e: Throwable) {
+                Log.w(TAG, "HttpURLConnection REST $upperMethod failed: ${e.message}")
+                null
+            }
         }
+
+        val initialToken = resolveCurrentIdToken(forceRefresh = false)
+        val firstResp = runAttempt(initialToken) ?: return null
+        if ((firstResp.code == 401 || firstResp.code == 403) && auth?.currentUser != null) {
+            val refreshedToken = resolveCurrentIdToken(forceRefresh = true)
+            if (!refreshedToken.isNullOrBlank() && refreshedToken != initialToken) {
+                return runAttempt(refreshedToken) ?: firstResp
+            }
+        }
+        return firstResp
     }
 
     private fun toFirestoreRestValue(value: Any?): JSONObject {

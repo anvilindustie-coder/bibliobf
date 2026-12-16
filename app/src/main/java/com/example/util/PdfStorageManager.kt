@@ -133,7 +133,9 @@ object PdfStorageManager {
             File(File(context.filesDir, "pdfs"), "${cleanDocId}.pdf"),
             File(File(context.filesDir, "pdfs"), "doc_${cleanDocId}.pdf"),
             File(File(context.cacheDir, "pdf_cache"), "${cleanDocId}.pdf"),
-            File(File(context.cacheDir, "pdf_cache"), "doc_${cleanDocId}.pdf")
+            File(File(context.cacheDir, "pdf_cache"), "doc_${cleanDocId}.pdf"),
+            File(File(context.cacheDir, "pdf_fallback"), "${cleanDocId}.pdf"),
+            File(File(context.cacheDir, "pdf_fallback"), "doc_${cleanDocId}.pdf")
         )
         for (candidate in candidates) {
             if (candidate.exists()) {
@@ -373,16 +375,6 @@ object PdfStorageManager {
                 }
             }
 
-            // 3. Guaranteed Native Vector PDF Fallback: If network is offline or file is not in Storage,
-            // render a complete native PDF so the document can ALWAYS be opened and read in-app.
-            if (!downloadSucceeded) {
-                val fallbackOk = createEducationalPdfFallback(context, doc, targetFile)
-                if (fallbackOk && targetFile.exists() && isPdfValid(targetFile)) {
-                    downloadSucceeded = true
-                    Log.d(TAG, "Génération du PDF natif réussie pour le document ${doc.id}")
-                }
-            }
-
             if (downloadSucceeded && targetFile.exists() && isPdfValid(targetFile)) {
                 savePdfToPublicDownloads(context, doc, targetFile)
                 try {
@@ -390,6 +382,18 @@ object PdfStorageManager {
                 } catch (_: Exception) {}
                 onProgress(1.0f)
                 return@withContext Result.success(targetFile)
+            }
+
+            // 3. Guaranteed Native Vector PDF Fallback in isolated cache folder (never in downloads/)
+            // so isPdfCached / DocumentContentExtractor never mistake it for a genuine downloaded PDF.
+            val fallbackDir = File(context.cacheDir, "pdf_fallback")
+            if (!fallbackDir.exists()) fallbackDir.mkdirs()
+            val fallbackFile = File(fallbackDir, "${cleanId}.pdf")
+            val fallbackOk = createEducationalPdfFallback(context, doc, fallbackFile)
+            if (fallbackOk && fallbackFile.exists() && isPdfValid(fallbackFile)) {
+                Log.d(TAG, "Génération du PDF natif de secours réussie pour le document ${doc.id}")
+                onProgress(1.0f)
+                return@withContext Result.success(fallbackFile)
             }
 
             Result.failure(Exception("Le fichier PDF de ce document n'est pas disponible."))
@@ -786,12 +790,77 @@ object PdfStorageManager {
         onProgress: (Float) -> Unit = {}
     ): Result<File> = downloadOrLoadPdf(context, doc, onProgress)
 
+    internal fun encodeUnsafeUrlCharacters(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val schemeIdx = trimmed.indexOf("://")
+        if (schemeIdx <= 0) return trimmed
+        val afterScheme = schemeIdx + 3
+        val pathStart = trimmed.indexOf('/', afterScheme).let { if (it == -1) trimmed.length else it }
+        val prefix = trimmed.substring(0, pathStart)
+        val rest = trimmed.substring(pathStart)
+        if (rest.isEmpty()) return prefix
+
+        val sb = StringBuilder(prefix.length + rest.length + 16).append(prefix)
+        var i = 0
+        while (i < rest.length) {
+            val ch = rest[i]
+            if (ch == '%' && i + 2 < rest.length &&
+                rest[i + 1].lowercaseChar() in "0123456789abcdef" &&
+                rest[i + 2].lowercaseChar() in "0123456789abcdef"
+            ) {
+                sb.append(rest, i, i + 3)
+                i += 3
+                continue
+            }
+            val code = ch.code
+            val isUnreservedOrStructural =
+                (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') ||
+                    ch in "-_.~/?&=:#!$'()*,;@"
+            if (isUnreservedOrStructural && code < 128) {
+                sb.append(ch)
+            } else if (ch == ' ') {
+                sb.append("%20")
+            } else {
+                val utf8 = ch.toString().toByteArray(Charsets.UTF_8)
+                for (b in utf8) {
+                    val v = b.toInt() and 0xFF
+                    sb.append('%')
+                    sb.append("0123456789ABCDEF"[v ushr 4])
+                    sb.append("0123456789ABCDEF"[v and 0x0F])
+                }
+            }
+            i++
+        }
+        return sb.toString()
+    }
+
+    internal fun buildJsDelivrMirrorUrl(url: String): String? {
+        val refsHeadsMatch = Regex(
+            """^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/refs/heads/([^/]+)/(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(url)
+        if (refsHeadsMatch != null) {
+            val (owner, repo, branch, path) = refsHeadsMatch.destructured
+            return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+        }
+        val rawMatch = Regex(
+            """^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(url) ?: return null
+        val (owner, repo, branch, path) = rawMatch.destructured
+        return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+    }
+
     fun buildCandidateUrls(doc: DocumentEntity): List<String> {
         val urls = mutableListOf<String>()
-        val rawUrl = doc.pdfUrl?.trim()
+        val rawUrl = doc.pdfUrl?.trim().orEmpty()
 
-        if (!rawUrl.isNullOrBlank() && rawUrl.startsWith("http", ignoreCase = true)) {
+        if (rawUrl.isNotBlank() && rawUrl.startsWith("http", ignoreCase = true)) {
+            val encoded = encodeUnsafeUrlCharacters(rawUrl)
+            if (encoded.isNotBlank()) urls.add(encoded)
             urls.add(rawUrl)
+            buildJsDelivrMirrorUrl(encoded.ifBlank { rawUrl })?.let { urls.add(it) }
         }
         return urls.distinct()
     }

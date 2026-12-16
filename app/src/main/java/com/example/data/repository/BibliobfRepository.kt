@@ -358,12 +358,19 @@ class BibliobfRepository(
 
     suspend fun ensureDocumentHydrated(docId: String): DocumentEntity? = withContext(Dispatchers.IO) {
         val local = documentDao.getDocumentByIdDirect(docId)
-        val hasContentOrImages = local != null && (
-            local.pdfSamplePagesJson.isNotBlank() ||
-                (!local.imageUrisJson.isNullOrBlank() && sessionHydratedDocIds.contains(docId))
+        if (local != null && sessionHydratedDocIds.contains(docId)) {
+            return@withContext local
+        }
+        val hasPdfOrScanSource = local != null && (
+            !local.pdfUrl.isNullOrBlank() ||
+                !local.imageUrisJson.isNullOrBlank()
             )
-        val hasCoverOrNoPdf = local != null && (!local.coverUrl.isNullOrBlank() || local.pdfUrl.isNullOrBlank())
-        if (hasContentOrImages && hasCoverOrNoPdf) return@withContext local
+        val hasSampleBody = local != null && local.pdfSamplePagesJson.trim().let {
+            it.isNotBlank() && it != "[]" && it != "{}"
+        }
+        if (local != null && hasPdfOrScanSource && hasSampleBody && !local.coverUrl.isNullOrBlank()) {
+            return@withContext local
+        }
         val remote = resolvedFirebaseService?.fetchDocumentByIdFromFirestore(docId) ?: return@withContext local
         sessionHydratedDocIds.add(docId)
         val localDownloadsCount = interactionDao.getDownloadsCountForDocDirect(remote.id)

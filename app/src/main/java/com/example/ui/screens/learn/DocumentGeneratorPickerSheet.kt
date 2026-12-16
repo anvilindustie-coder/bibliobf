@@ -499,6 +499,8 @@ fun DocumentGeneratorPickerSheet(
                     rawMsg.contains("Contenu réel", ignoreCase = true) ||
                     rawMsg.contains("Impossible de télécharger", ignoreCase = true) ||
                     rawMsg.contains("Impossible de lire", ignoreCase = true) ||
+                    rawMsg.contains("protégé ou illisible", ignoreCase = true) ||
+                    rawMsg.contains("fichier PDF est", ignoreCase = true) ||
                     rawMsg.contains("Connexion Internet requise", ignoreCase = true)
                 ) {
                     errorMessage = rawMsg

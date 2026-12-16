@@ -123,9 +123,9 @@ object NetworkHelper {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .dns(ipv4FirstDns)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(75, TimeUnit.SECONDS)
-            .writeTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -135,9 +135,9 @@ object NetworkHelper {
     val slowNetworkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(ipv4FirstDns)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(75, TimeUnit.SECONDS)
-            .writeTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -188,11 +188,15 @@ object NetworkHelper {
             .header("User-Agent", userAgent)
             .build()
         for (client in listOf(vpnResilientHttp11Client, slowNetworkHttp11Client, slowNetworkHttpClient)) {
+            if (Thread.currentThread().isInterrupted) return false
             if (targetFile.exists()) {
                 runCatching { targetFile.delete() }
             }
             try {
                 client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                        return false
+                    }
                     val body = resp.body
                     val contentLen = body?.contentLength() ?: -1L
                     if (resp.isSuccessful && body != null && (contentLen <= 0L || contentLen <= maxBytes)) {
@@ -203,6 +207,10 @@ object NetworkHelper {
                                 val buf = ByteArray(16 * 1024)
                                 var read: Int
                                 while (input.read(buf).also { read = it } != -1) {
+                                    if (Thread.currentThread().isInterrupted) {
+                                        exceeded = true
+                                        break
+                                    }
                                     totalRead += read
                                     if (totalRead > maxBytes) {
                                         exceeded = true
