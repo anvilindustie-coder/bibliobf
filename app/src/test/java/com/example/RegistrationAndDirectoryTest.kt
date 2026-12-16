@@ -76,7 +76,13 @@ class RegistrationAndDirectoryTest {
         val boboLoc = SchoolDirectory.searchSchools("LOC", city = "Bobo-Dioulasso", strictCity = true)
         assertEquals("Lycée Ouézzin Coulibaly (LOC)", boboLoc.firstOrNull())
 
-        // Kaya sigles & abbreviations ("ste therese" -> Collège Privé Sainte-Thérèse d'Avila)
+        // Kaya sigles & abbreviations ("ste therese" -> Collège Privé Sainte-Thérèse d'Avila, "PMKK" -> Moussa Kargougou)
+        val kayaPmkk = SchoolDirectory.searchSchools("PMKK", city = "Kaya", strictCity = true)
+        assertEquals("Lycée Provincial Moussa Kargougou de Kaya (PMKK)", kayaPmkk.firstOrNull())
+        val kayaSchools = SchoolDirectory.getSchoolsForCity("Kaya", strictCity = true)
+        assertTrue(kayaSchools.contains("Lycée Provincial Moussa Kargougou de Kaya (PMKK)"))
+        assertFalse(kayaSchools.contains("Lycée Provincial de Kaya (LPK)"))
+
         val kayaLprk = SchoolDirectory.searchSchools("LPRK", city = "Kaya", strictCity = true)
         assertEquals("Lycée Professionnel Régional de Kaya (LPRK)", kayaLprk.firstOrNull())
 

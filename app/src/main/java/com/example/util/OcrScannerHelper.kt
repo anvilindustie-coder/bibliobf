@@ -108,7 +108,7 @@ object OcrScannerHelper {
     private val NON_EXAM_BAC_REGEX = Regex("""\b(?:avant\s+le\s+bac|vers\s+le\s+bac|preparation\s+au\s+bac|prepa\s+bac)\b""")
 
     private val KNOWN_SCHOOL_PATTERNS: List<Pair<Regex, String>> = listOf(
-        Regex("""\b(?:lycee\s+)?provincial\s+de\s+kaya\b""") to "Lycée Provincial de Kaya",
+        Regex("""\b(?:lycee\s+)?provincial(?:\s+moussa\s+kargougou)?\s+de\s+kaya\b|\bmoussa\s+kargougou\b|\bl?pmkk\b""") to "Lycée Provincial Moussa Kargougou de Kaya (PMKK)",
         Regex("""\b(?:lycee\s+)?professionnel\s+regional\s+de\s+kaya\b|\blprk\b""") to "Lycée Professionnel Régional de Kaya (LPRK)",
         Regex("""\b(?:lycee\s+)?scientifique\s+regional\s+de\s+kaya\b|\blsrk\b""") to "Lycée Scientifique Régional de Kaya (LSRK)",
         Regex("""\b(?:lycee\s+)?municipal\s+de\s+kaya\b""") to "Lycée Municipal de Kaya",

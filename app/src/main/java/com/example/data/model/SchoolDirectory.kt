@@ -86,7 +86,7 @@ object SchoolDirectory {
             "Lycée Privé Évangélique de Koudougou (LPEK)"
         ),
         "Kaya" to listOf(
-            "Lycée Provincial de Kaya (LPK)",
+            "Lycée Provincial Moussa Kargougou de Kaya (PMKK)",
             "Lycée Scientifique Régional de Kaya (LSRK)",
             "Lycée Professionnel Régional de Kaya (LPRK)",
             "Lycée Professionnel Dr Joseph Issoufou Conombo (LPR-JIC)",
@@ -426,6 +426,7 @@ object SchoolDirectory {
         "lycee provincial lompolo kone" to listOf("lplk", "lycee provincial de banfora", "lompolo"),
         "college prive sainte therese d avila" to listOf("cpsta", "sainte therese", "ste therese"),
         "lycee professionnel dr joseph issoufou conombo" to listOf("lpr-jic", "lprjic", "conombo"),
+        "lycee provincial moussa kargougou de kaya" to listOf("pmkk", "lpmkk", "lpk", "moussa kargougou", "provincial de kaya"),
         "lycee scientifique regional de kaya" to listOf("lsrk", "scientifique kaya"),
         "lycee professionnel regional de kaya" to listOf("lprk", "professionnel kaya")
     )
