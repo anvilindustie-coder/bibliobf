@@ -64,7 +64,7 @@ fun AboutScreen(
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
     val playStoreUrl = "https://play.google.com/store/apps/details?id=com.mhdsissaogo.bibliobf.com"
-    val shareText = "Rejoins-moi sur BiblioBF pour réviser gratuitement les cours, annales, sujets officiels et romans scolaires du Burkina Faso ! 📚 Télécharge l'application sur le Play Store : $playStoreUrl"
+    val shareText = "Rejoins-moi sur BiblioBF pour réviser gratuitement les cours, annales, sujets officiels et romans scolaires du Burkina Faso ! Télécharge l'application sur le Play Store : $playStoreUrl"
 
     fun copyNumber(label: String, number: String) {
         val cleanNumber = number.replace(" ", "")
@@ -767,7 +767,7 @@ fun AboutScreen(
                             color = if (isDark) DarkTextSecondary else LightTextSecondary
                         )
                         Text(
-                            text = "Fait avec passion à Kaya 🇧🇫",
+                            text = "Fait avec passion à Kaya, Burkina Faso",
                             fontSize = 11.sp,
                             color = ElectricBlueGlow
                         )

@@ -114,12 +114,21 @@ fun AdminLearningToolsManagementView(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "📦 Importer un Package JSON",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 15.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Inventory2,
+                            contentDescription = null,
+                            tint = Color(0xFF818CF8),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Importer un Package JSON",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            fontSize = 15.sp
+                        )
+                    }
                     Text(
                         text = "Importez des fichiers complets (Quiz, Flashcards, Astuces)",
                         color = Color(0xFF94A3B8),
@@ -1490,7 +1499,16 @@ fun AdminLearningToolsManagementView(
                                         Text(analysis.errorMessage, color = Color(0xFF991B1B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     }
                                 } else {
-                                    Text("📊 APERÇU DE L'IMPORTATION", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF166534))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Analytics,
+                                            contentDescription = null,
+                                            tint = Color(0xFF166534),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("APERÇU DE L'IMPORTATION", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF166534))
+                                    }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     if (!analysis.metadataTitle.isNullOrBlank()) {
                                         Text("Document: ${analysis.metadataTitle}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF15803D))
@@ -1503,9 +1521,21 @@ fun AdminLearningToolsManagementView(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text("🧠 Quiz: ${analysis.quizzesCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        Text("🃏 Flashcards: ${analysis.flashcardsCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        Text("💡 Astuces: ${analysis.astucesCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.Psychology, contentDescription = null, tint = Color(0xFF166534), modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Quiz: ${analysis.quizzesCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.Style, contentDescription = null, tint = Color(0xFF166534), modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Flashcards: ${analysis.flashcardsCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.Lightbulb, contentDescription = null, tint = Color(0xFF166534), modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Astuces: ${analysis.astucesCount}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }

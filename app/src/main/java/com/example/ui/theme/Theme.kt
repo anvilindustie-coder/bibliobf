@@ -102,7 +102,11 @@ fun MyApplicationTheme(
     content: @Composable () -> Unit
 ) {
     val isDark = darkTheme
-    ThemeState.isDarkMode = isDark
+    if (ThemeState.isDarkMode != isDark) {
+        androidx.compose.runtime.SideEffect {
+            ThemeState.isDarkMode = isDark
+        }
+    }
 
     val colorScheme = when {
         ThemeState.highContrast && isDark -> HighContrastDarkColorScheme
@@ -116,7 +120,7 @@ fun MyApplicationTheme(
     }
 
     val currentDensity = LocalDensity.current
-    val scaledDensity = remember(ThemeState.textSizeMultiplier) {
+    val scaledDensity = remember(currentDensity, ThemeState.textSizeMultiplier) {
         Density(
             density = currentDensity.density,
             fontScale = currentDensity.fontScale * ThemeState.textSizeMultiplier

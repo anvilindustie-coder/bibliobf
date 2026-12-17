@@ -619,7 +619,7 @@ fun UploadScreen(
                     bytes[1] == 'P'.code.toByte() &&
                     bytes[2] == 'D'.code.toByte() &&
                     bytes[3] == 'F'.code.toByte()
-                if (!isValidPdf || bytes == null) {
+                if (bytes == null || !isValidPdf) {
                     withContext(Dispatchers.Main) {
                         snackbarHostState.showSnackbar(
                             bytesRes.exceptionOrNull()?.message ?: "Le corrigé sélectionné n'est pas un PDF valide."

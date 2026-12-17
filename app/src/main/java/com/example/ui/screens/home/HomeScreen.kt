@@ -1871,7 +1871,12 @@ private fun CompositionPeriodAdDialog(
                                     .background(Color.White.copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("📢", fontSize = 24.sp)
+                                Icon(
+                                    imageVector = Icons.Filled.Campaign,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
@@ -1900,17 +1905,22 @@ private fun CompositionPeriodAdDialog(
                         // Bouton fermer ✕ en haut à droite
                         IconButton(
                             onClick = onDismiss,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.25f))
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Fermer",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.25f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Fermer",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1939,19 +1949,38 @@ private fun CompositionPeriodAdDialog(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "🏆 Trophées & Badges à débloquer :",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
-                            )
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("🏅", fontSize = 15.sp)
+                                Icon(
+                                    imageVector = Icons.Filled.EmojiEvents,
+                                    contentDescription = null,
+                                    tint = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Trophées & Badges à débloquer :",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.MilitaryTech,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Badge « Premier Partage » (1 sujet)", fontSize = 12.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("🌟", fontSize = 15.sp)
+                                Icon(
+                                    imageVector = Icons.Filled.Stars,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Badge « Solidaire » (3 sujets)", fontSize = 12.sp, color = if (isDark) DarkTextSecondary else LightTextSecondary)
                             }

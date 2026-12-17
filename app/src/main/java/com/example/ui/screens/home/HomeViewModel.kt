@@ -87,15 +87,14 @@ class HomeViewModel(
     }
 
     private val isOnlineFlow: Flow<Boolean> = NetworkHelper.observeNetwork(context)
-    private val syncAndSeedFlow = combine(
+    private val syncAndSeedFlow = combine<Any?, SyncMeta>(
         isOnlineFlow,
         _refreshSeed,
         _isSyncing,
         _isRefreshing,
         _hasCompletedInitialSync,
         repository.networkErrorState
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
+    ) { values: Array<Any?> ->
         val isOnline = values[0] as Boolean
         val seed = values[1] as Long
         val syncing = values[2] as Boolean

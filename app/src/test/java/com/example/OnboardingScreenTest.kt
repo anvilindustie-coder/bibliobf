@@ -29,7 +29,7 @@ class OnboardingScreenTest {
     private var prevReduceAnimations = false
 
     @Before
-    fun setUp() {
+    fun setup() {
         prevReduceAnimations = ThemeState.reduceAnimations
         ThemeState.reduceAnimations = true
     }

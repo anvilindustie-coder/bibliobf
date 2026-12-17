@@ -52,6 +52,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -345,7 +346,7 @@ fun AccountAndSecurityDialog(
                                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isCityExpanded) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryEditable).fillMaxWidth()
                                 )
                                 ExposedDropdownMenu(
                                     expanded = isCityExpanded,
@@ -378,7 +379,7 @@ fun AccountAndSecurityDialog(
                                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSchoolExpanded) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryEditable).fillMaxWidth()
                                 )
                                 ExposedDropdownMenu(
                                     expanded = isSchoolExpanded && filteredSchools.isNotEmpty(),
@@ -409,7 +410,7 @@ fun AccountAndSecurityDialog(
                                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isSeriesExpanded) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                                 )
                                 ExposedDropdownMenu(
                                     expanded = isSeriesExpanded,
@@ -739,7 +740,7 @@ fun AccountAndSecurityDialog(
                                             },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
-                                                .menuAnchor()
+                                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                                 .fillMaxWidth()
                                         )
                                         ExposedDropdownMenu(

@@ -4752,12 +4752,21 @@ fun AdminDashboardScreen(
                                                     )
                                                 }
                                                 Spacer(modifier = Modifier.height(4.dp))
-                                                Text(
-                                                    "📄 Document : ${report.docTitle.ifBlank { "ID: " + report.docId }}",
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 12.sp,
-                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary
-                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Description,
+                                                        contentDescription = null,
+                                                        tint = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        "Document : ${report.docTitle.ifBlank { "ID: " + report.docId }}",
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 12.sp,
+                                                        color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                    )
+                                                }
                                             }
 
                                             Surface(
