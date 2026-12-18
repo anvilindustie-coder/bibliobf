@@ -353,9 +353,9 @@ Règles essentielles :
         }
 
         private const val FAST_FAILOVER_CHAT_TIMEOUT_MS = 12_000L
-        private const val FAST_FAILOVER_STRUCTURED_TIMEOUT_MS = 14_000L
+        private const val FAST_FAILOVER_STRUCTURED_TIMEOUT_MS = 20_000L
         private const val FALLBACK_CHAT_TIMEOUT_MS = 22_000L
-        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 24_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 28_000L
 
         data class LiveQuizProbeResult(
             val working: Boolean,
@@ -444,6 +444,154 @@ Règles essentielles :
                 cleaned.substring(start, end + 1)
             } else {
                 cleaned
+            }
+        }
+
+        private fun stripMarkdownCodeFences(raw: String): String {
+            var cleaned = raw.trim()
+            if (cleaned.startsWith("```")) {
+                cleaned = cleaned
+                    .removePrefix("```json")
+                    .removePrefix("```JSON")
+                    .removePrefix("```")
+                    .trim()
+                if (cleaned.endsWith("```")) {
+                    cleaned = cleaned.removeSuffix("```").trim()
+                }
+            }
+            return cleaned
+        }
+
+        /**
+         * Scans raw JSON text (even if truncated mid-stream) and extracts every balanced `{...}`
+         * object inside string-escape-aware boundaries.
+         */
+        internal fun extractCompleteJsonObjects(raw: String): List<JSONObject> {
+            val cleaned = stripMarkdownCodeFences(raw)
+            val result = mutableListOf<JSONObject>()
+            var inString = false
+            var escape = false
+            var depth = 0
+            var objStart = -1
+            for (i in cleaned.indices) {
+                val c = cleaned[i]
+                if (escape) {
+                    escape = false
+                    continue
+                }
+                if (c == '\\' && inString) {
+                    escape = true
+                    continue
+                }
+                if (c == '"') {
+                    inString = !inString
+                    continue
+                }
+                if (inString) continue
+                when (c) {
+                    '{' -> {
+                        if (depth == 1 && cleaned.indexOf('[') in 0 until i) {
+                            objStart = i
+                        } else if (depth == 0 && cleaned.trimStart().startsWith("[")) {
+                            objStart = i
+                        }
+                        depth++
+                    }
+                    '}' -> {
+                        if (depth > 0) depth--
+                        if (objStart >= 0 && ((depth == 1 && cleaned.indexOf('[') in 0 until objStart) || (depth == 0 && cleaned.trimStart().startsWith("[")))) {
+                            val slice = cleaned.substring(objStart, i + 1)
+                            runCatching { JSONObject(slice) }.getOrNull()?.let { result.add(it) }
+                            objStart = -1
+                        }
+                    }
+                }
+            }
+            return result
+        }
+
+        internal fun isCompleteStructuredJson(raw: String): Boolean {
+            val cleaned = stripMarkdownCodeFences(raw)
+            if (cleaned.isBlank()) return false
+            if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
+                return runCatching { JSONObject(cleaned) }.isSuccess
+            }
+            if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
+                return runCatching { JSONArray(cleaned) }.isSuccess
+            }
+            return false
+        }
+
+        internal fun parseQuizItemsFromRawJson(rawJson: String): List<JSONObject> {
+            if (rawJson.isBlank()) return emptyList()
+            val cleaned = stripMarkdownCodeFences(rawJson)
+            val wrapperKeys = listOf("questions", "quiz", "qcm", "items")
+
+            fun arrayToObjects(arr: JSONArray?): List<JSONObject> {
+                if (arr == null) return emptyList()
+                val list = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { list.add(it) }
+                }
+                return list
+            }
+
+            // 1. Direct JSON object with known wrapper key
+            val rootObj = runCatching { JSONObject(cleaned) }.getOrNull()
+                ?: runCatching { JSONObject(extractJsonObjectString(cleaned)) }.getOrNull()
+            if (rootObj != null) {
+                for (key in wrapperKeys) {
+                    val found = arrayToObjects(rootObj.optJSONArray(key))
+                    if (found.isNotEmpty()) return found
+                }
+            }
+
+            // 2. Direct bare JSON array
+            if (cleaned.startsWith("[")) {
+                val arr = runCatching { JSONArray(cleaned) }.getOrNull()
+                val found = arrayToObjects(arr)
+                if (found.isNotEmpty()) return found
+            }
+
+            // 3. Recovery from truncated stream: salvage every complete question object already received
+            return extractCompleteJsonObjects(cleaned).filter { obj ->
+                obj.has("question") && (obj.has("a") || obj.has("options"))
+            }
+        }
+
+        internal fun parseFlashcardItemsFromRawJson(rawJson: String): List<JSONObject> {
+            if (rawJson.isBlank()) return emptyList()
+            val cleaned = stripMarkdownCodeFences(rawJson)
+            val wrapperKeys = listOf("cards", "flashcards", "fiches", "items")
+
+            fun arrayToObjects(arr: JSONArray?): List<JSONObject> {
+                if (arr == null) return emptyList()
+                val list = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { list.add(it) }
+                }
+                return list
+            }
+
+            val rootObj = runCatching { JSONObject(cleaned) }.getOrNull()
+                ?: runCatching { JSONObject(extractJsonObjectString(cleaned)) }.getOrNull()
+            if (rootObj != null) {
+                for (key in wrapperKeys) {
+                    val found = arrayToObjects(rootObj.optJSONArray(key))
+                    if (found.isNotEmpty()) return found
+                }
+            }
+
+            if (cleaned.startsWith("[")) {
+                val arr = runCatching { JSONArray(cleaned) }.getOrNull()
+                val found = arrayToObjects(arr)
+                if (found.isNotEmpty()) return found
+            }
+
+            return extractCompleteJsonObjects(cleaned).filter { obj ->
+                (obj.has("question") && obj.has("answer")) ||
+                    (obj.has("front") && obj.has("back")) ||
+                    (obj.has("recto") && obj.has("verso"))
             }
         }
     }
@@ -833,6 +981,8 @@ Règles essentielles :
         hasPartialOutput: () -> Boolean,
         onTextChunk: suspend (String) -> Unit,
         fastFirstAttemptTimeoutMs: Long = timeoutMs,
+        onAttemptReset: () -> Unit = {},
+        outputIsAcceptable: () -> Boolean = { hasPartialOutput() },
         attemptOverride: (suspend (apiKey: String, baseUrl: String, modelName: String, reqJson: JSONObject, attemptTimeoutMs: Long, onChunk: suspend (String) -> Unit) -> Boolean)? = null
     ): Throwable? {
         var lastError: Throwable? = null
@@ -852,6 +1002,7 @@ Règles essentielles :
             val attemptStartMs = System.currentTimeMillis()
             while (true) {
                 currentCoroutineContext().ensureActive()
+                onAttemptReset()
                 try {
                     val reqJson = requestFactory(modelName, omitThinking)
                     val gotText = if (attemptOverride != null) {
@@ -866,7 +1017,7 @@ Règles essentielles :
                             onChunk = onTextChunk
                         )
                     }
-                    if (gotText || hasPartialOutput()) {
+                    if ((gotText || hasPartialOutput()) && outputIsAcceptable()) {
                         val elapsed = (System.currentTimeMillis() - attemptStartMs).coerceAtLeast(1L)
                         lastSuccessfulKeyPreview = RemoteApiKeyManager.maskKeyPreview(apiKey)
                         lastSuccessfulEndpointLabel = epLabel
@@ -885,8 +1036,10 @@ Règles essentielles :
                         )
                         return true to "done"
                     }
-                    lastError = IllegalStateException("Réponse vide du modèle.")
-                    return false to "next_model"
+                    lastError = IllegalStateException(
+                        if (hasPartialOutput()) "Réponse JSON incomplète du modèle." else "Réponse vide du modèle."
+                    )
+                    return false to (if (useTwoPhaseKeyFirst) "next_key" else "next_model")
                 } catch (ce: CancellationException) {
                     if (ce is TimeoutCancellationException) {
                         lastError = ce
@@ -900,14 +1053,14 @@ Règles essentielles :
                             succeeded = false,
                             diagnostic = "Timeout ${attemptTimeoutMs}ms"
                         )
-                        if (hasPartialOutput()) return true to "done"
+                        if (hasPartialOutput() && outputIsAcceptable()) return true to "done"
                         return false to (if (useTwoPhaseKeyFirst) "next_key" else "next_model")
                     }
                     throw ce
                 } catch (re: GeminiRestException) {
                     lastError = re
-                    if (hasPartialOutput()) {
-                        Log.w("AiEducationalTutor", "REST stream cut after partial output: ${re.message}")
+                    if (hasPartialOutput() && outputIsAcceptable()) {
+                        Log.w("AiEducationalTutor", "REST stream cut after acceptable output: ${re.message}")
                         return true to "done"
                     }
                     val code = re.httpCode
@@ -953,8 +1106,8 @@ Règles essentielles :
                     return false to "next_model"
                 } catch (e: Exception) {
                     lastError = e
-                    if (hasPartialOutput()) {
-                        Log.w("AiEducationalTutor", "REST stream ended after partial output: ${e.message}")
+                    if (hasPartialOutput() && outputIsAcceptable()) {
+                        Log.w("AiEducationalTutor", "REST stream ended after acceptable output: ${e.message}")
                         return true to "done"
                     }
                     RemoteApiKeyManager.recordAttemptResult(
@@ -1415,7 +1568,30 @@ Règles essentielles :
             }
 
             val restOutput = StringBuilder()
+            var bestSalvagedRaw = ""
+            var bestSalvagedCount = 0
             var lastFailure: Throwable? = null
+
+            fun countSalvagedItems(raw: String): Int = when (target) {
+                StructuredTarget.QUIZ -> parseQuizItemsFromRawJson(raw).size
+                StructuredTarget.FLASHCARDS -> parseFlashcardItemsFromRawJson(raw).size
+            }
+
+            fun snapshotBestIfBetter() {
+                val snap = restOutput.toString()
+                if (snap.isBlank()) return
+                val count = countSalvagedItems(snap)
+                if (count > bestSalvagedCount) {
+                    bestSalvagedCount = count
+                    bestSalvagedRaw = snap
+                }
+            }
+
+            fun isCurrentStructuredOutputComplete(): Boolean {
+                val raw = restOutput.toString()
+                if (isCompleteStructuredJson(raw) && countSalvagedItems(raw) > 0) return true
+                return false
+            }
 
             if (restKeys.isEmpty()) {
                 lastFailure = if (effectiveCtx != null && !NetworkHelper.isOnline(effectiveCtx)) {
@@ -1440,13 +1616,23 @@ Règles essentielles :
                         )
                     },
                     hasPartialOutput = { restOutput.isNotEmpty() },
+                    onAttemptReset = {
+                        snapshotBestIfBetter()
+                        restOutput.setLength(0)
+                    },
+                    outputIsAcceptable = { isCurrentStructuredOutputComplete() },
                     onTextChunk = { delta ->
                         restOutput.append(delta)
                         onStreamProgress(restOutput.length)
                     }
                 )
-                if (restOutput.isNotBlank()) {
+                snapshotBestIfBetter()
+                if (isCurrentStructuredOutputComplete()) {
                     return restOutput.toString()
+                }
+                if (bestSalvagedCount >= 3) {
+                    Log.w("AiEducationalTutor", "Using salvaged structured response ($bestSalvagedCount items) after truncated stream")
+                    return bestSalvagedRaw
                 }
 
                 // Refresh once in case an admin just rotated or re-enabled keys
@@ -1471,15 +1657,27 @@ Règles essentielles :
                                 )
                             },
                             hasPartialOutput = { restOutput.isNotEmpty() },
+                            onAttemptReset = {
+                                snapshotBestIfBetter()
+                                restOutput.setLength(0)
+                            },
+                            outputIsAcceptable = { isCurrentStructuredOutputComplete() },
                             onTextChunk = { delta ->
                                 restOutput.append(delta)
                                 onStreamProgress(restOutput.length)
                             }
                         )
-                        if (restOutput.isNotBlank()) {
+                        snapshotBestIfBetter()
+                        if (isCurrentStructuredOutputComplete()) {
                             return restOutput.toString()
                         }
+                        if (bestSalvagedCount >= 3) {
+                            return bestSalvagedRaw
+                        }
                     }
+                }
+                if (bestSalvagedCount > 0) {
+                    return bestSalvagedRaw
                 }
             }
 
@@ -1693,22 +1891,29 @@ Règles essentielles :
                     throw AiServiceException("Aucune question n'a pu être générée pour ce document. Réessaie dans un instant.")
                 }
 
-                val rootObj = runCatching { JSONObject(rawJson) }.getOrNull()
-                    ?: runCatching { JSONObject(extractJsonObjectString(rawJson)) }.getOrNull()
-                val jsonArray = rootObj?.optJSONArray("questions")
-                if (jsonArray == null) {
+                val parsedObjects = parseQuizItemsFromRawJson(rawJson)
+                if (parsedObjects.isEmpty()) {
+                    AppErrorReporter.reportNonFatal(
+                        context = context ?: appContext,
+                        category = "AI",
+                        title = "Format JSON Quiz invalide ou incomplet",
+                        details = "len=${rawJson.length}, head=${rawJson.take(180).replace("\n", " ")}",
+                        docId = sourceId.orEmpty(),
+                        docTitle = safeTitle,
+                        screen = "QuizGen"
+                    )
                     if (questions.size >= 3) break
                     throw AiServiceException("La préparation du quiz a rencontré un souci. Réessaie dans un instant.")
                 }
 
-                for (i in 0 until jsonArray.length()) {
+                for (obj in parsedObjects) {
                     if (questions.size >= targetCount) break
-                    val obj = jsonArray.optJSONObject(i) ?: continue
                     val qText = obj.optString("question", "").trim()
-                    val optA = obj.optString("a", "").trim()
-                    val optB = obj.optString("b", "").trim()
-                    val optC = obj.optString("c", "").trim()
-                    val optD = obj.optString("d", "").trim()
+                    val optionsArr = obj.optJSONArray("options")
+                    val optA = obj.optString("a", optionsArr?.optString(0).orEmpty()).trim()
+                    val optB = obj.optString("b", optionsArr?.optString(1).orEmpty()).trim()
+                    val optC = obj.optString("c", optionsArr?.optString(2).orEmpty()).trim()
+                    val optD = obj.optString("d", optionsArr?.optString(3).orEmpty()).trim()
                     if (qText.isBlank() || optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
                         continue
                     }
@@ -1906,19 +2111,25 @@ Règles essentielles :
                     throw AiServiceException("Aucune carte n'a pu être créée pour ce document. Réessaie dans un instant.")
                 }
 
-                val rootObj = runCatching { JSONObject(rawJson) }.getOrNull()
-                    ?: runCatching { JSONObject(extractJsonObjectString(rawJson)) }.getOrNull()
-                val jsonArray = rootObj?.optJSONArray("cards")
-                if (jsonArray == null) {
+                val parsedCards = parseFlashcardItemsFromRawJson(rawJson)
+                if (parsedCards.isEmpty()) {
+                    AppErrorReporter.reportNonFatal(
+                        context = context ?: appContext,
+                        category = "AI",
+                        title = "Format JSON Flashcards invalide ou incomplet",
+                        details = "len=${rawJson.length}, head=${rawJson.take(180).replace("\n", " ")}",
+                        docId = sourceId.orEmpty(),
+                        docTitle = safeTitle,
+                        screen = "FlashcardsGen"
+                    )
                     if (items.size >= 3) break
                     throw AiServiceException("La préparation des fiches a rencontré un souci. Réessaie dans un instant.")
                 }
 
-                for (i in 0 until jsonArray.length()) {
+                for (obj in parsedCards) {
                     if (items.size >= targetCount) break
-                    val obj = jsonArray.optJSONObject(i) ?: continue
-                    val q = obj.optString("question", "").trim()
-                    val a = obj.optString("answer", "").trim()
+                    val q = obj.optString("question", obj.optString("front", obj.optString("recto", ""))).trim()
+                    val a = obj.optString("answer", obj.optString("back", obj.optString("verso", ""))).trim()
                     if (q.isNotBlank() && a.isNotBlank()) {
                         val normKey = q.lowercase().replace(Regex("[^a-z0-9àâéèêëîïôöùûüç]"), "")
                         if (!seenNormalized.add(normKey)) continue

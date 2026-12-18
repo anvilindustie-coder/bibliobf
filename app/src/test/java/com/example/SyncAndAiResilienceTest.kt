@@ -1317,4 +1317,100 @@ class SyncAndAiResilienceTest {
             prefs.edit().clear().commit()
         }
     }
+
+    @Test
+    fun structuredJsonRecovery_andIncompleteFailoverPreventionWork() = runBlocking {
+        // 1) Completeness checks
+        val completeQuizJson = """{"questions":[{"question":"Q1","a":"1","b":"2","c":"3","d":"4","correctIndex":0,"explanation":"ok"}]}"""
+        val completeBareArray = """[{"question":"Q1","a":"1","b":"2","c":"3","d":"4","correctIndex":1,"explanation":"ok"}]"""
+        val fencedQuizJson = "```json\n$completeQuizJson\n```"
+        val truncatedQuizJson = """
+            {"questions":[
+              {"question":"Quelle est la loi d'Ohm ?","a":"U = R × I","b":"U = R / I","c":"U = I / R","d":"U = R + I","correctIndex":0,"explanation":"Formule dite \"fondamentale\" en électricité.","meta":{"level":"BEP"}},
+              {"question":"Quelle est l'unité de la tension ?","a":"Ampère","b":"Volt","c":"Watt","d":"Ohm","correctIndex":1,"explanation":"Le volt (V)."},
+              {"question":"Quelle est la puissance électrique ?","a":"P = U × I","b":"incompl
+        """.trimIndent()
+
+        assertTrue(AiEducationalTutor.isCompleteStructuredJson(completeQuizJson))
+        assertTrue(AiEducationalTutor.isCompleteStructuredJson(completeBareArray))
+        assertTrue(AiEducationalTutor.isCompleteStructuredJson(fencedQuizJson))
+        assertFalse(AiEducationalTutor.isCompleteStructuredJson(truncatedQuizJson))
+        assertFalse(AiEducationalTutor.isCompleteStructuredJson(""))
+
+        // 2) Tolerant Quiz parser (standard, fenced, variant wrapper, bare array, truncated with escaped quotes & nested object)
+        assertEquals(1, AiEducationalTutor.parseQuizItemsFromRawJson(completeQuizJson).size)
+        assertEquals(1, AiEducationalTutor.parseQuizItemsFromRawJson(fencedQuizJson).size)
+        assertEquals(1, AiEducationalTutor.parseQuizItemsFromRawJson("""{"qcm":[{"question":"Q?","options":["A","B","C","D"],"correctIndex":2}]}""").size)
+        assertEquals(1, AiEducationalTutor.parseQuizItemsFromRawJson(completeBareArray).size)
+        val salvagedQuiz = AiEducationalTutor.parseQuizItemsFromRawJson(truncatedQuizJson)
+        assertEquals(2, salvagedQuiz.size)
+        assertEquals("Quelle est la loi d'Ohm ?", salvagedQuiz[0].getString("question"))
+        assertTrue(salvagedQuiz[0].getString("explanation").contains("\"fondamentale\""))
+        assertEquals("Quelle est l'unité de la tension ?", salvagedQuiz[1].getString("question"))
+
+        // 3) Tolerant Flashcards parser (cards, flashcards, front/back, recto/verso, truncated stream)
+        assertEquals(1, AiEducationalTutor.parseFlashcardItemsFromRawJson("""{"cards":[{"question":"U = ?","answer":"R × I"}]}""").size)
+        assertEquals(1, AiEducationalTutor.parseFlashcardItemsFromRawJson("""{"flashcards":[{"front":"P = ?","back":"U × I"}]}""").size)
+        assertEquals(1, AiEducationalTutor.parseFlashcardItemsFromRawJson("""[{"recto":"R","verso":"Ohm"}]""").size)
+        val truncatedCardsJson = """
+            {"cards":[
+              {"question":"Définition de la tension","answer":"Différence de potentiel \"U\" en volts."},
+              {"question":"Définition du courant","answer":"Débit de charges électriques en ampères."},
+              {"question":"Carte coupée","answ
+        """.trimIndent()
+        val salvagedCards = AiEducationalTutor.parseFlashcardItemsFromRawJson(truncatedCardsJson)
+        assertEquals(2, salvagedCards.size)
+        assertEquals("Définition de la tension", salvagedCards[0].getString("question"))
+        assertEquals("Définition du courant", salvagedCards[1].getString("question"))
+
+        // 4) Incomplete output must NOT short-circuit as success and MUST reset buffer before retrying next key
+        val prefs = context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        try {
+            val k1 = "AIzaSyJsonRecoveryTestKeyOne00001"
+            val k2 = "AIzaSyJsonRecoveryTestKeyTwo00002"
+            com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(context, "$k1,$k2")
+
+            val output = StringBuilder()
+            var resetCount = 0
+            val attempts = mutableListOf<String>()
+            val err = aiTutor.executeRestStreamWithKeys(
+                effectiveCtx = context,
+                keys = listOf(k1, k2),
+                timeoutMs = 10_000L,
+                fastFirstAttemptTimeoutMs = 5_000L,
+                requestFactory = { _, _ -> org.json.JSONObject() },
+                hasPartialOutput = { output.isNotEmpty() },
+                onAttemptReset = {
+                    resetCount++
+                    output.setLength(0)
+                },
+                outputIsAcceptable = {
+                    AiEducationalTutor.isCompleteStructuredJson(output.toString()) &&
+                        AiEducationalTutor.parseQuizItemsFromRawJson(output.toString()).isNotEmpty()
+                },
+                onTextChunk = { output.append(it) },
+                attemptOverride = { key, _, _, _, _, onChunk ->
+                    attempts.add(key)
+                    if (key == k1) {
+                        // Simulate stream closing cleanly on slow 4G+ right after truncated JSON
+                        onChunk(truncatedQuizJson)
+                        true
+                    } else {
+                        onChunk(completeQuizJson)
+                        true
+                    }
+                }
+            )
+            assertNull("Retry on k2 after incomplete JSON on k1 must succeed", err)
+            assertEquals(listOf(k1, k2), attempts)
+            assertTrue(resetCount >= 2)
+            assertTrue(AiEducationalTutor.isCompleteStructuredJson(output.toString()))
+            assertEquals(completeQuizJson, output.toString())
+        } finally {
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            prefs.edit().clear().commit()
+        }
+    }
 }
