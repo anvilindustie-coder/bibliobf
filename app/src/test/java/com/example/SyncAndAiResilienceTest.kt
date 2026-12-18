@@ -1413,4 +1413,80 @@ class SyncAndAiResilienceTest {
             prefs.edit().clear().commit()
         }
     }
+
+    @Test
+    fun summarySheetStore_offlinePersistenceSectionsAndAdminMetricsWork() {
+        com.example.data.local.SummarySheetStore.clearForTests(context)
+        try {
+            val sampleMarkdown = """
+                ## L'essentiel en 3 points
+                - La tension U est proportionnelle à l'intensité I.
+                - La résistance R s'exprime en ohms.
+                **Définitions et formules clés**
+                - **U = R × I** (avec ${'$'}V${'$'})
+                - P = U × I (en watts)
+            """.trimIndent()
+
+            val sections = com.example.data.local.SummarySheetStore.parseSummarySections(sampleMarkdown)
+            assertEquals(2, sections.size)
+            assertEquals("L'essentiel en 3 points", sections[0].title)
+            assertEquals(2, sections[0].lines.size)
+            assertEquals("Définitions et formules clés", sections[1].title)
+            assertFalse(sections[1].lines[0].contains("$"))
+
+            // Fallback when plain unheaded text is received
+            val fallbackSections = com.example.data.local.SummarySheetStore.parseSummarySections("Un résumé simple sans titre.")
+            assertEquals(1, fallbackSections.size)
+            assertEquals("Un résumé simple sans titre.", fallbackSections[0].lines[0])
+
+            val sheet = com.example.data.local.StudySummarySheet(
+                id = "sum_test_1",
+                sourceDocId = "doc_elec_1",
+                title = "Fiche : Loi d'Ohm",
+                subject = "Physique-Chimie",
+                gradeLevel = "3e",
+                pagesExtracted = 2,
+                markdownContent = sampleMarkdown,
+                createdAtMillis = 1_766_000_000_000L
+            )
+            com.example.data.local.SummarySheetStore.saveSheet(context, sheet)
+            com.example.data.local.SummarySheetStore.reloadFromPrefs(context)
+
+            val loaded = com.example.data.local.SummarySheetStore.getSheetsForDocument(context, "doc_elec_1")
+            assertEquals(1, loaded.size)
+            assertEquals("Fiche : Loi d'Ohm", loaded[0].title)
+            assertEquals(2, loaded[0].pagesExtracted)
+
+            val exported = com.example.data.local.SummarySheetStore.exportPlainText(sheet)
+            assertTrue(exported.contains("Fiche : Loi d'Ohm"))
+            assertTrue(exported.contains("2 page(s)"))
+            assertFalse(exported.contains("$"))
+
+            com.example.data.local.SummarySheetStore.recordSuccess(context)
+            com.example.data.local.SummarySheetStore.recordFailure(context, "Timeout 4G+")
+            com.example.data.local.SummarySheetStore.reloadFromPrefs(context)
+            val metrics = com.example.data.local.SummarySheetStore.getMetrics(context)
+            assertEquals(2L, metrics.generatedCount)
+            assertEquals(1L, metrics.successCount)
+            assertEquals(1L, metrics.failureCount)
+            assertEquals("Timeout 4G+", metrics.lastErrorSnippet)
+
+            com.example.data.local.SummarySheetStore.deleteSheet(context, "sum_test_1")
+            assertTrue(com.example.data.local.SummarySheetStore.getSheets(context).isEmpty())
+
+            // Verify summary payload uses plain text (no strict responseMimeType or responseSchema)
+            val req = aiTutor.buildGeminiRestPlainSummaryRequestJson(
+                promptText = "Résume ce cours",
+                pageBitmaps = emptyList(),
+                thinkingLevel = "minimal",
+                modelName = "gemini-2.5-flash"
+            )
+            val genCfg = req.getJSONObject("generationConfig")
+            assertFalse(genCfg.has("responseMimeType"))
+            assertFalse(genCfg.has("responseSchema"))
+            assertEquals(0, genCfg.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        } finally {
+            com.example.data.local.SummarySheetStore.clearForTests(context)
+        }
+    }
 }

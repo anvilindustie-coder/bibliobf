@@ -2219,5 +2219,219 @@ Règles essentielles :
             throw AiServiceException(formatAiErrorMessage(e, "fr"), e)
         }
     }
+
+    internal fun buildGeminiRestPlainSummaryRequestJson(
+        promptText: String,
+        pageBitmaps: List<Bitmap>,
+        thinkingLevel: String = "minimal",
+        omitThinkingConfig: Boolean = false,
+        modelName: String = PRIMARY_MODEL_NAME
+    ): JSONObject {
+        val partsArray = JSONArray().apply {
+            put(JSONObject().put("text", promptText))
+            pageBitmaps.take(3).forEach { bmp ->
+                val encoded = encodeBitmapForRest(bmp)
+                if (encoded.isNotBlank()) {
+                    put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject()
+                                .put("mimeType", "image/jpeg")
+                                .put("data", encoded)
+                        )
+                    )
+                }
+            }
+        }
+        val contentsArray = JSONArray().put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", partsArray)
+        )
+        val generationConfig = JSONObject()
+            .put("temperature", 0.25)
+            .put("maxOutputTokens", 2048)
+        applyModelAwareThinkingConfig(generationConfig, modelName, thinkingLevel, omitThinkingConfig)
+
+        return JSONObject()
+            .put("contents", contentsArray)
+            .put("generationConfig", generationConfig)
+    }
+
+    /**
+     * Generates an ultra-light plain structured study summary sheet (no strict JSON required),
+     * ideal for slow mobile networks. Salvages readable partial output if stream drops mid-way
+     * and records simple success/failure counters for the Admin dashboard.
+     */
+    suspend fun generateSummarySheet(
+        sourceId: String?,
+        title: String,
+        contentOrSummary: String,
+        grade: String,
+        subject: String,
+        pagesExtracted: Int = 1,
+        pageBitmaps: List<Bitmap> = emptyList(),
+        userDirective: String = "",
+        onProgress: suspend (Float, String) -> Unit = { _, _ -> }
+    ): com.example.data.local.StudySummarySheet = withContext(Dispatchers.IO) {
+        val effectiveCtx = context ?: appContext
+        effectiveCtx?.let { ensureFirebaseApp(it) }
+
+        val cleanContent = contentOrSummary.trim()
+        val wordCount = cleanContent.split(Regex("\\s+")).count { it.length >= 2 }
+        if (pageBitmaps.isEmpty() && (cleanContent.length < 60 || wordCount < 12)) {
+            val errMsg = "Contenu réel du document insuffisant pour créer une fiche résumé."
+            com.example.data.local.SummarySheetStore.recordFailure(effectiveCtx, errMsg)
+            throw IllegalArgumentException(errMsg)
+        }
+
+        val safeTitle = com.example.util.DocumentTitleResolver.resolveDisplayTitle(
+            rawTitle = title,
+            subject = subject,
+            gradeLevel = grade
+        )
+
+        val promptText = buildString {
+            appendLine("Tu es un professeur clair et concis au Burkina Faso (niveau $grade, matière : $subject).")
+            appendLine("Rédige une FICHE RÉSUMÉ ULTRA-LÉGÈRE en français basée EXCLUSIVEMENT sur le contenu réel fourni.")
+            appendLine("N'utilise jamais les symboles '$' ou '$$', ni d'emojis, ni de blabla d'introduction ou de conclusion.")
+            appendLine("Respecte exactement ces 4 titres de section (en commençant par '## ') avec des tirets courts et précis :")
+            appendLine("## L'essentiel en 3 points")
+            appendLine("## Définitions et formules clés")
+            appendLine("## Points importants à retenir")
+            appendLine("## Pièges à éviter et astuces d'examen")
+            if (userDirective.isNotBlank()) {
+                appendLine()
+                appendLine("Consigne particulière de l'élève : ${userDirective.trim()}")
+            }
+            if (cleanContent.isNotBlank()) {
+                appendLine()
+                appendLine("EXTRAIT DU DOCUMENT :")
+                appendLine(cleanContent.take(9_000))
+            }
+        }
+
+        val scaledBitmaps = mutableListOf<Pair<Bitmap, Boolean>>()
+        val needsVision = cleanContent.length < 250 && pageBitmaps.isNotEmpty()
+        if (needsVision) {
+            pageBitmaps.take(2).forEach { orig ->
+                if (!orig.isRecycled && orig.width > 0 && orig.height > 0) {
+                    scaledBitmaps.add(scaleBitmapForVision(orig, maxDim = 960))
+                }
+            }
+        }
+
+        try {
+            onProgress(0.45f, "Rédaction de la fiche résumé...")
+            var restKeys = RemoteApiKeyManager.getOrderedCandidateKeys(effectiveCtx, advanceRoundRobin = true)
+            if (restKeys.isEmpty() && effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
+                restKeys = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
+            }
+
+            val currentOut = StringBuilder()
+            var bestPartial = ""
+            var lastFailure: Throwable? = null
+
+            fun snapshotBest() {
+                val raw = cleanAiToken(currentOut.toString()).trim()
+                if (raw.length > bestPartial.length) {
+                    bestPartial = raw
+                }
+            }
+
+            if (restKeys.isEmpty()) {
+                lastFailure = if (effectiveCtx != null && !NetworkHelper.isOnline(effectiveCtx)) {
+                    IllegalStateException("Connexion Internet requise (hors ligne).")
+                } else {
+                    NoAdminApiKeyException("Aucune clé API active configurée côté administration.")
+                }
+            } else {
+                lastFailure = executeRestStreamWithKeys(
+                    effectiveCtx = effectiveCtx,
+                    keys = restKeys,
+                    timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
+                    fastFirstAttemptTimeoutMs = FAST_FAILOVER_CHAT_TIMEOUT_MS,
+                    requestFactory = { modelName, omitThinking ->
+                        buildGeminiRestPlainSummaryRequestJson(
+                            promptText = promptText,
+                            pageBitmaps = scaledBitmaps.map { it.first },
+                            thinkingLevel = "minimal",
+                            omitThinkingConfig = omitThinking,
+                            modelName = modelName
+                        )
+                    },
+                    hasPartialOutput = { currentOut.isNotBlank() },
+                    onAttemptReset = {
+                        snapshotBest()
+                        currentOut.setLength(0)
+                    },
+                    outputIsAcceptable = { currentOut.toString().trim().length >= 160 },
+                    onTextChunk = { delta ->
+                        val cleaned = cleanAiToken(delta)
+                        if (cleaned.isNotEmpty()) {
+                            currentOut.append(cleaned)
+                            val frac = (currentOut.length.toFloat() / 1_400f).coerceIn(0.05f, 0.95f)
+                            onProgress(0.45f + 0.50f * frac, "Rédaction de la fiche résumé...")
+                        }
+                    }
+                )
+                snapshotBest()
+            }
+
+            val finalText = cleanAiToken(currentOut.toString()).trim().ifBlank { bestPartial }
+            if (finalText.length < 80) {
+                val err = lastFailure ?: IllegalStateException("Fiche résumé trop courte ou vide.")
+                com.example.data.local.SummarySheetStore.recordFailure(effectiveCtx, err.message.orEmpty())
+                AppErrorReporter.reportNonFatal(
+                    context = effectiveCtx,
+                    category = "AI",
+                    title = if (err is TimeoutCancellationException) "Timeout génération Fiche résumé" else "Échec génération Fiche résumé",
+                    details = err.message.orEmpty(),
+                    docId = sourceId.orEmpty(),
+                    docTitle = safeTitle,
+                    screen = "SummaryGen",
+                    throwable = err
+                )
+                throw AiServiceException(formatAiErrorMessage(err, "fr"), err)
+            }
+
+            val sheet = com.example.data.local.StudySummarySheet(
+                id = "sum_${System.currentTimeMillis()}",
+                sourceDocId = sourceId,
+                title = "Fiche : $safeTitle",
+                subject = subject.ifBlank { "Général" },
+                gradeLevel = grade.ifBlank { "Tous niveaux" },
+                pagesExtracted = pagesExtracted.coerceAtLeast(1),
+                markdownContent = finalText,
+                createdAtMillis = System.currentTimeMillis()
+            )
+            effectiveCtx?.let { com.example.data.local.SummarySheetStore.saveSheet(it, sheet) }
+            com.example.data.local.SummarySheetStore.recordSuccess(effectiveCtx)
+            onProgress(1f, "Fiche enregistrée hors ligne")
+            sheet
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ae: AiServiceException) {
+            throw ae
+        } catch (e: Exception) {
+            com.example.data.local.SummarySheetStore.recordFailure(effectiveCtx, e.message.orEmpty())
+            AppErrorReporter.reportNonFatal(
+                context = effectiveCtx,
+                category = "AI",
+                title = "Erreur génération Fiche résumé",
+                details = e.message.orEmpty(),
+                docId = sourceId.orEmpty(),
+                docTitle = safeTitle,
+                screen = "SummaryGen",
+                throwable = e
+            )
+            throw AiServiceException(formatAiErrorMessage(e, "fr"), e)
+        } finally {
+            scaledBitmaps.forEach { (bmp, createdNew) ->
+                if (createdNew && !bmp.isRecycled) bmp.recycle()
+            }
+        }
+    }
 }
+
 
