@@ -37,6 +37,12 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * Manages Gemini / Vertex Express API keys with:
@@ -64,6 +70,7 @@ object RemoteApiKeyManager {
 
     private const val REFRESH_COOLDOWN_MS = 2L * 60L * 1000L // 2 minutes for automatic REST fallback sync
     private const val RATE_LIMIT_COOLDOWN_MS = 60L * 1000L // 60 seconds for HTTP 429
+    private const val TRANSIENT_FAILURE_COOLDOWN_MS = 20L * 1000L // 20 seconds for timeout / 5xx
     private const val STATS_SYNC_COOLDOWN_MS = 20L * 1000L
     private const val NETWORK_TIMEOUT_SEC = 8L
 
@@ -117,6 +124,8 @@ object RemoteApiKeyManager {
     private val rejectedSessionKeys = ConcurrentHashMap.newKeySet<String>()
     private val rateLimitedUntilMs = ConcurrentHashMap<String, Long>()
     private val memoryWorkingRoutes = ConcurrentHashMap<String, Pair<String, String>>() // keyHash -> (baseUrl, model)
+    private val lastLatencyMsByKey = ConcurrentHashMap<String, Long>()
+    private val roundRobinCursor = AtomicInteger(0)
 
     data class AiKeyMetrics(
         val keyId: String = "",
@@ -449,9 +458,17 @@ object RemoteApiKeyManager {
             .apply()
     }
 
+    private fun <T> rotateByCursor(items: List<T>, offset: Int): List<T> {
+        if (items.size <= 1) return items
+        val shift = ((offset % items.size) + items.size) % items.size
+        if (shift == 0) return items
+        return items.subList(shift, items.size) + items.subList(0, shift)
+    }
+
     fun getOrderedCandidateKeys(
         context: Context?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        advanceRoundRobin: Boolean = false
     ): List<String> {
         val remoteKeys = readCachedRemoteKeys(context)
         val buildKeys = splitAndFilterKeys(BuildConfig.GEMINI_API_KEY)
@@ -484,7 +501,30 @@ object RemoteApiKeyManager {
                 }
             }
         }
-        return verifiedHealthy + untestedHealthy + coolingDown
+
+        // Order within healthy tiers by round-robin when dispatching real calls so load spreads evenly across all keys
+        val orderedVerified = if (advanceRoundRobin && verifiedHealthy.size > 1) {
+            val idx = roundRobinCursor.getAndIncrement()
+            rotateByCursor(verifiedHealthy, idx)
+        } else {
+            verifiedHealthy
+        }
+        val orderedUntested = if (advanceRoundRobin && untestedHealthy.size > 1) {
+            val idx = roundRobinCursor.getAndIncrement()
+            rotateByCursor(untestedHealthy, idx)
+        } else {
+            untestedHealthy
+        }
+        val orderedCooling = coolingDown.sortedBy { rateLimitedUntilMs[it] ?: 0L }
+        return orderedVerified + orderedUntested + orderedCooling
+    }
+
+    fun getLastLatencyMs(apiKey: String): Long? = lastLatencyMsByKey[apiKey.trim()]
+
+    fun recordKeyLatency(apiKey: String, latencyMs: Long) {
+        if (apiKey.isNotBlank() && latencyMs > 0L) {
+            lastLatencyMsByKey[apiKey.trim()] = latencyMs
+        }
     }
 
     fun getAllConfiguredKeys(context: Context?): List<String> {
@@ -553,6 +593,10 @@ object RemoteApiKeyManager {
                 rateLimitedUntilMs[apiKey] = nowMillis + RATE_LIMIT_COOLDOWN_MS
                 Log.w(TAG, "Cooling down key ...${apiKey.takeLast(4)} for 60s (HTTP 429)")
             }
+            408, 500, 502, 503, 504 -> {
+                rateLimitedUntilMs[apiKey] = nowMillis + TRANSIENT_FAILURE_COOLDOWN_MS
+                Log.w(TAG, "Short cooldown (20s) for key ...${apiKey.takeLast(4)} (HTTP $httpCode)")
+            }
         }
     }
 
@@ -568,6 +612,8 @@ object RemoteApiKeyManager {
         memoryDisabledKeys = null
         memoryCustomUrl = null
         memoryWorkingRoutes.clear()
+        lastLatencyMsByKey.clear()
+        roundRobinCursor.set(0)
         lastStatsSyncAttemptMs = 0L
     }
 
@@ -879,7 +925,16 @@ object RemoteApiKeyManager {
         val disabled = readDisabledKeys(appCtx)
         val keys = getAllConfiguredKeys(appCtx).filter { it !in disabled }
         if (keys.isEmpty()) return@withContext emptyList()
-        keys.map { diagnoseSingleKey(appCtx, it) }
+        val semaphore = Semaphore(6)
+        coroutineScope {
+            keys.map { key ->
+                async {
+                    semaphore.withPermit {
+                        diagnoseSingleKey(appCtx, key)
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     suspend fun diagnoseSingleKey(context: Context, rawKey: String): KeyDiagnosticResult = withContext(Dispatchers.IO) {
@@ -948,6 +1003,7 @@ object RemoteApiKeyManager {
                             foundWorking = true
                             bestMsg = "Opérationnelle ($epLabel • $model)"
                             markKeySucceeded(cleanKey)
+                            recordKeyLatency(cleanKey, (System.currentTimeMillis() - startMs).coerceAtLeast(1L))
                             rememberWorkingRouteForKey(appCtx, cleanKey, baseUrl, model)
                             recordAttemptResult(appCtx, cleanKey, respCode, epLabel, model, true, bestMsg)
                             break@outer

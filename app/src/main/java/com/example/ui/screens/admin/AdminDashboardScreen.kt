@@ -2806,6 +2806,10 @@ fun AdminDashboardScreen(
                         var isRefreshingStats by remember { mutableStateOf(false) }
                         var isPublishingCloud by remember { mutableStateOf(false) }
                         var isTestingAllKeys by remember { mutableStateOf(false) }
+                        var isTestingLiveQuiz by remember { mutableStateOf(false) }
+                        var liveQuizProbeResult by remember {
+                            mutableStateOf<com.example.data.ai.AiEducationalTutor.Companion.LiveQuizProbeResult?>(null)
+                        }
                         var testingSingleKeyHash by remember { mutableStateOf<String?>(null) }
                         var isSyncingRemoteUrl by remember { mutableStateOf(false) }
                         var showAddKeyDialog by remember { mutableStateOf(false) }
@@ -2894,7 +2898,7 @@ fun AdminDashboardScreen(
                                             com.example.data.ai.RemoteApiKeyManager.CloudSyncState.OFFLINE_LOCAL_ONLY ->
                                                 "Hors ligne • Clés enregistrées localement en attente de réseau"
                                             com.example.data.ai.RemoteApiKeyManager.CloudSyncState.IDLE ->
-                                                "Mode 100% APIs Admin • Bascule multi-clés automatique active"
+                                                "Relais Round-Robin actif • Bascule rapide multi-clés activée"
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
@@ -3088,6 +3092,120 @@ fun AdminDashboardScreen(
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                    }
+                                }
+                            }
+
+                            item {
+                                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Quiz,
+                                                    contentDescription = null,
+                                                    tint = ElectricBlueGlow,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Vérification réelle des Quiz",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.5.sp,
+                                                    color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (isTestingLiveQuiz) return@OutlinedButton
+                                                    isTestingLiveQuiz = true
+                                                    coroutineScope.launch {
+                                                        val probe = com.example.data.ai.AiEducationalTutor.runLiveQuizProbe(context)
+                                                        liveQuizProbeResult = probe
+                                                        telemetrySummary = com.example.data.ai.RemoteApiKeyManager.getTelemetrySummary(context)
+                                                        refreshCounter++
+                                                        isTestingLiveQuiz = false
+                                                        snackbarHostState.showSnackbar(
+                                                            if (probe.working) "Quiz réel OK (${probe.latencyMs} ms)"
+                                                            else "Échec test Quiz : ${probe.diagnosticMessage}"
+                                                        )
+                                                    }
+                                                },
+                                                enabled = !isTestingLiveQuiz,
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_test_live_quiz_btn")
+                                            ) {
+                                                if (isTestingLiveQuiz) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                }
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (isTestingLiveQuiz) "Test..." else "Tester Quiz",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                        val probe = liveQuizProbeResult
+                                        if (probe == null) {
+                                            Text(
+                                                text = "Lance un vrai test de génération de 3 questions QCM avec le relais multi-clés pour mesurer la rapidité et vérifier la réponse JSON.",
+                                                fontSize = 11.5.sp,
+                                                color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                            )
+                                        } else {
+                                            val probeColor = if (probe.working) Color(0xFF10B981) else BibliobfRed
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = probeColor.copy(alpha = 0.12f),
+                                                border = BorderStroke(0.8.dp, probeColor.copy(alpha = 0.4f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = probe.diagnosticMessage,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = probeColor
+                                                    )
+                                                    if (probe.keyMasked.isNotBlank() || probe.modelName.isNotBlank()) {
+                                                        Text(
+                                                            text = "Clé : ${probe.keyMasked.ifBlank { "-" }}  •  ${probe.endpointLabel.ifBlank { "-" }}  •  ${probe.modelName.ifBlank { "-" }}",
+                                                            fontSize = 11.sp,
+                                                            color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                        )
+                                                    }
+                                                    probe.questionPreviews.forEachIndexed { idx, qText ->
+                                                        Text(
+                                                            text = "${idx + 1}. $qText",
+                                                            fontSize = 11.sp,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            color = if (isDark) DarkTextPrimary else LightTextPrimary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

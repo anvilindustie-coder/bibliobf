@@ -1249,4 +1249,72 @@ class SyncAndAiResilienceTest {
             prefs.edit().clear().commit()
         }
     }
+
+    @Test
+    fun multiKeyRoundRobin_fastKeyFirstFailover_andAdaptiveExtractionLimitsWork() = runBlocking {
+        val prefs = context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+        try {
+            val k1 = "AIzaSyRoundRobinTestKeyOne0000001"
+            val k2 = "AIzaSyRoundRobinTestKeyTwo0000002"
+            val k3 = "AIzaSyRoundRobinTestKeyThr0000003"
+            com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(context, "$k1,$k2,$k3")
+            listOf(k1, k2, k3).forEach { k ->
+                com.example.data.ai.RemoteApiKeyManager.rememberWorkingRouteForKey(
+                    context = context,
+                    apiKey = k,
+                    baseUrl = com.example.data.ai.RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA,
+                    modelName = "gemini-2.5-flash"
+                )
+            }
+
+            // 1) Round-robin rotates across all 3 healthy keys instead of hammering key #1
+            val firstTurn = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context, advanceRoundRobin = true)
+            val secondTurn = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context, advanceRoundRobin = true)
+            val thirdTurn = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context, advanceRoundRobin = true)
+            assertEquals(setOf(k1, k2, k3), setOf(firstTurn.first(), secondTurn.first(), thirdTurn.first()))
+
+            // 2) Two-phase key-first failover: k1 fails with HTTP 500 -> immediately jumps to k2 (only 1 call on k1!)
+            val attemptedOrder = mutableListOf<String>()
+            val out = StringBuilder()
+            val err = aiTutor.executeRestStreamWithKeys(
+                effectiveCtx = context,
+                keys = listOf(k1, k2, k3),
+                timeoutMs = 20_000L,
+                fastFirstAttemptTimeoutMs = 10_000L,
+                requestFactory = { _, _ -> org.json.JSONObject() },
+                hasPartialOutput = { out.isNotEmpty() },
+                onTextChunk = { out.append(it) },
+                attemptOverride = { key, _, model, _, _, onChunk ->
+                    attemptedOrder.add("$key:$model")
+                    if (key == k1) {
+                        throw com.example.data.ai.GeminiRestException(500, "HTTP 500 temporary error")
+                    }
+                    onChunk("""{"questions":[]}""")
+                    true
+                }
+            )
+            assertNull("Failover to k2 must succeed cleanly", err)
+            assertEquals(2, attemptedOrder.size)
+            assertTrue(attemptedOrder[0].startsWith("$k1:"))
+            assertTrue(attemptedOrder[1].startsWith("$k2:"))
+
+            // k1 was put into short cooldown after HTTP 500 so healthy keys sort ahead of it
+            val after500 = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context, advanceRoundRobin = false)
+            assertEquals(k1, after500.last())
+
+            // 3) Adaptive minimal extraction page limits match user specification (1-2 normal, 5-10 max big docs)
+            assertEquals(1, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 1, targetItemCount = 10))
+            assertEquals(2, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 12, targetItemCount = 5))
+            assertEquals(2, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 20, targetItemCount = 10))
+            assertEquals(5, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 20, targetItemCount = 20))
+            assertEquals(10, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 35, targetItemCount = 30))
+            assertEquals(5, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 12, targetItemCount = 30))
+            assertEquals(2, com.example.util.DocumentContentExtractor.computeAdaptivePageLimit(totalPages = 4, targetItemCount = 30))
+        } finally {
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            prefs.edit().clear().commit()
+        }
+    }
 }

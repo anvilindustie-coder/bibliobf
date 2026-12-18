@@ -352,8 +352,73 @@ Règles essentielles :
             put("required", JSONArray(listOf("cards")))
         }
 
-        private const val FALLBACK_CHAT_TIMEOUT_MS = 28_000L
-        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 32_000L
+        private const val FAST_FAILOVER_CHAT_TIMEOUT_MS = 12_000L
+        private const val FAST_FAILOVER_STRUCTURED_TIMEOUT_MS = 14_000L
+        private const val FALLBACK_CHAT_TIMEOUT_MS = 22_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 24_000L
+
+        data class LiveQuizProbeResult(
+            val working: Boolean,
+            val latencyMs: Long,
+            val keyMasked: String,
+            val endpointLabel: String,
+            val modelName: String,
+            val questionPreviews: List<String>,
+            val diagnosticMessage: String
+        )
+
+        @Volatile
+        internal var lastSuccessfulKeyPreview: String = ""
+        @Volatile
+        internal var lastSuccessfulEndpointLabel: String = ""
+        @Volatile
+        internal var lastSuccessfulModelName: String = ""
+
+        suspend fun runLiveQuizProbe(context: Context): LiveQuizProbeResult = withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
+            val tutor = AiEducationalTutor(context.applicationContext ?: context)
+            val probeText = """
+                Loi d'Ohm et puissance électrique (Classe de 3e) :
+                La tension électrique U aux bornes d'un conducteur ohmique de résistance R traversé par un courant d'intensité I est donnée par U = R × I.
+                L'unité de la tension est le volt (V), celle de l'intensité est l'ampère (A) et celle de la résistance est l'ohm.
+                La puissance électrique reçue par un dipôle est P = U × I (en watts, W).
+                L'énergie électrique consommée pendant une durée t est E = P × t (en joules, J, ou en wattheures, Wh).
+            """.trimIndent()
+            return@withContext try {
+                val (_, questions) = tutor.generateQuiz(
+                    sourceId = "admin_live_probe",
+                    sourceType = "TEXT",
+                    title = "Loi d'Ohm et Puissance",
+                    contentOrSummary = probeText,
+                    grade = "3e",
+                    subject = "Physique-Chimie",
+                    questionCount = 3
+                )
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                LiveQuizProbeResult(
+                    working = questions.isNotEmpty(),
+                    latencyMs = elapsed,
+                    keyMasked = lastSuccessfulKeyPreview,
+                    endpointLabel = lastSuccessfulEndpointLabel,
+                    modelName = lastSuccessfulModelName,
+                    questionPreviews = questions.map { it.questionText },
+                    diagnosticMessage = "${questions.size} questions générées avec succès en ${elapsed} ms"
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                LiveQuizProbeResult(
+                    working = false,
+                    latencyMs = elapsed,
+                    keyMasked = lastSuccessfulKeyPreview,
+                    endpointLabel = lastSuccessfulEndpointLabel,
+                    modelName = lastSuccessfulModelName,
+                    questionPreviews = emptyList(),
+                    diagnosticMessage = (e as? AiServiceException)?.userFriendlyMessage?.replace("**", "")
+                        ?: e.message.orEmpty().ifBlank { "Échec du test de quiz" }
+                )
+            }
+        }
         private val TRANSIENT_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
         private val NON_TRANSIENT_STATUS_REGEX = Regex("""\b(?:400|401|403)\b""")
         private val TRANSIENT_PHRASES = listOf(
@@ -760,140 +825,199 @@ Règles essentielles :
         return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
     }
 
-    private suspend fun executeRestStreamWithKeys(
+    internal suspend fun executeRestStreamWithKeys(
         effectiveCtx: Context?,
         keys: List<String>,
         timeoutMs: Long,
         requestFactory: (modelName: String, omitThinkingConfig: Boolean) -> JSONObject,
         hasPartialOutput: () -> Boolean,
-        onTextChunk: suspend (String) -> Unit
+        onTextChunk: suspend (String) -> Unit,
+        fastFirstAttemptTimeoutMs: Long = timeoutMs,
+        attemptOverride: (suspend (apiKey: String, baseUrl: String, modelName: String, reqJson: JSONObject, attemptTimeoutMs: Long, onChunk: suspend (String) -> Unit) -> Boolean)? = null
     ): Throwable? {
         var lastError: Throwable? = null
+        val rejectedKeys = HashSet<String>()
+        val rateLimitedKeys = HashSet<String>()
+        val attemptedPairs = HashSet<Triple<String, String, String>>()
+        val useTwoPhaseKeyFirst = keys.size > 1
+
+        suspend fun runSingleAttempt(
+            apiKey: String,
+            baseUrl: String,
+            modelName: String,
+            attemptTimeoutMs: Long
+        ): Pair<Boolean, String> { // (succeeded, action: "done" | "next_key" | "next_base" | "next_model")
+            val epLabel = RemoteApiKeyManager.endpointLabel(baseUrl)
+            var omitThinking = false
+            val attemptStartMs = System.currentTimeMillis()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val reqJson = requestFactory(modelName, omitThinking)
+                    val gotText = if (attemptOverride != null) {
+                        attemptOverride(apiKey, baseUrl, modelName, reqJson, attemptTimeoutMs, onTextChunk)
+                    } else {
+                        streamGeminiRest(
+                            apiKey = apiKey,
+                            modelName = modelName,
+                            baseUrlOverride = baseUrl,
+                            requestJson = reqJson,
+                            timeoutMs = attemptTimeoutMs,
+                            onChunk = onTextChunk
+                        )
+                    }
+                    if (gotText || hasPartialOutput()) {
+                        val elapsed = (System.currentTimeMillis() - attemptStartMs).coerceAtLeast(1L)
+                        lastSuccessfulKeyPreview = RemoteApiKeyManager.maskKeyPreview(apiKey)
+                        lastSuccessfulEndpointLabel = epLabel
+                        lastSuccessfulModelName = modelName
+                        RemoteApiKeyManager.markKeySucceeded(apiKey)
+                        RemoteApiKeyManager.recordKeyLatency(apiKey, elapsed)
+                        RemoteApiKeyManager.rememberWorkingRouteForKey(effectiveCtx, apiKey, baseUrl, modelName)
+                        RemoteApiKeyManager.recordAttemptResult(
+                            context = effectiveCtx,
+                            apiKey = apiKey,
+                            httpCode = 200,
+                            endpointLabel = epLabel,
+                            modelName = modelName,
+                            succeeded = true,
+                            diagnostic = "OK"
+                        )
+                        return true to "done"
+                    }
+                    lastError = IllegalStateException("Réponse vide du modèle.")
+                    return false to "next_model"
+                } catch (ce: CancellationException) {
+                    if (ce is TimeoutCancellationException) {
+                        lastError = ce
+                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 408)
+                        RemoteApiKeyManager.recordAttemptResult(
+                            context = effectiveCtx,
+                            apiKey = apiKey,
+                            httpCode = 408,
+                            endpointLabel = epLabel,
+                            modelName = modelName,
+                            succeeded = false,
+                            diagnostic = "Timeout ${attemptTimeoutMs}ms"
+                        )
+                        if (hasPartialOutput()) return true to "done"
+                        return false to (if (useTwoPhaseKeyFirst) "next_key" else "next_model")
+                    }
+                    throw ce
+                } catch (re: GeminiRestException) {
+                    lastError = re
+                    if (hasPartialOutput()) {
+                        Log.w("AiEducationalTutor", "REST stream cut after partial output: ${re.message}")
+                        return true to "done"
+                    }
+                    val code = re.httpCode
+                    val errMsg = re.message.orEmpty()
+                    val isThinkingError = code == 400 && !omitThinking && !isKeyLevelHttpFailure(code, errMsg) && (
+                        errMsg.contains("thinking", ignoreCase = true) ||
+                            errMsg.contains("unknown name", ignoreCase = true) ||
+                            errMsg.contains("invalid json", ignoreCase = true)
+                        )
+                    if (isThinkingError) {
+                        omitThinking = true
+                        continue
+                    }
+                    if (code == 404) {
+                        return false to "next_model"
+                    }
+                    RemoteApiKeyManager.recordAttemptResult(
+                        context = effectiveCtx,
+                        apiKey = apiKey,
+                        httpCode = code,
+                        endpointLabel = epLabel,
+                        modelName = modelName,
+                        succeeded = false,
+                        diagnostic = errMsg
+                    )
+                    if (code == 429) {
+                        rateLimitedKeys.add(apiKey)
+                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 429)
+                        return false to "next_key"
+                    }
+                    if (code == 401 || code == 403) {
+                        return false to "next_base"
+                    }
+                    if (isKeyLevelHttpFailure(code, errMsg)) {
+                        rejectedKeys.add(apiKey)
+                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 403)
+                        return false to "next_key"
+                    }
+                    if (code in 500..599) {
+                        RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, code)
+                        return false to (if (useTwoPhaseKeyFirst) "next_key" else "next_model")
+                    }
+                    return false to "next_model"
+                } catch (e: Exception) {
+                    lastError = e
+                    if (hasPartialOutput()) {
+                        Log.w("AiEducationalTutor", "REST stream ended after partial output: ${e.message}")
+                        return true to "done"
+                    }
+                    RemoteApiKeyManager.recordAttemptResult(
+                        context = effectiveCtx,
+                        apiKey = apiKey,
+                        httpCode = extractHttpCodeFromThrowable(e),
+                        endpointLabel = epLabel,
+                        modelName = modelName,
+                        succeeded = false,
+                        diagnostic = e.message.orEmpty()
+                    )
+                    return false to (if (useTwoPhaseKeyFirst) "next_key" else "next_model")
+                }
+            }
+        }
+
+        // Phase 1 (fast relay across keys): hit ONLY each key's primary endpoint + primary fast model so a bad/slow key immediately hands off to the next key
+        if (useTwoPhaseKeyFirst) {
+            for (apiKey in keys) {
+                val primaryBase = resolveBaseUrlOrderForKey(effectiveCtx, apiKey).firstOrNull() ?: continue
+                val primaryModel = resolveModelOrderForKey(apiKey, effectiveCtx).firstOrNull() ?: continue
+                attemptedPairs.add(Triple(apiKey, primaryBase, primaryModel))
+                val (ok, action) = runSingleAttempt(apiKey, primaryBase, primaryModel, fastFirstAttemptTimeoutMs)
+                if (ok) return null
+                if (action == "next_base" && resolveBaseUrlOrderForKey(effectiveCtx, apiKey).size == 1) {
+                    rejectedKeys.add(apiKey)
+                    RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 403)
+                }
+            }
+        }
+
+        // Phase 2 (deep fallback): try remaining alternate endpoints/models for keys not already rejected or rate-limited
         for (apiKey in keys) {
+            if (apiKey in rejectedKeys || apiKey in rateLimitedKeys) continue
             val baseUrls = resolveBaseUrlOrderForKey(effectiveCtx, apiKey)
             val models = resolveModelOrderForKey(apiKey, effectiveCtx)
             var hadAuth401Or403 = false
             var deadRouteCount = 0
 
             outerBase@ for (baseUrl in baseUrls) {
-                val epLabel = RemoteApiKeyManager.endpointLabel(baseUrl)
-                var lastBaseCode = 0
+                var baseRejected = false
                 for (modelName in models) {
-                    currentCoroutineContext().ensureActive()
-                    var omitThinking = false
-                    while (true) {
-                        try {
-                            val reqJson = requestFactory(modelName, omitThinking)
-                            val gotText = streamGeminiRest(
-                                apiKey = apiKey,
-                                modelName = modelName,
-                                baseUrlOverride = baseUrl,
-                                requestJson = reqJson,
-                                timeoutMs = timeoutMs,
-                                onChunk = onTextChunk
-                            )
-                            if (gotText || hasPartialOutput()) {
-                                RemoteApiKeyManager.markKeySucceeded(apiKey)
-                                RemoteApiKeyManager.rememberWorkingRouteForKey(effectiveCtx, apiKey, baseUrl, modelName)
-                                RemoteApiKeyManager.recordAttemptResult(
-                                    context = effectiveCtx,
-                                    apiKey = apiKey,
-                                    httpCode = 200,
-                                    endpointLabel = epLabel,
-                                    modelName = modelName,
-                                    succeeded = true,
-                                    diagnostic = "OK"
-                                )
-                                return null
-                            }
-                            lastError = IllegalStateException("Réponse vide du modèle.")
-                            break
-                        } catch (ce: CancellationException) {
-                            if (ce is TimeoutCancellationException) {
-                                lastError = ce
-                                RemoteApiKeyManager.recordAttemptResult(
-                                    context = effectiveCtx,
-                                    apiKey = apiKey,
-                                    httpCode = 408,
-                                    endpointLabel = epLabel,
-                                    modelName = modelName,
-                                    succeeded = false,
-                                    diagnostic = "Timeout ${timeoutMs}ms"
-                                )
-                                if (hasPartialOutput()) return null
-                                break
-                            }
-                            throw ce
-                        } catch (re: GeminiRestException) {
-                            lastError = re
-                            lastBaseCode = re.httpCode
-                            if (hasPartialOutput()) {
-                                Log.w("AiEducationalTutor", "REST stream cut after partial output: ${re.message}")
-                                return null
-                            }
-                            val code = re.httpCode
-                            val errMsg = re.message.orEmpty()
-                            val isThinkingError = code == 400 && !omitThinking && !isKeyLevelHttpFailure(code, errMsg) && (
-                                errMsg.contains("thinking", ignoreCase = true) ||
-                                    errMsg.contains("unknown name", ignoreCase = true) ||
-                                    errMsg.contains("invalid json", ignoreCase = true)
-                                )
-                            if (isThinkingError) {
-                                omitThinking = true
-                                continue
-                            }
-                            if (code == 404) {
-                                // Model unavailable on this endpoint -> probe next model
-                                break
-                            }
-                            RemoteApiKeyManager.recordAttemptResult(
-                                context = effectiveCtx,
-                                apiKey = apiKey,
-                                httpCode = code,
-                                endpointLabel = epLabel,
-                                modelName = modelName,
-                                succeeded = false,
-                                diagnostic = errMsg
-                            )
-                            if (code == 429) {
-                                RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 429)
-                                break@outerBase
-                            }
-                            if (code == 401 || code == 403) {
-                                hadAuth401Or403 = true
-                                deadRouteCount++
-                                continue@outerBase
-                            }
-                            if (isKeyLevelHttpFailure(code, errMsg)) {
-                                RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 403)
-                                break@outerBase
-                            }
-                            // Other 400/5xx error: try next model
-                            break
-                        } catch (e: Exception) {
-                            lastError = e
-                            if (hasPartialOutput()) {
-                                Log.w("AiEducationalTutor", "REST stream ended after partial output: ${e.message}")
-                                return null
-                            }
-                            RemoteApiKeyManager.recordAttemptResult(
-                                context = effectiveCtx,
-                                apiKey = apiKey,
-                                httpCode = extractHttpCodeFromThrowable(e),
-                                endpointLabel = epLabel,
-                                modelName = modelName,
-                                succeeded = false,
-                                diagnostic = e.message.orEmpty()
-                            )
-                            break
+                    val triple = Triple(apiKey, baseUrl, modelName)
+                    if (!attemptedPairs.add(triple)) continue
+                    val (ok, action) = runSingleAttempt(apiKey, baseUrl, modelName, timeoutMs)
+                    if (ok) return null
+                    when (action) {
+                        "next_key" -> break@outerBase
+                        "next_base" -> {
+                            hadAuth401Or403 = true
+                            baseRejected = true
+                            deadRouteCount++
+                            continue@outerBase
                         }
+                        "next_model" -> Unit
                     }
                 }
-                if (lastBaseCode == 404) {
+                if (!baseRejected && lastError is GeminiRestException && (lastError as GeminiRestException).httpCode == 404) {
                     deadRouteCount++
                 }
             }
             if (hadAuth401Or403 && deadRouteCount >= baseUrls.size) {
+                rejectedKeys.add(apiKey)
                 RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 403)
             }
         }
@@ -948,7 +1072,7 @@ Règles essentielles :
         val effectiveCtx = context ?: appContext
         effectiveCtx?.let { ensureFirebaseApp(it) }
 
-        var restKeys = RemoteApiKeyManager.getOrderedCandidateKeys(effectiveCtx)
+        var restKeys = RemoteApiKeyManager.getOrderedCandidateKeys(effectiveCtx, advanceRoundRobin = true)
         if (restKeys.isEmpty() && effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
             restKeys = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
         }
@@ -966,6 +1090,7 @@ Règles essentielles :
                 effectiveCtx = effectiveCtx,
                 keys = restKeys,
                 timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
+                fastFirstAttemptTimeoutMs = FAST_FAILOVER_CHAT_TIMEOUT_MS,
                 requestFactory = { modelName, omitThinking ->
                     buildGeminiRestChatRequestJson(
                         dynamicContextHeader = dynamicHeader,
@@ -1284,7 +1409,7 @@ Règles essentielles :
         }
 
         try {
-            var restKeys = RemoteApiKeyManager.getOrderedCandidateKeys(effectiveCtx)
+            var restKeys = RemoteApiKeyManager.getOrderedCandidateKeys(effectiveCtx, advanceRoundRobin = true)
             if (restKeys.isEmpty() && effectiveCtx != null && NetworkHelper.isOnline(effectiveCtx)) {
                 restKeys = RemoteApiKeyManager.forceRefreshNow(effectiveCtx)
             }
@@ -1303,12 +1428,13 @@ Règles essentielles :
                     effectiveCtx = effectiveCtx,
                     keys = restKeys,
                     timeoutMs = STRUCTURED_FALLBACK_TIMEOUT_MS,
+                    fastFirstAttemptTimeoutMs = FAST_FAILOVER_STRUCTURED_TIMEOUT_MS,
                     requestFactory = { modelName, omitThinking ->
                         buildGeminiRestStructuredRequestJson(
                             promptText = promptText,
                             pageBitmaps = scaledBitmaps.map { it.first },
                             responseSchemaJson = schemaJson,
-                            thinkingLevel = "low",
+                            thinkingLevel = "minimal",
                             omitThinkingConfig = omitThinking,
                             modelName = modelName
                         )
@@ -1333,12 +1459,13 @@ Règles essentielles :
                             effectiveCtx = effectiveCtx,
                             keys = freshUntried,
                             timeoutMs = STRUCTURED_FALLBACK_TIMEOUT_MS,
+                            fastFirstAttemptTimeoutMs = FAST_FAILOVER_STRUCTURED_TIMEOUT_MS,
                             requestFactory = { modelName, omitThinking ->
                                 buildGeminiRestStructuredRequestJson(
                                     promptText = promptText,
                                     pageBitmaps = scaledBitmaps.map { it.first },
                                     responseSchemaJson = schemaJson,
-                                    thinkingLevel = "low",
+                                    thinkingLevel = "minimal",
                                     omitThinkingConfig = omitThinking,
                                     modelName = modelName
                                 )

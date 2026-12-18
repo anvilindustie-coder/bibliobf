@@ -415,6 +415,7 @@ fun DocumentGeneratorPickerSheet(
                 val extractedResult = DocumentContentExtractor.extractRealContent(
                     context = context,
                     doc = hydratedDoc,
+                    targetItemCount = effectiveItemCount,
                     onProgress = { progress, status ->
                         generationProgress = progress.coerceIn(0.05f, 0.44f)
                         generationStatus = status

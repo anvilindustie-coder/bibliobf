@@ -133,6 +133,7 @@ fun DocumentDirectTransformSheet(
                     context = context,
                     doc = hydratedDoc,
                     preferredStartPage = preferredStartPage,
+                    targetItemCount = effectiveCount,
                     onProgress = { progress, label ->
                         generationProgress = progress.coerceIn(0.05f, 0.44f)
                         statusText = label

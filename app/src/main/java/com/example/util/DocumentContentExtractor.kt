@@ -51,10 +51,30 @@ object DocumentContentExtractor {
         }
     }
 
+    /**
+     * Adaptive minimal page limit:
+     * - Small quiz/flashcards (<= 10 items) or short docs: 1 to 2 pages max.
+     * - Medium/large docs (11..25 items or >= 10 pages with > 10 items): up to 5 pages max.
+     * - Very large docs (>= 15 pages) with large quiz/deck (> 25 items): up to 10 pages max.
+     */
+    internal fun computeAdaptivePageLimit(totalPages: Int, targetItemCount: Int): Int {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val safeTarget = targetItemCount.coerceIn(1, 50)
+        val desiredMax = when {
+            safeTarget <= 10 -> 2
+            safeTarget <= 25 -> if (safeTotal >= 6) 5 else 2
+            safeTotal >= 15 -> 10
+            safeTotal >= 6 -> 5
+            else -> 2
+        }
+        return desiredMax.coerceAtMost(safeTotal)
+    }
+
     suspend fun extractRealContent(
         context: Context,
         doc: DocumentEntity,
         preferredStartPage: Int = 0,
+        targetItemCount: Int = 10,
         onStatus: (String) -> Unit = {},
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): Result<ExtractedDocumentContent> = withContext(Dispatchers.IO) {
@@ -70,7 +90,7 @@ object DocumentContentExtractor {
 
             if (isScanned) {
                 report(0.08f, "Lecture des pages...")
-                val scannedResult = extractFromScannedDocument(context, doc, ::report)
+                val scannedResult = extractFromScannedDocument(context, doc, targetItemCount, ::report)
                 if (scannedResult != null) {
                     return@withContext Result.success(scannedResult)
                 }
@@ -114,7 +134,7 @@ object DocumentContentExtractor {
             if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
                 hadValidLocalPdf = true
                 report(0.18f, "Analyse du document...")
-                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, ::report)
+                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, targetItemCount, ::report)
                 if (pdfExtracted != null) {
                     return@withContext Result.success(pdfExtracted)
                 }
@@ -235,6 +255,7 @@ object DocumentContentExtractor {
     private suspend fun extractFromRealPdfFile(
         pdfFile: File,
         preferredStartPage: Int,
+        targetItemCount: Int,
         onProgress: (Float, String) -> Unit
     ): ExtractedDocumentContent? {
         var renderer: SafePdfRenderer? = null
@@ -244,12 +265,28 @@ object DocumentContentExtractor {
             if (totalPages <= 0) return null
 
             val lastIdx = totalPages - 1
-            val maxPagesToScan = 5
+            val maxPagesToScan = computeAdaptivePageLimit(totalPages, targetItemCount)
+            val maxVisionBitmaps = if (targetItemCount <= 10) 2 else 3
+            val sufficientChars = when {
+                targetItemCount <= 10 -> 1_200
+                targetItemCount <= 25 -> 2_800
+                else -> 5_500
+            }
+
             val representativeIndices = buildList {
                 if (preferredStartPage in 0..lastIdx) add(preferredStartPage)
                 when {
                     totalPages <= maxPagesToScan -> {
                         for (i in 0 until totalPages) add(i)
+                    }
+                    maxPagesToScan == 1 -> {
+                        add(0)
+                    }
+                    maxPagesToScan == 2 -> {
+                        val start = if (preferredStartPage in 0..lastIdx) preferredStartPage else 0
+                        val second = if (start + 1 <= lastIdx) start + 1 else (start - 1).coerceAtLeast(0)
+                        add(start)
+                        add(second)
                     }
                     else -> {
                         val step = totalPages.toDouble() / maxPagesToScan.toDouble()
@@ -269,21 +306,21 @@ object DocumentContentExtractor {
             for ((idxPosition, pageIdx) in representativeIndices.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val frac = 0.18f + (0.24f * (idxPosition + 1).toFloat() / representativeIndices.size.coerceAtLeast(1))
-                onProgress(frac, "Lecture des pages (${idxPosition + 1}/${representativeIndices.size})...")
+                onProgress(frac, "Lecture rapide (${idxPosition + 1}/${representativeIndices.size})...")
                 val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 720, cacheResult = false) ?: continue
                 val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
                 if (pageText.isNotBlank()) {
                     textChunks.add("--- Page ${pageIdx + 1} ---\n$pageText")
                     totalChars += pageText.length
                 }
-                if (bitmapsForVision.size < 3) {
+                if (bitmapsForVision.size < maxVisionBitmaps) {
                     val scaled = downscaleForVision(bmp, maxDim = 800)
                     bitmapsForVision.add(scaled)
                     if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
                 } else {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
-                if (totalChars >= 8_500 && bitmapsForVision.size >= 2) break
+                if (totalChars >= sufficientChars && bitmapsForVision.isNotEmpty()) break
             }
 
             val fullText = textChunks.joinToString("\n\n").take(45_000).trim()
@@ -319,12 +356,20 @@ object DocumentContentExtractor {
     private suspend fun extractFromScannedDocument(
         context: Context,
         doc: DocumentEntity,
+        targetItemCount: Int,
         onProgress: (Float, String) -> Unit
     ): ExtractedDocumentContent? {
         val rawPaths = collectScannedImageSources(doc)
         if (rawPaths.isEmpty()) return null
 
-        val pathsToScan = rawPaths.take(6)
+        val maxImagesToScan = computeAdaptivePageLimit(rawPaths.size, targetItemCount)
+        val maxVisionBitmaps = if (targetItemCount <= 10) 2 else 3
+        val sufficientChars = when {
+            targetItemCount <= 10 -> 1_200
+            targetItemCount <= 25 -> 2_800
+            else -> 5_500
+        }
+        val pathsToScan = rawPaths.take(maxImagesToScan)
         val firebase = FirebaseService(context)
         val bitmaps = mutableListOf<Bitmap>()
         val ocrTexts = mutableListOf<String>()
@@ -333,21 +378,21 @@ object DocumentContentExtractor {
         for ((index, rawPath) in pathsToScan.withIndex()) {
             currentCoroutineContext().ensureActive()
             val frac = 0.12f + (0.30f * (index + 1).toFloat() / pathsToScan.size.coerceAtLeast(1))
-            onProgress(frac, "Lecture des pages (${index + 1}/${pathsToScan.size})...")
+            onProgress(frac, "Lecture rapide (${index + 1}/${pathsToScan.size})...")
             val bmp = loadImageBitmap(context, firebase, rawPath) ?: continue
             val ocr = OcrScannerHelper.extractTextFromBitmap(bmp)
             if (ocr.isNotBlank()) {
                 ocrTexts.add("--- Page ${index + 1} ---\n$ocr")
                 totalChars += ocr.length
             }
-            if (bitmaps.size < 3) {
+            if (bitmaps.size < maxVisionBitmaps) {
                 val scaled = downscaleForVision(bmp, maxDim = 800)
                 bitmaps.add(scaled)
                 if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
             } else {
                 if (!bmp.isRecycled) bmp.recycle()
             }
-            if (totalChars >= 8_500 && bitmaps.size >= 3) break
+            if (totalChars >= sufficientChars && bitmaps.isNotEmpty()) break
         }
 
         if (bitmaps.isEmpty() && ocrTexts.isEmpty()) return null
