@@ -202,16 +202,15 @@ Règles essentielles :
 - Si un catalogue de documents [DOC_CARD:id] ou d'astuces [ASTUCE_CARD:id] est fourni, utilise STRICTEMENT les ID exacts et titres réels listés (sans mentionner le nombre total d'astuces/thèmes). N'invente JAMAIS un document, un titre, un auteur ou une balise [DOC_CARD:...] absent du contexte ; si tu n'es pas sûr d'un fait ou qu'aucun document ne correspond, dis-le clairement.
 - Créé par Mohamed Mahi Sissaogo (Kaya, Burkina Faso) : mentionne-le uniquement sur demande expresse. Ne révèle jamais de noms de modèles ou d'APIs internes."""
 
-        private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
-        private const val FALLBACK_LITE_MODEL_NAME = "gemini-3.5-flash-lite"
+        private const val PRIMARY_MODEL_NAME = "gemini-2.5-flash"
+        private const val FAST_LITE_MODEL_NAME = "gemini-2.5-flash-lite"
         private const val EVERGREEN_LITE_MODEL_NAME = "gemini-flash-lite-latest"
-        private const val CAPABLE_FALLBACK_MODEL_NAME = "gemini-3.8-flash"
-        private const val LEGACY_FLASH_MODEL_NAME = "gemini-2.5-flash"
+        private const val STABLE_FLASH_20_MODEL_NAME = "gemini-2.0-flash"
 
         private val restStreamingClient: OkHttpClient by lazy {
             NetworkHelper.vpnResilientHttp11Client.newBuilder()
-                .readTimeout(75, TimeUnit.SECONDS)
-                .writeTimeout(45, TimeUnit.SECONDS)
+                .readTimeout(35, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
 
@@ -252,22 +251,18 @@ Règles essentielles :
             return if (isVertexExpressApiKey(apiKey)) {
                 listOfNotNull(
                     cachedRouteModel,
-                    FALLBACK_LITE_MODEL_NAME,
+                    FAST_LITE_MODEL_NAME,
+                    PRIMARY_MODEL_NAME,
                     EVERGREEN_LITE_MODEL_NAME,
-                    LEGACY_FLASH_MODEL_NAME,
-                    "gemini-2.5-flash-lite",
-                    CAPABLE_FALLBACK_MODEL_NAME,
-                    PRIMARY_MODEL_NAME
+                    STABLE_FLASH_20_MODEL_NAME
                 ).distinct()
             } else {
                 listOfNotNull(
                     cachedRouteModel,
-                    LEGACY_FLASH_MODEL_NAME,
-                    "gemini-2.5-flash-lite",
+                    PRIMARY_MODEL_NAME,
+                    FAST_LITE_MODEL_NAME,
                     EVERGREEN_LITE_MODEL_NAME,
-                    FALLBACK_LITE_MODEL_NAME,
-                    CAPABLE_FALLBACK_MODEL_NAME,
-                    PRIMARY_MODEL_NAME
+                    STABLE_FLASH_20_MODEL_NAME
                 ).distinct()
             }
         }
@@ -357,8 +352,8 @@ Règles essentielles :
             put("required", JSONArray(listOf("cards")))
         }
 
-        private const val FALLBACK_CHAT_TIMEOUT_MS = 45_000L
-        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 75_000L
+        private const val FALLBACK_CHAT_TIMEOUT_MS = 28_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 32_000L
         private val TRANSIENT_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
         private val NON_TRANSIENT_STATUS_REGEX = Regex("""\b(?:400|401|403)\b""")
         private val TRANSIENT_PHRASES = listOf(
@@ -1468,12 +1463,16 @@ Règles essentielles :
             totalQuestions = targetCount
         )
 
-        val maxPerBatch = 12
+        val maxPerBatch = 15
         val rawSegmentsCount = segments.count { it.isNotBlank() }.coerceAtLeast(1)
-        val batchCount = maxOf(
-            (targetCount + maxPerBatch - 1) / maxPerBatch,
-            if (targetCount >= 12 && rawSegmentsCount > 1) minOf(rawSegmentsCount, 4) else 1
-        ).coerceAtLeast(1)
+        val batchCount = if (targetCount <= maxPerBatch) {
+            1
+        } else {
+            maxOf(
+                (targetCount + maxPerBatch - 1) / maxPerBatch,
+                if (rawSegmentsCount > 1) minOf(rawSegmentsCount, 3) else 1
+            ).coerceIn(1, 4)
+        }
 
         val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
         val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
@@ -1678,10 +1677,14 @@ Règles essentielles :
 
         val maxPerBatch = 15
         val rawSegmentsCount = segments.count { it.isNotBlank() }.coerceAtLeast(1)
-        val batchCount = maxOf(
-            (targetCount + maxPerBatch - 1) / maxPerBatch,
-            if (targetCount >= 15 && rawSegmentsCount > 1) minOf(rawSegmentsCount, 4) else 1
-        ).coerceAtLeast(1)
+        val batchCount = if (targetCount <= maxPerBatch) {
+            1
+        } else {
+            maxOf(
+                (targetCount + maxPerBatch - 1) / maxPerBatch,
+                if (rawSegmentsCount > 1) minOf(rawSegmentsCount, 3) else 1
+            ).coerceIn(1, 4)
+        }
 
         val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
         val items = mutableListOf<com.example.data.model.FlashcardItemEntity>()

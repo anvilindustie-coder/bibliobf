@@ -2801,8 +2801,10 @@ fun AdminDashboardScreen(
                     4 -> {
                         // TAB 4: APIs IA, CLÉS GEMINI / VERTEX EXPRESS & TÉLÉMÉTRIE
                         val configVersion by com.example.data.ai.RemoteApiKeyManager.configVersionFlow.collectAsStateWithLifecycle()
+                        val cloudSyncStatus by com.example.data.ai.RemoteApiKeyManager.cloudSyncStatusFlow.collectAsStateWithLifecycle()
                         var refreshCounter by remember { mutableIntStateOf(0) }
                         var isRefreshingStats by remember { mutableStateOf(false) }
+                        var isPublishingCloud by remember { mutableStateOf(false) }
                         var isTestingAllKeys by remember { mutableStateOf(false) }
                         var testingSingleKeyHash by remember { mutableStateOf<String?>(null) }
                         var isSyncingRemoteUrl by remember { mutableStateOf(false) }
@@ -2825,6 +2827,7 @@ fun AdminDashboardScreen(
 
                         LaunchedEffect(Unit) {
                             com.example.data.ai.RemoteApiKeyManager.prefetchIfNeeded(context)
+                            com.example.data.ai.RemoteApiKeyManager.forceRefreshNow(context)
                             telemetrySummary = com.example.data.ai.RemoteApiKeyManager.refreshCloudAiStats(context)
                             refreshCounter++
                         }
@@ -2871,31 +2874,98 @@ fun AdminDashboardScreen(
                                                 )
                                             }
                                         }
+                                        val syncBannerColor = when (cloudSyncStatus.state) {
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.SYNCED -> Color(0xFF10B981)
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR -> BibliobfRed
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.OFFLINE_LOCAL_ONLY -> BibliobfOrange
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.IDLE -> ElectricBlueGlow
+                                        }
+                                        val syncBannerIcon = when (cloudSyncStatus.state) {
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.SYNCED -> Icons.Filled.CloudDone
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR -> Icons.Filled.CloudOff
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.OFFLINE_LOCAL_ONLY -> Icons.Filled.WifiOff
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.IDLE -> Icons.Filled.CloudSync
+                                        }
+                                        val syncBannerText = when (cloudSyncStatus.state) {
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.SYNCED ->
+                                                "Cloud synchronisé (${cloudSyncStatus.cloudKeysCount} clé(s) reçues par les élèves)"
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR ->
+                                                "Échec publication Cloud : ${cloudSyncStatus.lastError ?: "vérifiez firestore.rules"}"
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.OFFLINE_LOCAL_ONLY ->
+                                                "Hors ligne • Clés enregistrées localement en attente de réseau"
+                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.IDLE ->
+                                                "Mode 100% APIs Admin • Bascule multi-clés automatique active"
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
-                                            color = Color(0xFF10B981).copy(alpha = 0.14f),
-                                            border = BorderStroke(0.8.dp, Color(0xFF10B981).copy(alpha = 0.4f))
+                                            color = syncBannerColor.copy(alpha = 0.14f),
+                                            border = BorderStroke(0.8.dp, syncBannerColor.copy(alpha = 0.4f)),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.VerifiedUser,
+                                                    imageVector = syncBannerIcon,
                                                     contentDescription = null,
-                                                    tint = Color(0xFF10B981),
+                                                    tint = syncBannerColor,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
-                                                    text = "Mode 100% APIs Admin • Bascule multi-clés automatique active",
+                                                    text = syncBannerText,
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = Color(0xFF10B981),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = syncBannerColor,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                             }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (isPublishingCloud) return@OutlinedButton
+                                                isPublishingCloud = true
+                                                coroutineScope.launch {
+                                                    val res = com.example.data.ai.RemoteApiKeyManager.republishAndVerifyCloudConfig(context)
+                                                    isPublishingCloud = false
+                                                    refreshCounter++
+                                                    res.fold(
+                                                        onSuccess = { st ->
+                                                            snackbarHostState.showSnackbar(
+                                                                "Publication Cloud confirmée (${st.cloudKeysCount} clé(s) actives pour les élèves)."
+                                                            )
+                                                        },
+                                                        onFailure = { err ->
+                                                            snackbarHostState.showSnackbar(
+                                                                "Échec Cloud : ${err.message ?: "vérifiez les règles Firestore."}"
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            enabled = !isPublishingCloud,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_publish_verify_cloud_ai_btn")
+                                        ) {
+                                            if (isPublishingCloud) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isPublishingCloud) "Publication & vérification..." else "Publier & vérifier vers les élèves",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 }
@@ -3259,10 +3329,14 @@ fun AdminDashboardScreen(
                                                                     enabled = checked
                                                                 )
                                                                 refreshCounter++
+                                                                val cloudErr = com.example.data.ai.RemoteApiKeyManager.cloudSyncStatusFlow.value.let { st ->
+                                                                    if (st.state == com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR) st.lastError else null
+                                                                }
                                                                 res.fold(
                                                                     onSuccess = {
                                                                         snackbarHostState.showSnackbar(
-                                                                            if (checked) "Clé activée." else "Clé désactivée."
+                                                                            if (cloudErr != null) "Local OK, mais erreur Cloud : $cloudErr"
+                                                                            else if (checked) "Clé activée et publiée sur le Cloud." else "Clé désactivée et publiée sur le Cloud."
                                                                         )
                                                                     },
                                                                     onFailure = { err ->
@@ -3325,11 +3399,15 @@ fun AdminDashboardScreen(
                                                                     rawKey = keyInfo.rawKey
                                                                 )
                                                                 refreshCounter++
+                                                                val cloudErr = com.example.data.ai.RemoteApiKeyManager.cloudSyncStatusFlow.value.let { st ->
+                                                                    if (st.state == com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR) st.lastError else null
+                                                                }
                                                                 res.fold(
                                                                     onSuccess = {
                                                                         snackbarHostState.showSnackbar(
-                                                                            if (keyInfo.isBuiltInFallback) "Clé intégrée désactivée."
-                                                                            else "Clé supprimée."
+                                                                            if (cloudErr != null) "Local OK, mais erreur Cloud : $cloudErr"
+                                                                            else if (keyInfo.isBuiltInFallback) "Clé intégrée désactivée sur le Cloud."
+                                                                            else "Clé supprimée et synchronisée sur le Cloud."
                                                                         )
                                                                     },
                                                                     onFailure = { err ->
@@ -3408,11 +3486,18 @@ fun AdminDashboardScreen(
                                                         isAddingKey = false
                                                         newApiKeyInput = ""
                                                         showAddKeyDialog = false
+                                                        val cloudSt = com.example.data.ai.RemoteApiKeyManager.cloudSyncStatusFlow.value
+                                                        val cloudNote = when (cloudSt.state) {
+                                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.SYNCED -> " • Publiée sur le Cloud"
+                                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR -> " • Échec Cloud : ${cloudSt.lastError ?: "règles Firestore"}"
+                                                            com.example.data.ai.RemoteApiKeyManager.CloudSyncState.OFFLINE_LOCAL_ONLY -> " • Locale (hors ligne)"
+                                                            else -> ""
+                                                        }
                                                         snackbarHostState.showSnackbar(
                                                             when {
-                                                                firstDiag?.working == true -> "Clé ajoutée et validée (${firstDiag.latencyMs} ms)."
-                                                                firstDiag != null -> "Clé ajoutée (test : ${firstDiag.diagnosticMessage})."
-                                                                else -> "Clé ajoutée."
+                                                                firstDiag?.working == true -> "Clé validée (${firstDiag.latencyMs} ms)$cloudNote"
+                                                                firstDiag != null -> "Clé ajoutée (test : ${firstDiag.diagnosticMessage})$cloudNote"
+                                                                else -> "Clé ajoutée$cloudNote"
                                                             }
                                                         )
                                                     },

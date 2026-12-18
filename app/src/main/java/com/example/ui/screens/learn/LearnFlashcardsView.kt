@@ -572,7 +572,7 @@ private fun DeckCatalogCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlashcardStudySessionView(
+fun FlashcardStudySessionView(
     deck: FlashcardDeckEntity,
     cards: List<FlashcardItemEntity>,
     currentIndex: Int,
@@ -581,7 +581,8 @@ private fun FlashcardStudySessionView(
     onPrevCard: () -> Unit,
     onNextCard: () -> Unit,
     onMarkMastery: (Boolean) -> Unit,
-    onBackToCatalog: () -> Unit
+    onBackToCatalog: () -> Unit,
+    backButtonLabel: String = "Voir toutes mes flashcards"
 ) {
     val currentCard = cards.getOrNull(currentIndex) ?: return
     val progress = (currentIndex + 1).toFloat() / cards.size.toFloat()
@@ -927,7 +928,7 @@ private fun FlashcardStudySessionView(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Voir toutes mes flashcards",
+                text = backButtonLabel,
                 color = if (isDark) Color(0xFFC4B5FD) else Color(0xFF7C3AED),
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,

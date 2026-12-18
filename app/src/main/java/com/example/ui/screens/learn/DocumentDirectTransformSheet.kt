@@ -32,6 +32,7 @@ import com.example.data.ai.AiEducationalTutor
 import com.example.data.ai.AiServiceException
 import com.example.data.model.DocumentEntity
 import com.example.data.model.FlashcardDeckEntity
+import com.example.data.model.FlashcardItemEntity
 import com.example.data.model.QuizEntity
 import com.example.data.model.QuizQuestionEntity
 import com.example.data.repository.BibliobfRepository
@@ -54,7 +55,8 @@ fun DocumentDirectTransformSheet(
     onDismiss: () -> Unit,
     onQuizCreated: (QuizEntity) -> Unit = {},
     onQuizCreatedWithQuestions: (QuizEntity, List<QuizQuestionEntity>) -> Unit = { _, _ -> },
-    onDeckCreated: (FlashcardDeckEntity) -> Unit = {}
+    onDeckCreated: (FlashcardDeckEntity) -> Unit = {},
+    onDeckCreatedWithItems: (FlashcardDeckEntity, List<FlashcardItemEntity>) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -193,6 +195,7 @@ fun DocumentDirectTransformSheet(
                     generationJob = null
                     successMessage = "Paquet de ${items.size} cartes créé avec succès !"
                     onDeckCreated(deck)
+                    onDeckCreatedWithItems(deck, items)
                 }
             } catch (e: CancellationException) {
                 isGenerating = false

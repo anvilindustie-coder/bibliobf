@@ -244,7 +244,7 @@ object DocumentContentExtractor {
             if (totalPages <= 0) return null
 
             val lastIdx = totalPages - 1
-            val maxPagesToScan = 12
+            val maxPagesToScan = 5
             val representativeIndices = buildList {
                 if (preferredStartPage in 0..lastIdx) add(preferredStartPage)
                 when {
@@ -270,20 +270,20 @@ object DocumentContentExtractor {
                 currentCoroutineContext().ensureActive()
                 val frac = 0.18f + (0.24f * (idxPosition + 1).toFloat() / representativeIndices.size.coerceAtLeast(1))
                 onProgress(frac, "Lecture des pages (${idxPosition + 1}/${representativeIndices.size})...")
-                val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 900, cacheResult = false) ?: continue
+                val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 720, cacheResult = false) ?: continue
                 val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
                 if (pageText.isNotBlank()) {
                     textChunks.add("--- Page ${pageIdx + 1} ---\n$pageText")
                     totalChars += pageText.length
                 }
-                if (bitmapsForVision.size < 4) {
-                    val scaled = downscaleForVision(bmp, maxDim = 960)
+                if (bitmapsForVision.size < 3) {
+                    val scaled = downscaleForVision(bmp, maxDim = 800)
                     bitmapsForVision.add(scaled)
                     if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
                 } else {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
-                if (totalChars >= 45_000 && bitmapsForVision.size >= 3) break
+                if (totalChars >= 8_500 && bitmapsForVision.size >= 2) break
             }
 
             val fullText = textChunks.joinToString("\n\n").take(45_000).trim()
@@ -324,7 +324,7 @@ object DocumentContentExtractor {
         val rawPaths = collectScannedImageSources(doc)
         if (rawPaths.isEmpty()) return null
 
-        val pathsToScan = rawPaths.take(10)
+        val pathsToScan = rawPaths.take(6)
         val firebase = FirebaseService(context)
         val bitmaps = mutableListOf<Bitmap>()
         val ocrTexts = mutableListOf<String>()
@@ -340,14 +340,14 @@ object DocumentContentExtractor {
                 ocrTexts.add("--- Page ${index + 1} ---\n$ocr")
                 totalChars += ocr.length
             }
-            if (bitmaps.size < 4) {
-                val scaled = downscaleForVision(bmp, maxDim = 960)
+            if (bitmaps.size < 3) {
+                val scaled = downscaleForVision(bmp, maxDim = 800)
                 bitmaps.add(scaled)
                 if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
             } else {
                 if (!bmp.isRecycled) bmp.recycle()
             }
-            if (totalChars >= 45_000 && bitmaps.size >= 4) break
+            if (totalChars >= 8_500 && bitmaps.size >= 3) break
         }
 
         if (bitmaps.isEmpty() && ocrTexts.isEmpty()) return null

@@ -51,11 +51,15 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.CorrectionJsonHelper
 import com.example.data.model.DocumentEntity
+import com.example.data.model.FlashcardDeckEntity
+import com.example.data.model.FlashcardItemEntity
 import com.example.data.model.QuizEntity
 import com.example.data.model.QuizQuestionEntity
 import com.example.ui.screens.learn.DocumentDirectTransformSheet
 import com.example.ui.screens.learn.DocumentGeneratorTarget
+import com.example.ui.screens.learn.FlashcardStudySessionView
 import com.example.ui.theme.SlateBluePrimary
+import com.example.util.HapticHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,6 +107,10 @@ fun ImageDocumentViewerScreen(
     var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
     var activeQuiz by remember { mutableStateOf<QuizEntity?>(null) }
     var activeQuestions by remember { mutableStateOf<List<QuizQuestionEntity>>(emptyList()) }
+    var activeFlashcardDeck by remember { mutableStateOf<FlashcardDeckEntity?>(null) }
+    var activeFlashcardItems by remember { mutableStateOf<List<FlashcardItemEntity>>(emptyList()) }
+    var flashcardIndex by remember { mutableIntStateOf(0) }
+    var isFlashcardRevealed by remember { mutableStateOf(false) }
     var userRating by remember { mutableFloatStateOf(document.rating.coerceAtLeast(4.5f)) }
 
     val corrections = remember(document.correctionsJson) {
@@ -683,10 +691,17 @@ fun ImageDocumentViewerScreen(
                     activeQuestions = questions
                 }
             },
-            onDeckCreated = { deck ->
+            onDeckCreatedWithItems = { deck, items ->
                 showDirectTransformSheet = false
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Flashcards enregistrées dans Révisions (${deck.cardCount} cartes) !")
+                if (items.isNotEmpty()) {
+                    activeFlashcardDeck = deck
+                    activeFlashcardItems = items
+                    flashcardIndex = 0
+                    isFlashcardRevealed = false
+                } else {
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Flashcards enregistrées dans Révisions (${deck.cardCount} cartes) !")
+                    }
                 }
             }
         )
@@ -714,6 +729,59 @@ fun ImageDocumentViewerScreen(
                         }
                     },
                     onClose = { activeQuiz = null }
+                )
+            }
+        }
+    }
+
+    val currentFlashcardDeck = activeFlashcardDeck
+    if (currentFlashcardDeck != null && activeFlashcardItems.isNotEmpty() && repository != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { activeFlashcardDeck = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                FlashcardStudySessionView(
+                    deck = currentFlashcardDeck,
+                    cards = activeFlashcardItems,
+                    currentIndex = flashcardIndex.coerceIn(0, activeFlashcardItems.lastIndex),
+                    isAnswerRevealed = isFlashcardRevealed,
+                    onToggleAnswer = {
+                        HapticHelper.performClick(context)
+                        isFlashcardRevealed = !isFlashcardRevealed
+                    },
+                    onPrevCard = {
+                        if (flashcardIndex > 0) {
+                            HapticHelper.performClick(context)
+                            flashcardIndex--
+                            isFlashcardRevealed = false
+                        }
+                    },
+                    onNextCard = {
+                        if (flashcardIndex + 1 < activeFlashcardItems.size) {
+                            HapticHelper.performClick(context)
+                            flashcardIndex++
+                            isFlashcardRevealed = false
+                        }
+                    },
+                    onMarkMastery = { isMastered ->
+                        HapticHelper.performClick(context)
+                        val card = activeFlashcardItems.getOrNull(flashcardIndex)
+                        if (card != null) {
+                            coroutineScope.launch {
+                                repository.updateFlashcardMastery(userId, currentFlashcardDeck.id, card.id, isMastered)
+                            }
+                        }
+                        if (flashcardIndex + 1 < activeFlashcardItems.size) {
+                            flashcardIndex++
+                            isFlashcardRevealed = false
+                        }
+                    },
+                    onBackToCatalog = { activeFlashcardDeck = null },
+                    backButtonLabel = "Fermer"
                 )
             }
         }

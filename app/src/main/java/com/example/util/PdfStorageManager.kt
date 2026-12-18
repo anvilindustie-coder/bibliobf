@@ -430,7 +430,7 @@ object PdfStorageManager {
 
             val candidateUrls = buildCandidateUrls(doc)
             if (candidateUrls.isNotEmpty()) {
-                val maxPasses = if (NetworkHelper.isOnline(context)) 2 else 1
+                val maxPasses = 1
                 for (pass in 1..maxPasses) {
                     for (candidateUrl in candidateUrls) {
                         try {

@@ -359,7 +359,7 @@ class SyncAndAiResilienceTest {
             thinkingLevel = "low"
         )
         val genCfg = payload.getJSONObject("generationConfig")
-        assertEquals("low", genCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertEquals(512, genCfg.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
         val parts = payload.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
         assertEquals(2, parts.length())
         assertEquals("/9j/4AAQ", parts.getJSONObject(1).getJSONObject("inlineData").getString("data"))
@@ -1018,7 +1018,7 @@ class SyncAndAiResilienceTest {
             val aizaModels = AiEducationalTutor.resolveModelOrderForKey(geminiKey, context)
             assertEquals("gemini-2.5-flash", aizaModels.first())
             val aqModels = AiEducationalTutor.resolveModelOrderForKey(vertexKey, context)
-            assertEquals("gemini-3.5-flash-lite", aqModels.first())
+            assertEquals("gemini-2.5-flash-lite", aqModels.first())
 
             // Re-add vertexKey with a cached working route -> sorts ahead of untested geminiKey
             com.example.data.ai.RemoteApiKeyManager.addConfiguredKey(context, "$geminiKey\n$vertexKey")
@@ -1026,7 +1026,7 @@ class SyncAndAiResilienceTest {
                 context = context,
                 apiKey = vertexKey,
                 baseUrl = com.example.data.ai.RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA,
-                modelName = "gemini-3.5-flash-lite"
+                modelName = "gemini-2.5-flash-lite"
             )
             val reordered = com.example.data.ai.RemoteApiKeyManager.getOrderedCandidateKeys(context)
             assertTrue(reordered.indexOf(vertexKey) < reordered.indexOf(geminiKey))
@@ -1153,6 +1153,100 @@ class SyncAndAiResilienceTest {
             com.example.util.PdfStorageManager.deleteCachedPdf(context, corruptId)
         } finally {
             com.example.util.PdfStorageManager.deleteCachedPdf(context, docId)
+        }
+    }
+
+    @Test
+    fun adminToStudent_firestoreRestRoundTrip_propagatesKeysAndSurfacesPermissionErrors() {
+        val prefs = context.getSharedPreferences("bibliobf_remote_ai_keys", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+
+        var storedDocumentJson: String? = null
+        var forceForbidden = false
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/projects/test/databases/(default)/documents/bibliobf_meta/ai_config") { exchange ->
+            if (forceForbidden) {
+                val err = """{"error":{"code":403,"message":"Missing or insufficient permissions."}}""".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(403, err.size.toLong())
+                exchange.responseBody.use { it.write(err) }
+                return@createContext
+            }
+            when (exchange.requestMethod.uppercase()) {
+                "PATCH" -> {
+                    storedDocumentJson = exchange.requestBody.bufferedReader().readText()
+                    val respBytes = storedDocumentJson!!.toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json")
+                    exchange.sendResponseHeaders(200, respBytes.size.toLong())
+                    exchange.responseBody.use { it.write(respBytes) }
+                }
+                "GET" -> {
+                    val body = storedDocumentJson ?: """{"fields":{}}"""
+                    val respBytes = body.toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json")
+                    exchange.sendResponseHeaders(200, respBytes.size.toLong())
+                    exchange.responseBody.use { it.write(respBytes) }
+                }
+                else -> exchange.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val endpoint = "http://127.0.0.1:${server.address.port}/v1/projects/test/databases/(default)/documents/bibliobf_meta/ai_config?key=test"
+            val adminKeyActive = "AIzaSyAdminCloudSyncTestKey0000001"
+            val adminKeyPaused = "AQ.Ab8RN6AdminCloudTestKey0000002"
+            val updatedAt = 1_766_000_000_123L
+
+            val patchResult = com.example.data.ai.RemoteApiKeyManager.patchAiConfigToFirestoreRestUrl(
+                endpoint = endpoint,
+                cleanKeys = listOf(adminKeyActive, adminKeyPaused),
+                disabledKeys = setOf(adminKeyPaused),
+                remoteConfigUrl = "https://example.com/api-keys.json",
+                updatedAt = updatedAt
+            )
+            assertTrue("Admin PATCH to Firestore REST must succeed", patchResult.isSuccess)
+            assertNotNull(storedDocumentJson)
+
+            // Verify schema strictly matches firestore.rules isValidAiConfigMeta allowlist
+            val fieldsObj = org.json.JSONObject(storedDocumentJson!!).getJSONObject("fields")
+            val allowedFields = setOf("apiKeys", "disabledKeys", "remoteConfigUrl", "updatedAt")
+            val fieldNames = fieldsObj.keys().asSequence().toSet()
+            assertEquals(allowedFields, fieldNames)
+
+            // Simulate a fresh student device fetching from Firestore REST
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            val fetched = com.example.data.ai.RemoteApiKeyManager.fetchFromFirestoreRestAtUrl(endpoint)
+            assertNotNull("Student fetch must parse published ai_config", fetched)
+            assertEquals(listOf(adminKeyActive, adminKeyPaused), fetched!!.keys)
+            assertTrue(fetched.hasDisabledField)
+            assertEquals(setOf(adminKeyPaused), fetched.disabledKeys)
+            assertEquals("https://example.com/api-keys.json", fetched.remoteConfigUrl)
+            assertEquals(
+                com.example.data.ai.RemoteApiKeyManager.CloudSyncState.SYNCED,
+                com.example.data.ai.RemoteApiKeyManager.cloudSyncStatusFlow.value.state
+            )
+
+            // Verify HTTP 403 permission error is surfaced, never silently ignored
+            forceForbidden = true
+            val denied = com.example.data.ai.RemoteApiKeyManager.fetchFromFirestoreRestAtUrl(endpoint)
+            assertNull(denied)
+            val errStatus = com.example.data.ai.RemoteApiKeyManager.cloudSyncStatusFlow.value
+            assertEquals(com.example.data.ai.RemoteApiKeyManager.CloudSyncState.CLOUD_ERROR, errStatus.state)
+            assertTrue(errStatus.lastError.orEmpty().contains("403"))
+
+            // Verify speculative/nonexistent models are absent from default routing
+            val speculative = setOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+            val defaultAizaModels = AiEducationalTutor.resolveModelOrderForKey(adminKeyActive, context)
+            val defaultAqModels = AiEducationalTutor.resolveModelOrderForKey(adminKeyPaused, context)
+            assertTrue(defaultAizaModels.none { it in speculative })
+            assertTrue(defaultAqModels.none { it in speculative })
+            assertTrue(defaultAizaModels.contains("gemini-2.5-flash"))
+            assertTrue(defaultAqModels.contains("gemini-2.5-flash-lite"))
+        } finally {
+            server.stop(0)
+            com.example.data.ai.RemoteApiKeyManager.clearSessionHealthForTests()
+            prefs.edit().clear().commit()
         }
     }
 }

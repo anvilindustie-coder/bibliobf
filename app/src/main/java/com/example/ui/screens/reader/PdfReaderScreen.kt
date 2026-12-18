@@ -56,8 +56,10 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.screens.learn.DocumentDirectTransformSheet
 import com.example.ui.screens.learn.DocumentGeneratorTarget
+import com.example.ui.screens.learn.FlashcardStudySessionView
 import com.example.ui.theme.*
 import com.example.util.ExternalPdfLauncher
+import com.example.util.HapticHelper
 import com.example.util.PdfStorageManager
 import com.example.util.RobustPdfRenderer
 import kotlinx.coroutines.CancellationException
@@ -199,6 +201,10 @@ fun PdfReaderScreen(
     // Quiz / Flashcards direct generation
     var activeQuiz by remember { mutableStateOf<com.example.data.model.QuizEntity?>(null) }
     var activeQuestions by remember { mutableStateOf<List<com.example.data.model.QuizQuestionEntity>>(emptyList()) }
+    var activeFlashcardDeck by remember { mutableStateOf<com.example.data.model.FlashcardDeckEntity?>(null) }
+    var activeFlashcardItems by remember { mutableStateOf<List<com.example.data.model.FlashcardItemEntity>>(emptyList()) }
+    var flashcardIndex by remember { mutableIntStateOf(0) }
+    var isFlashcardRevealed by remember { mutableStateOf(false) }
     var showDirectTransformSheet by remember { mutableStateOf(false) }
     var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
 
@@ -1287,6 +1293,59 @@ fun PdfReaderScreen(
             }
         }
 
+        val currentFlashcardDeck = activeFlashcardDeck
+        if (currentFlashcardDeck != null && activeFlashcardItems.isNotEmpty()) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { activeFlashcardDeck = null },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    FlashcardStudySessionView(
+                        deck = currentFlashcardDeck,
+                        cards = activeFlashcardItems,
+                        currentIndex = flashcardIndex.coerceIn(0, activeFlashcardItems.lastIndex),
+                        isAnswerRevealed = isFlashcardRevealed,
+                        onToggleAnswer = {
+                            HapticHelper.performClick(context)
+                            isFlashcardRevealed = !isFlashcardRevealed
+                        },
+                        onPrevCard = {
+                            if (flashcardIndex > 0) {
+                                HapticHelper.performClick(context)
+                                flashcardIndex--
+                                isFlashcardRevealed = false
+                            }
+                        },
+                        onNextCard = {
+                            if (flashcardIndex + 1 < activeFlashcardItems.size) {
+                                HapticHelper.performClick(context)
+                                flashcardIndex++
+                                isFlashcardRevealed = false
+                            }
+                        },
+                        onMarkMastery = { isMastered ->
+                            HapticHelper.performClick(context)
+                            val card = activeFlashcardItems.getOrNull(flashcardIndex)
+                            if (card != null) {
+                                coroutineScope.launch {
+                                    repository.updateFlashcardMastery(userId, currentFlashcardDeck.id, card.id, isMastered)
+                                }
+                            }
+                            if (flashcardIndex + 1 < activeFlashcardItems.size) {
+                                flashcardIndex++
+                                isFlashcardRevealed = false
+                            }
+                        },
+                        onBackToCatalog = { activeFlashcardDeck = null },
+                        backButtonLabel = "Fermer"
+                    )
+                }
+            }
+        }
+
         // -----------------------------------------------------------------
         // 7. FEUILLE DE TRANSFORMATION DIRECTE (QUIZ / FLASHCARDS)
         // -----------------------------------------------------------------
@@ -1304,10 +1363,17 @@ fun PdfReaderScreen(
                         activeQuestions = questions
                     }
                 },
-                onDeckCreated = { deck ->
+                onDeckCreatedWithItems = { deck, items ->
                     showDirectTransformSheet = false
-                    coroutineScope.launch {
-                        snackbarHostState.showSnackbar("Flashcards enregistrées dans Révisions (${deck.cardCount} cartes) !")
+                    if (items.isNotEmpty()) {
+                        activeFlashcardDeck = deck
+                        activeFlashcardItems = items
+                        flashcardIndex = 0
+                        isFlashcardRevealed = false
+                    } else {
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Flashcards enregistrées dans Révisions (${deck.cardCount} cartes) !")
+                        }
                     }
                 }
             )

@@ -206,13 +206,23 @@ test("valid document, comment, notification, reading session succeed and unknown
     })
   );
 
-  await assertFails(
+  await assertSucceeds(
+    db.collection("bibliobf_meta").doc("ai_config").set({
+      apiKeys: ["AIzaSyValidPrimaryKey0000000000000001"],
+      disabledKeys: [],
+      remoteConfigUrl: "",
+      updatedAt: 1700000000000,
+    })
+  );
+
+  await assertSucceeds(
     db.collection("bibliobf_meta").doc("ai_config").get()
   );
 
   await assertFails(
     db.collection("bibliobf_meta").doc("ai_config").set({
-      updatedAt: 1700000000000,
+      apiKeys: "not-a-list",
+      updatedAt: -1,
     })
   );
 

@@ -143,9 +143,12 @@ service cloud.firestore {
              isOptionalInt(data, 'updatedAt', 0);
     }
 
-    // Conservé pour audit statique tout en maintenant bibliobf_meta/ai_config verrouillé côté client.
     function isValidAiConfigMeta(data) {
-      return isOptionalString(data, 'updatedBy', 160) &&
+      return data.keys().hasOnly(['apiKeys', 'disabledKeys', 'remoteConfigUrl', 'updatedBy', 'updatedAt']) &&
+             (!('apiKeys' in data) || (data.apiKeys is list && data.apiKeys.size() <= 50)) &&
+             (!('disabledKeys' in data) || (data.disabledKeys is list && data.disabledKeys.size() <= 50)) &&
+             isOptionalString(data, 'remoteConfigUrl', 500) &&
+             isOptionalString(data, 'updatedBy', 160) &&
              isOptionalInt(data, 'updatedAt', 0);
     }
 
@@ -228,12 +231,13 @@ service cloud.firestore {
     }
 
     match /bibliobf_meta/{metaId} {
-      allow read: if metaId != 'ai_config';
-      allow create, update: if isValidId(metaId) && metaId != 'ai_config' && (
+      allow read: if true;
+      allow create, update: if isValidId(metaId) && (
+        (metaId == 'ai_config' && isValidAiConfigMeta(request.resource.data)) ||
         (metaId == 'ai_stats' && isValidAiStatsMeta(request.resource.data)) ||
         (metaId == 'app_analytics' && isValidAppAnalyticsMeta(request.resource.data)) ||
         (metaId == 'schools_config' && isValidSchoolsConfigMeta(request.resource.data)) ||
-        isValidAppVersionMeta(request.resource.data)
+        (metaId != 'ai_config' && metaId != 'ai_stats' && metaId != 'app_analytics' && metaId != 'schools_config' && isValidAppVersionMeta(request.resource.data))
       );
       allow delete: if false;
     }

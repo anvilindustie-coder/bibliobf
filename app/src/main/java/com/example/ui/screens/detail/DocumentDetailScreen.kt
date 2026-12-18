@@ -51,9 +51,15 @@ import com.example.ui.screens.learn.DocumentDirectTransformSheet
 import com.example.ui.screens.learn.DocumentGeneratorTarget
 import com.example.ui.theme.*
 import com.example.data.model.EducationTaxonomy
+import com.example.data.model.FlashcardDeckEntity
+import com.example.data.model.FlashcardItemEntity
+import com.example.data.model.QuizEntity
+import com.example.data.model.QuizQuestionEntity
+import com.example.ui.screens.learn.FlashcardStudySessionView
 import com.example.util.DocumentExportHelper
 import com.example.util.ExternalPdfLauncher
 import com.example.util.GradeMatcher
+import com.example.util.HapticHelper
 import com.example.util.PdfStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -113,6 +119,12 @@ fun DocumentDetailScreen(
     var showCorrectionChooserSheet by remember { mutableStateOf(false) }
     var showDirectTransformSheet by remember { mutableStateOf(false) }
     var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
+    var activeQuiz by remember { mutableStateOf<QuizEntity?>(null) }
+    var activeQuestions by remember { mutableStateOf<List<QuizQuestionEntity>>(emptyList()) }
+    var activeFlashcardDeck by remember { mutableStateOf<FlashcardDeckEntity?>(null) }
+    var activeFlashcardItems by remember { mutableStateOf<List<FlashcardItemEntity>>(emptyList()) }
+    var flashcardIndex by remember { mutableIntStateOf(0) }
+    var isFlashcardRevealed by remember { mutableStateOf(false) }
 
     // Intelligent subject-first recommendations (prioritizing same subject & grade, avoiding roman dominance for STEM)
     val allVisibleDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1521,19 +1533,111 @@ fun DocumentDetailScreen(
             initialTarget = directTransformTarget,
             repository = repository,
             onDismiss = { showDirectTransformSheet = false },
-            onQuizCreated = {
+            onQuizCreatedWithQuestions = { quiz, questions ->
                 showDirectTransformSheet = false
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Quiz créé et enregistré avec succès !")
+                if (questions.isNotEmpty()) {
+                    activeQuiz = quiz
+                    activeQuestions = questions
+                } else {
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Quiz créé et enregistré avec succès !")
+                    }
                 }
             },
-            onDeckCreated = {
+            onDeckCreatedWithItems = { deck, items ->
                 showDirectTransformSheet = false
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Flashcards créées et enregistrées avec succès !")
+                if (items.isNotEmpty()) {
+                    activeFlashcardDeck = deck
+                    activeFlashcardItems = items
+                    flashcardIndex = 0
+                    isFlashcardRevealed = false
+                } else {
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Flashcards créées et enregistrées avec succès !")
+                    }
                 }
             }
         )
+    }
+
+    val currentQuiz = activeQuiz
+    if (currentQuiz != null && activeQuestions.isNotEmpty()) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { activeQuiz = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .wrapContentHeight(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                com.example.ui.components.InteractiveQuizView(
+                    quiz = currentQuiz,
+                    questions = activeQuestions,
+                    onQuizCompleted = { score, total ->
+                        coroutineScope.launch {
+                            repository.recordQuizAttempt(userId, currentQuiz.id, score, total)
+                        }
+                    },
+                    onClose = { activeQuiz = null }
+                )
+            }
+        }
+    }
+
+    val currentFlashcardDeck = activeFlashcardDeck
+    if (currentFlashcardDeck != null && activeFlashcardItems.isNotEmpty()) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { activeFlashcardDeck = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                FlashcardStudySessionView(
+                    deck = currentFlashcardDeck,
+                    cards = activeFlashcardItems,
+                    currentIndex = flashcardIndex.coerceIn(0, activeFlashcardItems.lastIndex),
+                    isAnswerRevealed = isFlashcardRevealed,
+                    onToggleAnswer = {
+                        HapticHelper.performClick(context)
+                        isFlashcardRevealed = !isFlashcardRevealed
+                    },
+                    onPrevCard = {
+                        if (flashcardIndex > 0) {
+                            HapticHelper.performClick(context)
+                            flashcardIndex--
+                            isFlashcardRevealed = false
+                        }
+                    },
+                    onNextCard = {
+                        if (flashcardIndex + 1 < activeFlashcardItems.size) {
+                            HapticHelper.performClick(context)
+                            flashcardIndex++
+                            isFlashcardRevealed = false
+                        }
+                    },
+                    onMarkMastery = { isMastered ->
+                        HapticHelper.performClick(context)
+                        val card = activeFlashcardItems.getOrNull(flashcardIndex)
+                        if (card != null) {
+                            coroutineScope.launch {
+                                repository.updateFlashcardMastery(userId, currentFlashcardDeck.id, card.id, isMastered)
+                            }
+                        }
+                        if (flashcardIndex + 1 < activeFlashcardItems.size) {
+                            flashcardIndex++
+                            isFlashcardRevealed = false
+                        }
+                    },
+                    onBackToCatalog = { activeFlashcardDeck = null },
+                    backButtonLabel = "Fermer"
+                )
+            }
+        }
     }
 }
 
