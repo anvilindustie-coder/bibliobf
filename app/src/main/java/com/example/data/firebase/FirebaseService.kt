@@ -65,6 +65,23 @@ class FirebaseService(private val context: Context) {
         const val FIRESTORE_FILE_PREFIX = "firestore://file/"
         private const val CHUNK_SIZE_BYTES = 700 * 1024 // 700 Ko par chunk (sous la limite de 1 Mio Firestore)
         private const val MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 Mo max
+        private const val DOCUMENTS_RATE_LIMIT_BACKOFF_MS = 30L * 60L * 1000L // 30 min backoff on HTTP 429
+        @Volatile
+        private var documentsRateLimitedUntilMs: Long = 0L
+
+        internal fun isQuotaExceededResponse(code: Int, body: String?): Boolean {
+            return code == 429 ||
+                body?.contains("RESOURCE_EXHAUSTED", ignoreCase = true) == true ||
+                body?.contains("Quota limit exceeded", ignoreCase = true) == true
+        }
+
+        internal fun isDocumentsQuotaBackedOff(nowMs: Long = System.currentTimeMillis()): Boolean {
+            return nowMs < documentsRateLimitedUntilMs
+        }
+
+        private fun markDocumentsQuotaExceeded(nowMs: Long = System.currentTimeMillis()) {
+            documentsRateLimitedUntilMs = nowMs + DOCUMENTS_RATE_LIMIT_BACKOFF_MS
+        }
     }
 
     init {
@@ -836,7 +853,8 @@ class FirebaseService(private val context: Context) {
         val hiddenDocIds: List<String>,
         val maxUpdatedAt: Long,
         val succeeded: Boolean,
-        val isCompleteSnapshot: Boolean = true
+        val isCompleteSnapshot: Boolean = true,
+        val isRateLimited: Boolean = false
     )
 
     private fun parseDocumentSnapshot(doc: DocumentSnapshot): Pair<DocumentEntity?, Boolean> {
@@ -1087,6 +1105,11 @@ class FirebaseService(private val context: Context) {
             }
             val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
             val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
+            if (isQuotaExceededResponse(resp.code, resp.body)) {
+                markDocumentsQuotaExceeded()
+                Log.w(TAG, "REST lightweight documents query hit HTTP 429 quota limit; backing off 30 min")
+                return DeltaDocumentsResult(emptyList(), emptyList(), 0L, succeeded = false, isCompleteSnapshot = false, isRateLimited = true)
+            }
             if (resp.code !in 200..299) {
                 Log.w(TAG, "REST lightweight documents query failed HTTP ${resp.code}: ${resp.body.take(200)}")
                 return null
@@ -1139,9 +1162,24 @@ class FirebaseService(private val context: Context) {
                 }
                 val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_DOCUMENTS?pageSize=50&key=$apiKey$tokenParam"
                 val resp = executeRestRequest("GET", endpoint)
+                if (resp != null && isQuotaExceededResponse(resp.code, resp.body)) {
+                    markDocumentsQuotaExceeded()
+                    Log.w(TAG, "REST paginated docs page $pageCount hit HTTP 429 quota limit; aborting without fallback")
+                    return DeltaDocumentsResult(
+                        activeDocs = active,
+                        hiddenDocIds = hidden,
+                        maxUpdatedAt = maxUpdated,
+                        succeeded = false,
+                        isCompleteSnapshot = false,
+                        isRateLimited = true
+                    )
+                }
                 if (resp == null || resp.code !in 200..299) {
                     Log.w(TAG, "REST paginated docs page $pageCount failed (${resp?.code}); falling back to lightweight projection")
                     val lightweight = fetchCloudDocumentsLightweightViaRest()
+                    if (lightweight?.isRateLimited == true) {
+                        return lightweight
+                    }
                     if (lightweight != null && lightweight.succeeded && lightweight.activeDocs.size >= active.size) {
                         return lightweight
                     }
@@ -1207,6 +1245,11 @@ class FirebaseService(private val context: Context) {
             }
             val bodyJson = JSONObject().put("structuredQuery", structuredQuery)
             val resp = executeRestRequest("POST", endpoint, bodyJson.toString()) ?: return null
+            if (isQuotaExceededResponse(resp.code, resp.body)) {
+                markDocumentsQuotaExceeded()
+                Log.w(TAG, "REST delta docs query hit HTTP 429 quota limit; backing off 30 min")
+                return DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, succeeded = false, isCompleteSnapshot = false, isRateLimited = true)
+            }
             if (resp.code !in 200..299) {
                 Log.w(TAG, "REST delta docs query failed HTTP ${resp.code}")
                 return null
@@ -1279,14 +1322,18 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchCloudDocumentsWithMeta(): DeltaDocumentsResult = withContext(Dispatchers.IO) {
+        if (isDocumentsQuotaBackedOff()) {
+            Log.w(TAG, "Skipping Firestore full documents read (active 429 quota backoff)")
+            return@withContext DeltaDocumentsResult(emptyList(), emptyList(), 0L, succeeded = false, isCompleteSnapshot = false, isRateLimited = true)
+        }
         // 1. Direct HTTPS REST first (HTTP/1.1 + IPv4-first + DoH, immune to VPN gRPC stalls)
         fetchCloudDocumentsWithMetaViaRest()?.let { restResult ->
-            if (restResult.succeeded) {
+            if (restResult.succeeded || restResult.isRateLimited) {
                 return@withContext restResult
             }
         }
 
-        // 2. Fallback to Firestore SDK
+        // 2. Fallback to Firestore SDK (only when NOT rate-limited)
         val db = firestore ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
         try {
             val snapshot = withTimeoutOrNull(18_000L) {
@@ -1308,20 +1355,26 @@ class FirebaseService(private val context: Context) {
             }
             DeltaDocumentsResult(active, hidden, maxUpdated, true)
         } catch (e: Exception) {
+            val isQuota = isQuotaExceededResponse(0, e.message)
+            if (isQuota) markDocumentsQuotaExceeded()
             Log.e(TAG, "Error fetching full Firestore documents with meta", e)
-            DeltaDocumentsResult(emptyList(), emptyList(), 0L, false)
+            DeltaDocumentsResult(emptyList(), emptyList(), 0L, false, isRateLimited = isQuota)
         }
     }
 
     suspend fun fetchCloudDocumentsDelta(sinceMillis: Long): DeltaDocumentsResult = withContext(Dispatchers.IO) {
+        if (isDocumentsQuotaBackedOff()) {
+            Log.w(TAG, "Skipping Firestore delta documents read (active 429 quota backoff)")
+            return@withContext DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, succeeded = false, isCompleteSnapshot = false, isRateLimited = true)
+        }
         // 1. Direct HTTPS REST delta query first
         fetchCloudDocumentsDeltaViaRest(sinceMillis)?.let { restDelta ->
-            if (restDelta.succeeded) {
+            if (restDelta.succeeded || restDelta.isRateLimited) {
                 return@withContext restDelta
             }
         }
 
-        // 2. Fallback to Firestore SDK
+        // 2. Fallback to Firestore SDK (only when NOT rate-limited)
         val db = firestore ?: return@withContext DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false)
         try {
             val safeSince = (sinceMillis - 5_000L).coerceAtLeast(0L)
@@ -1347,8 +1400,10 @@ class FirebaseService(private val context: Context) {
             }
             DeltaDocumentsResult(active, hidden, maxUpdated, true)
         } catch (e: Exception) {
+            val isQuota = isQuotaExceededResponse(0, e.message)
+            if (isQuota) markDocumentsQuotaExceeded()
             Log.e(TAG, "Error fetching Firestore delta documents", e)
-            DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false)
+            DeltaDocumentsResult(emptyList(), emptyList(), sinceMillis, false, isRateLimited = isQuota)
         }
     }
 

@@ -57,6 +57,8 @@ class BibliobfRepository(
         private const val PREF_SYNC_META = "bibliobf_firestore_sync_meta"
         private const val KEY_LAST_DOC_UPDATED_AT = "last_doc_updated_at"
         private const val KEY_LAST_FULL_RECONCILE_AT = "last_full_reconcile_at"
+        private const val KEY_RATE_LIMITED_UNTIL_MS = "docs_rate_limited_until_ms"
+        private const val RATE_LIMIT_PERSIST_MS = 30L * 60L * 1000L
         private const val USER_CLOUD_SYNC_INTERVAL_MS = 10 * 60 * 1000L
         private const val READING_SESSION_CLOUD_INTERVAL_MS = 3 * 60 * 1000L
         private val inMemoryDailySeconds = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -419,57 +421,139 @@ class BibliobfRepository(
                 val syncPrefs = context?.applicationContext?.getSharedPreferences(PREF_SYNC_META, Context.MODE_PRIVATE)
                 val lastDocUpdatedAt = syncPrefs?.getLong(KEY_LAST_DOC_UPDATED_AT, 0L) ?: 0L
                 val lastFullReconcileAt = syncPrefs?.getLong(KEY_LAST_FULL_RECONCILE_AT, 0L) ?: 0L
+                val rateLimitedUntilMs = syncPrefs?.getLong(KEY_RATE_LIMITED_UNTIL_MS, 0L) ?: 0L
                 val localDocIds = documentDao.getAllDocumentIds()
-                val needsFullSync = localDocIds.size < 100 ||
-                    lastDocUpdatedAt <= 0L ||
-                    (System.currentTimeMillis() - lastFullReconcileAt) > FULL_RECONCILE_INTERVAL_MS
 
                 var fireDocs: List<DocumentEntity> = emptyList()
                 var hiddenIds: List<String> = emptyList()
                 var usedDelta = false
+                var usedGitHubCatalog = false
                 var fetchSucceeded = false
                 var isCompleteSnapshot = false
+                var hitRateLimit = false
 
-                val fbService = resolvedFirebaseService
-                if (!needsFullSync && fbService != null) {
-                    val delta = fbService.fetchCloudDocumentsDelta(lastDocUpdatedAt)
-                    if (delta.succeeded) {
-                        usedDelta = true
-                        fetchSucceeded = true
-                        isCompleteSnapshot = delta.isCompleteSnapshot
-                        fireDocs = delta.activeDocs
-                        hiddenIds = delta.hiddenDocIds
-                        if (delta.isCompleteSnapshot && delta.maxUpdatedAt > lastDocUpdatedAt) {
-                            syncPrefs?.edit()?.putLong(KEY_LAST_DOC_UPDATED_AT, delta.maxUpdatedAt)?.apply()
-                        } else if (!delta.isCompleteSnapshot) {
-                            syncPrefs?.edit()?.putLong(KEY_LAST_FULL_RECONCILE_AT, 0L)?.apply()
+                // 1. STATIC GITHUB / CLOUDFLARE WORKER CATALOG FIRST (0 Firestore reads!)
+                val appContext = context?.applicationContext
+                if (appContext != null) {
+                    val catalogResult = com.example.data.remote.GitHubCatalogClient.fetchCatalog(
+                        context = appContext,
+                        ignoreEtag = force && localDocIds.size <= 10
+                    )
+                    if (catalogResult.succeeded) {
+                        if (catalogResult.notModified && localDocIds.size > 10) {
+                            // ETag unchanged: nothing to rewrite
+                            _networkErrorState.value = null
+                            lastCloudSyncAtMs = System.currentTimeMillis()
+                            lastSyncedCount = localDocIds.size
+                            return@withContext lastSyncedCount
+                        }
+                        if (catalogResult.activeDocs.isNotEmpty() || catalogResult.hiddenDocIds.isNotEmpty()) {
+                            usedGitHubCatalog = true
+                            fetchSucceeded = true
+                            isCompleteSnapshot = !catalogResult.notModified
+                            fireDocs = catalogResult.activeDocs
+                            hiddenIds = catalogResult.hiddenDocIds
+                            val catalogMaxTs = maxOf(catalogResult.maxUpdatedAt, catalogResult.generatedAtMs)
+                            if (catalogMaxTs > lastDocUpdatedAt) {
+                                syncPrefs?.edit()
+                                    ?.putLong(KEY_LAST_DOC_UPDATED_AT, catalogMaxTs)
+                                    ?.putLong(KEY_LAST_FULL_RECONCILE_AT, System.currentTimeMillis())
+                                    ?.apply()
+                            }
                         }
                     }
                 }
 
-                if (!usedDelta && fbService != null) {
-                    val full = fbService.fetchCloudDocumentsWithMeta()
-                    if (full.succeeded) {
-                        fetchSucceeded = true
-                        isCompleteSnapshot = full.isCompleteSnapshot
-                        fireDocs = full.activeDocs
-                        hiddenIds = full.hiddenDocIds
-                        if (full.isCompleteSnapshot && (full.activeDocs.isNotEmpty() || full.maxUpdatedAt > 0L)) {
-                            val maxTs = maxOf(full.maxUpdatedAt, System.currentTimeMillis())
-                            syncPrefs?.edit()
-                                ?.putLong(KEY_LAST_DOC_UPDATED_AT, maxTs)
-                                ?.putLong(KEY_LAST_FULL_RECONCILE_AT, System.currentTimeMillis())
-                                ?.apply()
+                val fbService = resolvedFirebaseService
+                val currentNow = System.currentTimeMillis()
+                val firestoreBackedOff = currentNow < rateLimitedUntilMs ||
+                    com.example.data.firebase.FirebaseService.isDocumentsQuotaBackedOff(currentNow)
+
+                // If GitHub catalog succeeded and user explicitly pulled to refresh, check only cheap Firestore delta
+                if (usedGitHubCatalog && force && fbService != null && !firestoreBackedOff) {
+                    val sinceTs = maxOf(
+                        syncPrefs?.getLong(KEY_LAST_DOC_UPDATED_AT, 0L) ?: 0L,
+                        lastDocUpdatedAt
+                    )
+                    if (sinceTs > 0L) {
+                        val delta = fbService.fetchCloudDocumentsDelta(sinceTs)
+                        if (delta.isRateLimited) {
+                            hitRateLimit = true
+                            syncPrefs?.edit()?.putLong(KEY_RATE_LIMITED_UNTIL_MS, currentNow + RATE_LIMIT_PERSIST_MS)?.apply()
+                        } else if (delta.succeeded && (delta.activeDocs.isNotEmpty() || delta.hiddenDocIds.isNotEmpty())) {
+                            val mergedById = LinkedHashMap<String, DocumentEntity>(fireDocs.size + delta.activeDocs.size)
+                            fireDocs.forEach { mergedById[it.id] = it }
+                            delta.activeDocs.forEach { mergedById[it.id] = it }
+                            fireDocs = mergedById.values.toList()
+                            hiddenIds = (hiddenIds + delta.hiddenDocIds).distinct()
+                            if (delta.maxUpdatedAt > sinceTs) {
+                                syncPrefs?.edit()?.putLong(KEY_LAST_DOC_UPDATED_AT, delta.maxUpdatedAt)?.apply()
+                            }
+                        }
+                    }
+                }
+
+                // 2. FALLBACK TO FIRESTORE ONLY WHEN STATIC CATALOG IS NOT AVAILABLE
+                if (!usedGitHubCatalog && fbService != null) {
+                    if (firestoreBackedOff) {
+                        hitRateLimit = true
+                    } else {
+                        val needsFullSync = lastDocUpdatedAt <= 0L ||
+                            localDocIds.size <= 10 ||
+                            (currentNow - lastFullReconcileAt) > FULL_RECONCILE_INTERVAL_MS
+
+                        if (!needsFullSync) {
+                            val delta = fbService.fetchCloudDocumentsDelta(lastDocUpdatedAt)
+                            if (delta.isRateLimited) {
+                                hitRateLimit = true
+                                syncPrefs?.edit()?.putLong(KEY_RATE_LIMITED_UNTIL_MS, currentNow + RATE_LIMIT_PERSIST_MS)?.apply()
+                            } else if (delta.succeeded) {
+                                usedDelta = true
+                                fetchSucceeded = true
+                                isCompleteSnapshot = delta.isCompleteSnapshot
+                                fireDocs = delta.activeDocs
+                                hiddenIds = delta.hiddenDocIds
+                                if (delta.isCompleteSnapshot && delta.maxUpdatedAt > lastDocUpdatedAt) {
+                                    syncPrefs?.edit()?.putLong(KEY_LAST_DOC_UPDATED_AT, delta.maxUpdatedAt)?.apply()
+                                } else if (!delta.isCompleteSnapshot) {
+                                    syncPrefs?.edit()?.putLong(KEY_LAST_FULL_RECONCILE_AT, 0L)?.apply()
+                                }
+                            }
+                        }
+
+                        if (!usedDelta && !hitRateLimit) {
+                            val full = fbService.fetchCloudDocumentsWithMeta()
+                            if (full.isRateLimited) {
+                                hitRateLimit = true
+                                syncPrefs?.edit()?.putLong(KEY_RATE_LIMITED_UNTIL_MS, currentNow + RATE_LIMIT_PERSIST_MS)?.apply()
+                            } else if (full.succeeded) {
+                                fetchSucceeded = true
+                                isCompleteSnapshot = full.isCompleteSnapshot
+                                fireDocs = full.activeDocs
+                                hiddenIds = full.hiddenDocIds
+                                if (full.isCompleteSnapshot && (full.activeDocs.isNotEmpty() || full.maxUpdatedAt > 0L)) {
+                                    val maxTs = maxOf(full.maxUpdatedAt, System.currentTimeMillis())
+                                    syncPrefs?.edit()
+                                        ?.putLong(KEY_LAST_DOC_UPDATED_AT, maxTs)
+                                        ?.putLong(KEY_LAST_FULL_RECONCILE_AT, System.currentTimeMillis())
+                                        ?.apply()
+                                }
+                            }
                         }
                     }
                 }
 
                 if (!fetchSucceeded) {
-                    _networkErrorState.value = "Connexion lente ou hors-ligne."
-                    if (localDocIds.size <= 10) {
-                        lastCloudSyncAtMs = 0L
+                    _networkErrorState.value = if (hitRateLimit) {
+                        "Catalogue cloud temporairement saturé (réessai automatique plus tard)."
+                    } else {
+                        "Connexion lente ou hors-ligne."
                     }
-                    Log.w(TAG, "Cloud sync did not succeed (local count=${localDocIds.size}); keeping local catalog intact.")
+                    // Keep cooldown active on HTTP 429 so opening/closing the app never burns quota
+                    if (hitRateLimit || localDocIds.size > 10) {
+                        lastCloudSyncAtMs = System.currentTimeMillis()
+                    }
+                    Log.w(TAG, "Cloud sync did not succeed (rateLimited=$hitRateLimit, local count=${localDocIds.size}); keeping local catalog intact.")
                     return@withContext 0
                 }
 

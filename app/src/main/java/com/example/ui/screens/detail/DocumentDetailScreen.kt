@@ -125,15 +125,6 @@ fun DocumentDetailScreen(
     var activeFlashcardItems by remember { mutableStateOf<List<FlashcardItemEntity>>(emptyList()) }
     var flashcardIndex by remember { mutableIntStateOf(0) }
     var isFlashcardRevealed by remember { mutableStateOf(false) }
-    var showSummaryGeneratorSheet by remember { mutableStateOf(false) }
-    var activeSummarySheet by remember { mutableStateOf<com.example.data.local.StudySummarySheet?>(null) }
-    LaunchedEffect(docId) {
-        com.example.data.local.SummarySheetStore.reloadFromPrefs(context)
-    }
-    val allSummarySheets by com.example.data.local.SummarySheetStore.sheetsFlow.collectAsStateWithLifecycle()
-    val existingDocSummary = remember(allSummarySheets, docId) {
-        allSummarySheets.firstOrNull { it.sourceDocId == docId }
-    }
 
     // Intelligent subject-first recommendations (prioritizing same subject & grade, avoiding roman dominance for STEM)
     val allVisibleDocs by repository.getAllVisibleDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -724,46 +715,6 @@ fun DocumentDetailScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    // FICHE RÉSUMÉ ULTRA-LÉGÈRE (SAUVEGARDE HORS LIGNE)
-                    val summaryTeal = if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
-                    OutlinedButton(
-                        onClick = {
-                            if (existingDocSummary != null) {
-                                activeSummarySheet = existingDocSummary
-                            } else {
-                                showSummaryGeneratorSheet = true
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_detail_summary_sheet"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, summaryTeal.copy(alpha = 0.5f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = summaryTeal.copy(alpha = if (isDark) 0.14f else 0.06f),
-                            contentColor = summaryTeal
-                        )
-                    ) {
-                        Icon(
-                            imageVector = if (existingDocSummary != null) Icons.Filled.OfflinePin else Icons.Filled.Summarize,
-                            contentDescription = "Fiche résumé hors ligne",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (existingDocSummary != null) {
-                                "Ouvrir ma fiche résumé (hors ligne)"
-                            } else {
-                                "Fiche résumé ultra-légère (1-2 p.)"
-                            },
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
 
                     // DOWNLOAD PROGRESS & MANAGER CARD
@@ -1605,37 +1556,6 @@ fun DocumentDetailScreen(
                         snackbarHostState.showSnackbar("Flashcards créées et enregistrées avec succès !")
                     }
                 }
-            }
-        )
-    }
-
-    if (showSummaryGeneratorSheet && document != null) {
-        com.example.ui.screens.learn.DocumentSummaryGeneratorSheet(
-            doc = document!!,
-            repository = repository,
-            onDismiss = { showSummaryGeneratorSheet = false },
-            onSheetReady = { createdSheet ->
-                showSummaryGeneratorSheet = false
-                activeSummarySheet = createdSheet
-            }
-        )
-    }
-
-    val currentSummarySheet = activeSummarySheet
-    if (currentSummarySheet != null) {
-        com.example.ui.screens.learn.StudySummaryReaderDialog(
-            sheet = currentSummarySheet,
-            onDismiss = { activeSummarySheet = null },
-            onDelete = { id ->
-                com.example.data.local.SummarySheetStore.deleteSheet(context, id)
-                activeSummarySheet = null
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Fiche résumé supprimée.")
-                }
-            },
-            onRegenerate = {
-                activeSummarySheet = null
-                showSummaryGeneratorSheet = true
             }
         )
     }

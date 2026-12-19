@@ -88,6 +88,42 @@ class AutomationScriptsTest(unittest.TestCase):
             self.assertIn("on:", txt, f"Missing on: in {wf.name}")
             self.assertIn("jobs:", txt, f"Missing jobs: in {wf.name}")
 
+    def test_catalog_exporter_filters_junk_strips_huge_base64_and_detects_noop(self) -> None:
+        import export_firestore_catalog as cat
+
+        huge_data_uri = "data:image/png;base64," + ("A" * 10000)
+        raw_docs = [
+            {
+                "id": "doc_b",
+                "title": "Cours de Physique 3e",
+                "subject": "PC",
+                "gradeLevel": "3e",
+                "pdfUrl": "https://raw.githubusercontent.com/org/repo/main/pdfs/pc.pdf",
+                "coverUrl": huge_data_uri,
+                "updatedAt": 1000,
+            },
+            {
+                "id": "doc_a",
+                "title": "Sujet BEPC Maths",
+                "subject": "Mathématiques",
+                "gradeLevel": "3e",
+                "pdfUrl": "https://raw.githubusercontent.com/org/repo/main/pdfs/math.pdf",
+                "coverUrl": "https://raw.githubusercontent.com/org/repo/main/thumbnails/thumb_doc_a.webp",
+                "updatedAt": 2000,
+            },
+            {"id": "doc_hidden", "title": "Masque", "isHidden": True, "updatedAt": 2500},
+            {"id": "doc_junk", "title": "Test Document", "updatedAt": 3000},
+        ]
+        p1 = cat.build_catalog_payload(raw_docs, generated_at_ms=100)
+        p2 = cat.build_catalog_payload(raw_docs, generated_at_ms=999)
+
+        self.assertEqual(2, p1["totalActive"])
+        self.assertEqual(["doc_a", "doc_b"], [d["id"] for d in p1["documents"]])
+        self.assertNotIn("coverUrl", p1["documents"][1])  # huge base64 stripped
+        self.assertEqual(["doc_hidden"], p1["hiddenDocIds"])
+        self.assertEqual(cat.catalog_content_signature(p1), cat.catalog_content_signature(p2))
+
 
 if __name__ == "__main__":
     unittest.main()
+

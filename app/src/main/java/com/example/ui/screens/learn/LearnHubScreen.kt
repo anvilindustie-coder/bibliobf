@@ -54,8 +54,7 @@ enum class LearnSectionSubView {
     HUB,
     ASTUCES,
     FLASHCARDS,
-    QUIZ,
-    SUMMARIES
+    QUIZ
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,10 +129,6 @@ fun LearnHubScreen(
                         HapticHelper.performClick(context)
                         currentSubView = LearnSectionSubView.QUIZ
                     },
-                    onOpenSummaries = {
-                        HapticHelper.performClick(context)
-                        currentSubView = LearnSectionSubView.SUMMARIES
-                    },
                     onOpenVideos = {
                         HapticHelper.performClick(context)
                         Toast.makeText(
@@ -163,14 +158,6 @@ fun LearnHubScreen(
                     repository = repository,
                     userId = userId,
                     initialGrade = userGrade,
-                    onBack = { currentSubView = LearnSectionSubView.HUB }
-                )
-            }
-            LearnSectionSubView.SUMMARIES -> {
-                LearnSummariesView(
-                    repository = repository,
-                    userId = userId,
-                    userGrade = userGrade,
                     onBack = { currentSubView = LearnSectionSubView.HUB }
                 )
             }
@@ -246,7 +233,6 @@ private fun LearnHubMainContent(
     onOpenAstuces: () -> Unit,
     onOpenFlashcards: () -> Unit,
     onOpenQuiz: () -> Unit,
-    onOpenSummaries: () -> Unit,
     onOpenVideos: () -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -711,102 +697,6 @@ private fun LearnHubMainContent(
                 testTag = "learn_card_videos",
                 modifier = Modifier.weight(1f)
             )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Featured ultra-light offline summary sheet banner
-        val context = LocalContext.current
-        LaunchedEffect(Unit) {
-            com.example.data.local.SummarySheetStore.reloadFromPrefs(context)
-        }
-        val savedSummaries by com.example.data.local.SummarySheetStore.sheetsFlow.collectAsStateWithLifecycle()
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .clickable(onClick = onOpenSummaries)
-                .testTag("learn_card_summaries"),
-            shape = RoundedCornerShape(18.dp),
-            color = Color.Transparent
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF0F766E), Color(0xFF0D9488), Color(0xFF14B8A6))
-                        )
-                    )
-                    .padding(horizontal = 14.dp, vertical = 14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.22f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Summarize,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "5. FICHES RÉSUMÉ",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    fontSize = 14.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color.White.copy(alpha = 0.24f)
-                            ) {
-                                Text(
-                                    text = "HORS LIGNE",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 9.sp,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = if (savedSummaries.isNotEmpty()) {
-                                "${savedSummaries.size} fiche(s) prête(s) sans connexion • Synthèse rapide 1-2 p."
-                            } else {
-                                "Synthèse ultra-légère et points clés enregistrés hors ligne"
-                            },
-                            fontSize = 11.5.sp,
-                            color = Color.White.copy(alpha = 0.92f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Ouvrir les fiches résumé",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
         }
     }
 }

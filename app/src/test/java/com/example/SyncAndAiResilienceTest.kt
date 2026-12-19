@@ -1415,78 +1415,68 @@ class SyncAndAiResilienceTest {
     }
 
     @Test
-    fun summarySheetStore_offlinePersistenceSectionsAndAdminMetricsWork() {
-        com.example.data.local.SummarySheetStore.clearForTests(context)
-        try {
-            val sampleMarkdown = """
-                ## L'essentiel en 3 points
-                - La tension U est proportionnelle à l'intensité I.
-                - La résistance R s'exprime en ohms.
-                **Définitions et formules clés**
-                - **U = R × I** (avec ${'$'}V${'$'})
-                - P = U × I (en watts)
-            """.trimIndent()
+    fun githubCatalogClient_andQuotaGuardWork() {
+        val urls = com.example.data.remote.GitHubCatalogClient.buildCandidateUrls(
+            customUrl = null,
+            githubApiConfigUrl = "https://raw.githubusercontent.com/org/bibliobf/main/api-keys.json",
+            githubRelayUrl = "https://bibliobf-upload.anvilindustie.workers.dev/"
+        )
+        assertEquals(
+            listOf(
+                "https://bibliobf-upload.anvilindustie.workers.dev/catalog.json",
+                "https://bibliobf-upload.anvilindustie.workers.dev/catalog",
+                "https://raw.githubusercontent.com/org/bibliobf/main/catalog.json"
+            ),
+            urls
+        )
 
-            val sections = com.example.data.local.SummarySheetStore.parseSummarySections(sampleMarkdown)
-            assertEquals(2, sections.size)
-            assertEquals("L'essentiel en 3 points", sections[0].title)
-            assertEquals(2, sections[0].lines.size)
-            assertEquals("Définitions et formules clés", sections[1].title)
-            assertFalse(sections[1].lines[0].contains("$"))
+        val payload = """
+            {
+              "schemaVersion": 1,
+              "generatedAtMs": 1735000000000,
+              "maxUpdatedAt": 1734999999000,
+              "documents": [
+                {
+                  "id": "bepc_math_2025",
+                  "title": "BEPC 2025 Mathématiques 1er Tour",
+                  "subject": "Mathématiques",
+                  "gradeLevel": "3e",
+                  "docType": "Sujet",
+                  "year": 2025,
+                  "pdfUrl": "https://raw.githubusercontent.com/org/bibliobf/main/pdfs/math2025.pdf",
+                  "coverUrl": "https://raw.githubusercontent.com/org/bibliobf/main/thumbnails/thumb_bepc_math_2025.webp",
+                  "updatedAt": 1734999999000
+                },
+                {
+                  "id": "hidden_doc_1",
+                  "title": "Document masqué",
+                  "isHidden": true,
+                  "updatedAt": 1734999999500
+                },
+                {
+                  "id": "junk_doc_1",
+                  "title": "Test Document Sentinelle"
+                }
+              ],
+              "hiddenDocIds": ["hidden_doc_2"]
+            }
+        """.trimIndent()
 
-            // Fallback when plain unheaded text is received
-            val fallbackSections = com.example.data.local.SummarySheetStore.parseSummarySections("Un résumé simple sans titre.")
-            assertEquals(1, fallbackSections.size)
-            assertEquals("Un résumé simple sans titre.", fallbackSections[0].lines[0])
+        val parsed = com.example.data.remote.GitHubCatalogClient.parseCatalogJson(payload, "https://example.com/catalog.json")
+        assertTrue(parsed.succeeded)
+        assertEquals(1, parsed.activeDocs.size)
+        assertEquals("bepc_math_2025", parsed.activeDocs.first().id)
+        assertEquals("https://raw.githubusercontent.com/org/bibliobf/main/pdfs/math2025.pdf", parsed.activeDocs.first().pdfUrl)
+        assertTrue(parsed.hiddenDocIds.contains("hidden_doc_1"))
+        assertTrue(parsed.hiddenDocIds.contains("hidden_doc_2"))
+        assertEquals(1735000000000L, parsed.generatedAtMs)
 
-            val sheet = com.example.data.local.StudySummarySheet(
-                id = "sum_test_1",
-                sourceDocId = "doc_elec_1",
-                title = "Fiche : Loi d'Ohm",
-                subject = "Physique-Chimie",
-                gradeLevel = "3e",
-                pagesExtracted = 2,
-                markdownContent = sampleMarkdown,
-                createdAtMillis = 1_766_000_000_000L
-            )
-            com.example.data.local.SummarySheetStore.saveSheet(context, sheet)
-            com.example.data.local.SummarySheetStore.reloadFromPrefs(context)
+        val badParsed = com.example.data.remote.GitHubCatalogClient.parseCatalogJson("{broken json", null)
+        assertFalse(badParsed.succeeded)
 
-            val loaded = com.example.data.local.SummarySheetStore.getSheetsForDocument(context, "doc_elec_1")
-            assertEquals(1, loaded.size)
-            assertEquals("Fiche : Loi d'Ohm", loaded[0].title)
-            assertEquals(2, loaded[0].pagesExtracted)
-
-            val exported = com.example.data.local.SummarySheetStore.exportPlainText(sheet)
-            assertTrue(exported.contains("Fiche : Loi d'Ohm"))
-            assertTrue(exported.contains("2 page(s)"))
-            assertFalse(exported.contains("$"))
-
-            com.example.data.local.SummarySheetStore.recordSuccess(context)
-            com.example.data.local.SummarySheetStore.recordFailure(context, "Timeout 4G+")
-            com.example.data.local.SummarySheetStore.reloadFromPrefs(context)
-            val metrics = com.example.data.local.SummarySheetStore.getMetrics(context)
-            assertEquals(2L, metrics.generatedCount)
-            assertEquals(1L, metrics.successCount)
-            assertEquals(1L, metrics.failureCount)
-            assertEquals("Timeout 4G+", metrics.lastErrorSnippet)
-
-            com.example.data.local.SummarySheetStore.deleteSheet(context, "sum_test_1")
-            assertTrue(com.example.data.local.SummarySheetStore.getSheets(context).isEmpty())
-
-            // Verify summary payload uses plain text (no strict responseMimeType or responseSchema)
-            val req = aiTutor.buildGeminiRestPlainSummaryRequestJson(
-                promptText = "Résume ce cours",
-                pageBitmaps = emptyList(),
-                thinkingLevel = "minimal",
-                modelName = "gemini-2.5-flash"
-            )
-            val genCfg = req.getJSONObject("generationConfig")
-            assertFalse(genCfg.has("responseMimeType"))
-            assertFalse(genCfg.has("responseSchema"))
-            assertEquals(0, genCfg.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
-        } finally {
-            com.example.data.local.SummarySheetStore.clearForTests(context)
-        }
+        assertTrue(com.example.data.firebase.FirebaseService.isQuotaExceededResponse(429, ""))
+        assertTrue(com.example.data.firebase.FirebaseService.isQuotaExceededResponse(0, "RESOURCE_EXHAUSTED: Quota limit exceeded"))
+        assertFalse(com.example.data.firebase.FirebaseService.isQuotaExceededResponse(500, "Internal error"))
     }
 }
+
