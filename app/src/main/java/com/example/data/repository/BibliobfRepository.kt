@@ -434,6 +434,7 @@ class BibliobfRepository(
 
                 // 1. STATIC GITHUB / CLOUDFLARE WORKER CATALOG FIRST (0 Firestore reads!)
                 val appContext = context?.applicationContext
+                var usedBundledCatalog = false
                 if (appContext != null) {
                     val catalogResult = com.example.data.remote.GitHubCatalogClient.fetchCatalog(
                         context = appContext,
@@ -462,6 +463,24 @@ class BibliobfRepository(
                             }
                         }
                     }
+
+                    // 1b. If remote catalog is unreachable (offline / private repo without relay yet)
+                    // and local DB only has starter docs, hydrate immediately from bundled assets/catalog.json
+                    if (!usedGitHubCatalog && localDocIds.size <= 10) {
+                        val bundled = com.example.data.remote.GitHubCatalogClient.loadBundledCatalog(appContext)
+                        if (bundled.succeeded && bundled.activeDocs.isNotEmpty()) {
+                            usedGitHubCatalog = true
+                            usedBundledCatalog = true
+                            fetchSucceeded = true
+                            isCompleteSnapshot = true
+                            fireDocs = bundled.activeDocs
+                            hiddenIds = bundled.hiddenDocIds
+                            val bundledMaxTs = maxOf(bundled.maxUpdatedAt, bundled.generatedAtMs)
+                            if (bundledMaxTs > lastDocUpdatedAt) {
+                                syncPrefs?.edit()?.putLong(KEY_LAST_DOC_UPDATED_AT, bundledMaxTs)?.apply()
+                            }
+                        }
+                    }
                 }
 
                 val fbService = resolvedFirebaseService
@@ -469,8 +488,9 @@ class BibliobfRepository(
                 val firestoreBackedOff = currentNow < rateLimitedUntilMs ||
                     com.example.data.firebase.FirebaseService.isDocumentsQuotaBackedOff(currentNow)
 
-                // If GitHub catalog succeeded and user explicitly pulled to refresh, check only cheap Firestore delta
-                if (usedGitHubCatalog && force && fbService != null && !firestoreBackedOff) {
+                // If GitHub or bundled catalog succeeded and we want fresh docs (force or bundled seed),
+                // check only cheap Firestore delta (updatedAt > catalog timestamp)
+                if (usedGitHubCatalog && (force || usedBundledCatalog) && fbService != null && !firestoreBackedOff) {
                     val sinceTs = maxOf(
                         syncPrefs?.getLong(KEY_LAST_DOC_UPDATED_AT, 0L) ?: 0L,
                         lastDocUpdatedAt

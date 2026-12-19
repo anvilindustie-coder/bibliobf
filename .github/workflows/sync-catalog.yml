@@ -70,8 +70,10 @@ jobs:
             echo "Aucun catalog.json genere (quota Firestore ou export vide)."
             exit 0
           fi
-          git add catalog.json
-          if git diff --cached --quiet -- catalog.json; then
+          mkdir -p app/src/main/assets
+          cp catalog.json app/src/main/assets/catalog.json
+          git add catalog.json app/src/main/assets/catalog.json
+          if git diff --cached --quiet -- catalog.json app/src/main/assets/catalog.json; then
             echo "Aucun changement dans catalog.json."
             exit 0
           fi

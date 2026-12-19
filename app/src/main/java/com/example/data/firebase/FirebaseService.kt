@@ -66,8 +66,11 @@ class FirebaseService(private val context: Context) {
         private const val CHUNK_SIZE_BYTES = 700 * 1024 // 700 Ko par chunk (sous la limite de 1 Mio Firestore)
         private const val MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 Mo max
         private const val DOCUMENTS_RATE_LIMIT_BACKOFF_MS = 30L * 60L * 1000L // 30 min backoff on HTTP 429
+        private const val NOTIFICATIONS_RATE_LIMIT_BACKOFF_MS = 15L * 60L * 1000L // 15 min backoff on HTTP 429
         @Volatile
         private var documentsRateLimitedUntilMs: Long = 0L
+        @Volatile
+        private var notificationsRateLimitedUntilMs: Long = 0L
 
         internal fun isQuotaExceededResponse(code: Int, body: String?): Boolean {
             return code == 429 ||
@@ -81,6 +84,14 @@ class FirebaseService(private val context: Context) {
 
         private fun markDocumentsQuotaExceeded(nowMs: Long = System.currentTimeMillis()) {
             documentsRateLimitedUntilMs = nowMs + DOCUMENTS_RATE_LIMIT_BACKOFF_MS
+        }
+
+        internal fun isNotificationsQuotaBackedOff(nowMs: Long = System.currentTimeMillis()): Boolean {
+            return nowMs < notificationsRateLimitedUntilMs
+        }
+
+        private fun markNotificationsQuotaExceeded(nowMs: Long = System.currentTimeMillis()) {
+            notificationsRateLimitedUntilMs = nowMs + NOTIFICATIONS_RATE_LIMIT_BACKOFF_MS
         }
     }
 
@@ -2624,6 +2635,11 @@ class FirebaseService(private val context: Context) {
             }
             val resp = executeRestRequest("POST", endpoint, JSONObject().put("structuredQuery", structuredQuery).toString())
                 ?: return null
+            if (isQuotaExceededResponse(resp.code, resp.body)) {
+                markNotificationsQuotaExceeded()
+                Log.w(TAG, "REST broadcast notifications hit HTTP 429 quota limit; backing off 15 min")
+                return emptyList()
+            }
             if (resp.code !in 200..299) return null
             val raw = resp.body.trim()
             if (raw.isBlank() || !raw.startsWith("[")) return emptyList()
@@ -2672,8 +2688,15 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String?): List<JSONObject> = withContext(Dispatchers.IO) {
+        if (isNotificationsQuotaBackedOff()) {
+            Log.w(TAG, "Skipping Firestore broadcast notifications read (active 429 quota backoff)")
+            return@withContext emptyList()
+        }
         fetchBroadcastNotificationsViaRest(userGrade, userId)?.let { return@withContext it }
 
+        if (isNotificationsQuotaBackedOff()) {
+            return@withContext emptyList()
+        }
         val db = firestore ?: return@withContext emptyList()
         try {
             val sevenDaysAgo = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
@@ -2719,6 +2742,9 @@ class FirebaseService(private val context: Context) {
             }
             result
         } catch (e: Exception) {
+            if (isQuotaExceededResponse(0, e.message)) {
+                markNotificationsQuotaExceeded()
+            }
             Log.w(TAG, "Error fetching Firestore broadcast notifications: ${e.message}")
             emptyList()
         }

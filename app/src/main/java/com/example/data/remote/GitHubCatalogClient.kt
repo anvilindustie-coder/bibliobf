@@ -275,6 +275,28 @@ object GitHubCatalogClient {
             .apply()
     }
 
+    /**
+     * Loads the pre-bundled `assets/catalog.json` snapshot (0 network calls, 0 Firestore reads).
+     * Guarantees instant display of real documents on first launch even offline or if a
+     * private GitHub repo is temporarily unreachable before the Worker relay is updated.
+     */
+    suspend fun loadBundledCatalog(context: Context): CatalogFetchResult =
+        withContext(Dispatchers.IO) {
+            return@withContext try {
+                val raw = context.applicationContext.assets.open("catalog.json")
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }
+                val parsed = parseCatalogJson(raw, sourceUrl = "assets://catalog.json")
+                if (parsed.succeeded) {
+                    Log.d(TAG, "Loaded bundled assets/catalog.json (${parsed.activeDocs.size} docs)")
+                }
+                parsed
+            } catch (e: Throwable) {
+                Log.d(TAG, "No bundled assets/catalog.json available: ${e.message}")
+                CatalogFetchResult(succeeded = false)
+            }
+        }
+
     suspend fun fetchCatalog(context: Context, ignoreEtag: Boolean = false): CatalogFetchResult =
         withContext(Dispatchers.IO) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -1344,6 +1344,11 @@ object RemoteApiKeyManager {
                             state = CloudSyncState.CLOUD_ERROR,
                             lastError = "Firestore HTTP ${resp.code} (vérifiez firestore.rules)"
                         )
+                    } else if (resp.code == 429) {
+                        _cloudSyncStatusFlow.value = CloudSyncStatus(
+                            state = CloudSyncState.CLOUD_ERROR,
+                            lastError = "Quota Firestore temporairement saturé (HTTP 429) — api-keys.json GitHub reste actif."
+                        )
                     }
                     null
                 }

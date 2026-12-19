@@ -227,34 +227,175 @@ def catalog_content_signature(payload: Dict[str, Any]) -> str:
     return json.dumps(comparable, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def fetch_all_documents_with_quota_guard(client: thumb_sync.FirestoreClient) -> List[Dict[str, Any]]:
+def _http_json_request(
+    method: str,
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    body_obj: Optional[Dict[str, Any]] = None,
+    timeout: int = 30,
+) -> Tuple[int, str]:
+    req_headers = {"User-Agent": thumb_sync.USER_AGENT, "Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    payload_bytes: Optional[bytes] = None
+    if body_obj is not None:
+        payload_bytes = json.dumps(body_obj).encode("utf-8")
+        req_headers["Content-Type"] = "application/json; charset=utf-8"
+
+    if requests is not None:
+        resp = requests.request(method, url, headers=req_headers, data=payload_bytes, timeout=timeout)
+        return resp.status_code, resp.text or ""
+
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(url, data=payload_bytes, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        return exc.code, body
+
+
+def _extract_error_from_body(body: str) -> str:
+    try:
+        payload = json.loads(body)
+        err = payload.get("error", {}) if isinstance(payload, dict) else {}
+        status = str(err.get("status", "")).strip()
+        msg = str(err.get("message", "")).strip()
+        if status or msg:
+            return f"{status}: {msg}".strip(": ")
+    except Exception:
+        pass
+    return body.strip()[:240]
+
+
+def _fetch_all_via_run_query(
+    project_id: str,
+    db_id: str,
+    api_key: str,
+    sa_headers: Optional[Dict[str, str]],
+) -> List[Dict[str, Any]]:
+    import urllib.parse
+
+    docs: List[Dict[str, Any]] = []
+    base = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/{db_id}/documents"
+    if sa_headers:
+        endpoint = f"{base}:runQuery"
+        headers = dict(sa_headers)
+    else:
+        endpoint = f"{base}:runQuery?key={urllib.parse.quote(api_key, safe='')}"
+        headers = {}
+
+    projected_fields = [
+        "id", "title", "description", "subject", "gradeLevel", "docType",
+        "category", "year", "sessionTour", "authorName", "authorId",
+        "downloadCount", "readCount", "rating", "pageCount",
+        "durationOrCoeff", "fileSizeFormatted", "isVerifiedByAdmin",
+        "isHidden", "publicationDateMillis", "contentKeywords",
+        "pdfSamplePagesJson", "pdfUrl", "coverUrl", "imageUrisJson",
+        "correctionsJson", "updatedAt",
+    ]
+    page_size = 150
+    last_doc_name: Optional[str] = None
+    max_pages = 100
+
+    for _ in range(max_pages):
+        structured_query: Dict[str, Any] = {
+            "select": {"fields": [{"fieldPath": f} for f in projected_fields]},
+            "from": [{"collectionId": "bibliobf_documents"}],
+            "orderBy": [{"field": {"fieldPath": "__name__"}, "direction": "ASCENDING"}],
+            "limit": page_size,
+        }
+        if last_doc_name:
+            structured_query["startAt"] = {
+                "values": [{"referenceValue": last_doc_name}],
+                "before": False,
+            }
+
+        status_code, body = _http_json_request(
+            "POST",
+            endpoint,
+            headers=headers,
+            body_obj={"structuredQuery": structured_query},
+            timeout=35,
+        )
+        if status_code == 429 or "RESOURCE_EXHAUSTED" in body:
+            detail = _extract_error_from_body(body)
+            raise FirestoreQuotaExceededError(
+                f"HTTP 429 lors du runQuery bibliobf_documents ({detail or 'Quota limit exceeded'})."
+            )
+        if status_code in (401, 403):
+            detail = _extract_error_from_body(body)
+            raise thumb_sync.FirestoreAuthError(
+                f"HTTP {status_code} lors du runQuery bibliobf_documents (detail={detail or 'Forbidden'})."
+            )
+        if status_code not in range(200, 300):
+            raise RuntimeError(f"HTTP {status_code} lors du runQuery: {_extract_error_from_body(body)}")
+
+        raw = body.strip()
+        if not raw or not raw.startswith("["):
+            break
+        items = json.loads(raw)
+        page_docs = 0
+        new_last_name: Optional[str] = None
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_doc = item.get("document")
+            if not isinstance(raw_doc, dict):
+                continue
+            docs.append(thumb_sync.parse_firestore_doc(raw_doc))
+            new_last_name = str(raw_doc.get("name") or "") or new_last_name
+            page_docs += 1
+
+        if page_docs < page_size or not new_last_name or new_last_name == last_doc_name:
+            break
+        last_doc_name = new_last_name
+
+    return docs
+
+
+def fetch_all_documents_with_quota_guard(
+    project_id: str,
+    db_id: str,
+    api_key: str,
+    sa_headers: Optional[Dict[str, str]],
+) -> List[Dict[str, Any]]:
+    import urllib.parse
+
     docs: List[Dict[str, Any]] = []
     page_token: Optional[str] = None
-    params_base, headers = client._auth_params_headers()
+    base = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/{db_id}/documents/bibliobf_documents"
+    headers = dict(sa_headers) if sa_headers else {}
+
     while True:
-        params = dict(params_base)
-        params["pageSize"] = "200"
+        params: Dict[str, str] = {"pageSize": "200"}
+        if not sa_headers and api_key:
+            params["key"] = api_key
         if page_token:
             params["pageToken"] = page_token
-        resp = client.session.get(
-            f"{client.base_url}/bibliobf_documents",
-            params=params,
-            headers=headers,
-            timeout=25,
-        )
-        if resp.status_code == 429 or "RESOURCE_EXHAUSTED" in (resp.text or ""):
-            detail = thumb_sync._extract_firestore_error_detail(resp)
+        url = f"{base}?{urllib.parse.urlencode(params)}"
+        status_code, body = _http_json_request("GET", url, headers=headers, timeout=30)
+        if status_code == 429 or "RESOURCE_EXHAUSTED" in body:
+            detail = _extract_error_from_body(body)
             raise FirestoreQuotaExceededError(
                 f"HTTP 429 lors de la lecture de bibliobf_documents ({detail or 'Quota limit exceeded'})."
             )
-        if resp.status_code in (401, 403):
-            detail = thumb_sync._extract_firestore_error_detail(resp)
-            raise thumb_sync.FirestoreAuthError(
-                f"HTTP {resp.status_code} lors de la lecture de bibliobf_documents "
-                f"(auth={client.auth_mode}, détail={detail or 'Forbidden'})."
+        if status_code in (401, 403):
+            print(
+                f"[INFO] Liste REST directe HTTP {status_code} ; bascule automatique vers :runQuery paginé..."
             )
-        resp.raise_for_status()
-        payload = resp.json()
+            return _fetch_all_via_run_query(project_id, db_id, api_key, sa_headers)
+        if status_code not in range(200, 300):
+            raise RuntimeError(f"HTTP {status_code} lors de la lecture REST: {_extract_error_from_body(body)}")
+
+        payload = json.loads(body)
         for item in payload.get("documents", []):
             docs.append(thumb_sync.parse_firestore_doc(item))
         page_token = payload.get("nextPageToken")
@@ -291,10 +432,6 @@ def write_catalog_if_changed(output_path: Path, new_payload: Dict[str, Any], dry
 
 
 def main() -> int:
-    if requests is None:
-        print("[ERROR] Module 'requests' requis.", file=sys.stderr)
-        return 1
-
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
     output_path = Path(os.environ.get("CATALOG_OUTPUT_PATH", str(DEFAULT_OUTPUT_PATH)))
 
@@ -304,11 +441,11 @@ def main() -> int:
         print("[ERROR] Aucun identifiant Firebase disponible (FIREBASE_SERVICE_ACCOUNT_JSON ou FIREBASE_WEB_API_KEY).", file=sys.stderr)
         return 1
 
-    client = thumb_sync.FirestoreClient(project_id, db_id, api_key, sa_headers)
-    print(f"[INFO] Export catalogue depuis {project_id}/{db_id} (auth={client.auth_mode}, dry_run={dry_run})...")
+    auth_mode = "service-account-oauth" if sa_headers else "web-api-key"
+    print(f"[INFO] Export catalogue depuis {project_id}/{db_id} (auth={auth_mode}, dry_run={dry_run})...")
 
     try:
-        raw_docs = fetch_all_documents_with_quota_guard(client)
+        raw_docs = fetch_all_documents_with_quota_guard(project_id, db_id, api_key, sa_headers)
     except FirestoreQuotaExceededError as exc:
         print(f"[WARN] Quota Firestore atteint, fichier existant conserve tel quel : {exc}")
         return 0
