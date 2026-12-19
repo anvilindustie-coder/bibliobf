@@ -6,57 +6,42 @@ import android.util.Log
 import com.example.data.firebase.FirebaseService
 import com.example.data.local.BibliobfDatabase
 import com.example.data.model.NotificationEntity
-import com.google.firebase.firestore.ListenerRegistration
+import com.example.data.remote.GitHubNotificationsClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * RealtimeNotificationSyncManager ensures that broadcast notifications sent by the administrator
- * reach the recipient devices within seconds via Firestore real-time snapshot listeners,
- * even if the phone is locked or the app was closed.
+ * RealtimeNotificationSyncManager delivers broadcast notifications (ALL / GRADE)
+ * via static GitHub / Cloudflare Worker `notifications.json` with ETag/304 caching
+ * (ZERO Firestore reads!). Falls back to Firestore at most once every 30 minutes
+ * when not quota-backed-off so personal USER notifications still arrive.
  */
 object RealtimeNotificationSyncManager {
 
     private const val TAG = "RealtimeNotifSync"
+    private const val STATIC_POLL_INTERVAL_MS = 180_000L
+    private const val FIRESTORE_FALLBACK_INTERVAL_MS = 30L * 60L * 1000L
     private val isRunning = AtomicBoolean(false)
     private var syncJob: Job? = null
-    private var firestoreListener: ListenerRegistration? = null
+    @Volatile
+    private var lastFirestoreFallbackAtMs: Long = 0L
     private val scope = CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
 
     fun start(context: Context) {
         val appContext = context.applicationContext
         if (isRunning.compareAndSet(false, true)) {
-            Log.d(TAG, "Starting Firebase Realtime Notification Sync Engine...")
-            startFirestoreListener(appContext)
-            startBackgroundPollFallback(appContext)
+            Log.d(TAG, "Starting Static GitHub/Cloudflare Notification Sync Engine (0 Firestore reads)...")
+            startBackgroundPoll(appContext)
         }
     }
 
-    private fun startFirestoreListener(context: Context) {
-        try {
-            firestoreListener?.remove()
-            val firebase = FirebaseService(context)
-            firestoreListener = firebase.listenToBroadcastNotifications {
-                Log.d(TAG, "Firestore broadcast notification update received! Triggering check.")
-                scope.launch {
-                    try {
-                        checkAndDeliverNotifications(context)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Error handling Firestore notification update: ${e.message}")
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not initialize Firestore notification listener: ${e.message}")
-        }
-    }
-
-    private fun startBackgroundPollFallback(context: Context) {
+    private fun startBackgroundPoll(context: Context) {
         syncJob?.cancel()
         syncJob = scope.launch {
             while (isActive && isRunning.get()) {
@@ -65,13 +50,14 @@ object RealtimeNotificationSyncManager {
                 } catch (e: Exception) {
                     Log.w(TAG, "Error in notification sync cycle: ${e.message}")
                 }
-                delay(45_000L)
+                delay(STATIC_POLL_INTERVAL_MS)
             }
         }
     }
 
     /**
-     * Executes immediate fetch from Firebase Firestore bibliobf_notifications collection
+     * Fetches global ALL/GRADE notifications from static `notifications.json` (0 Firestore reads),
+     * falls back to Firestore rarely when unreachable or logged in for personal USER messages,
      * and checks locally fulfilled student document requests.
      */
     suspend fun checkAndDeliverNotifications(context: Context): Int {
@@ -91,8 +77,35 @@ object RealtimeNotificationSyncManager {
         val userId = currentUser?.id
 
         var delivered = 0
-        val firebase = FirebaseService(appContext)
-        val notifications = firebase.fetchBroadcastNotifications(userGrade = userGrade, userId = userId)
+        val staticResult = GitHubNotificationsClient.fetchGlobalNotifications(
+            context = appContext,
+            userGrade = userGrade,
+            userId = userId
+        )
+
+        val mergedById = LinkedHashMap<String, JSONObject>()
+        if (staticResult.succeeded && !staticResult.notModified) {
+            staticResult.items.forEach { item ->
+                val id = item.optString("id").trim()
+                if (id.isNotBlank()) mergedById[id] = item
+            }
+        }
+
+        // Only hit Firestore if static JSON failed OR once every 30 min for personal USER messages
+        val nowMs = System.currentTimeMillis()
+        val needsFirestoreFallback = (!staticResult.succeeded || !userId.isNullOrBlank()) &&
+            (nowMs - lastFirestoreFallbackAtMs) >= FIRESTORE_FALLBACK_INTERVAL_MS &&
+            !FirebaseService.isNotificationsQuotaBackedOff(nowMs)
+        if (needsFirestoreFallback) {
+            lastFirestoreFallbackAtMs = nowMs
+            val firebase = FirebaseService(appContext)
+            firebase.fetchBroadcastNotifications(userGrade = userGrade, userId = userId).forEach { item ->
+                val id = item.optString("id").trim()
+                if (id.isNotBlank()) mergedById[id] = item
+            }
+        }
+
+        val notifications = mergedById.values.sortedByDescending { it.optLong("created_at", 0L) }
 
         for (item in notifications) {
             val notifId = item.optString("id")

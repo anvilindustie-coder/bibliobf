@@ -123,6 +123,28 @@ def _to_bool(raw: Any, default: bool = False) -> bool:
     return default
 
 
+DEAD_SUPABASE_STORAGE_PREFIX = "https://eeurpptvecyyjbtodrwl.supabase.co/storage/v1/object/public/documents/"
+
+
+def is_dead_or_unreadable_document(doc: Dict[str, Any]) -> bool:
+    pdf_url = str(doc.get("pdfUrl") or "").strip()
+    cover_url = str(doc.get("coverUrl") or "").strip()
+    img_uris = str(doc.get("imageUrisJson") or "").strip()
+    has_remote_pdf = pdf_url.startswith("https://") or pdf_url.startswith("http://")
+    has_remote_imgs = "https://" in img_uris or "http://" in img_uris
+
+    # Dead Supabase bucket objects (verified HTTP 404 NoSuchKey) without remote image backup
+    if pdf_url.startswith(DEAD_SUPABASE_STORAGE_PREFIX) and not has_remote_imgs:
+        return True
+
+    # Scan docs pointing only to uploader's local phone storage (/data/user/0/...)
+    if not has_remote_pdf and not has_remote_imgs:
+        if cover_url.startswith("/data/") or not cover_url:
+            return True
+
+    return False
+
+
 def normalize_catalog_document(doc: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool, int]:
     """Return (normalized_active_doc_or_none, is_hidden, updated_at_ms)."""
     doc_id = str(doc.get("id") or "").strip()
@@ -131,7 +153,7 @@ def normalize_catalog_document(doc: Dict[str, Any]) -> Tuple[Optional[Dict[str, 
 
     updated_at = _to_int(doc.get("updatedAt"), 0)
     is_hidden = _to_bool(doc.get("isHidden"), False)
-    if is_hidden:
+    if is_hidden or is_dead_or_unreadable_document(doc):
         return None, True, updated_at
 
     if is_junk_document(doc):
@@ -163,6 +185,8 @@ def normalize_catalog_document(doc: Dict[str, Any]) -> Tuple[Optional[Dict[str, 
     }
 
     pdf_url = _sanitize_url_or_ref(doc.get("pdfUrl"), max_len=2048)
+    if pdf_url and pdf_url.startswith(DEAD_SUPABASE_STORAGE_PREFIX):
+        pdf_url = None
     if pdf_url:
         normalized["pdfUrl"] = pdf_url
 
@@ -431,8 +455,49 @@ def write_catalog_if_changed(output_path: Path, new_payload: Dict[str, Any], dry
     return True
 
 
+def delete_confirmed_dead_documents(
+    raw_docs: List[Dict[str, Any]],
+    project_id: str,
+    db_id: str,
+    api_key: str,
+    sa_headers: Optional[Dict[str, str]],
+) -> int:
+    import urllib.parse
+
+    dead_ids = sorted(
+        {
+            str(doc.get("id") or "").strip()
+            for doc in raw_docs
+            if str(doc.get("id") or "").strip()
+            and not _to_bool(doc.get("isHidden"), False)
+            and is_dead_or_unreadable_document(doc)
+        }
+    )
+    if not dead_ids:
+        print("[OK] Aucun document mort (local / Supabase) a supprimer dans Firestore.")
+        return 0
+
+    base = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/{db_id}/documents/bibliobf_documents"
+    headers = dict(sa_headers) if sa_headers else {}
+    deleted = 0
+    for doc_id in dead_ids:
+        enc_id = urllib.parse.quote(doc_id, safe="")
+        url = f"{base}/{enc_id}" if sa_headers else f"{base}/{enc_id}?key={urllib.parse.quote(api_key, safe='')}"
+        status_code, body = _http_json_request("DELETE", url, headers=headers, timeout=20)
+        if status_code in range(200, 300):
+            deleted += 1
+        else:
+            print(
+                f"[WARN] Echec suppression Firestore de {doc_id} : HTTP {status_code} ({_extract_error_from_body(body)})",
+                file=sys.stderr,
+            )
+    print(f"[OK] {deleted}/{len(dead_ids)} document(s) mort(s) supprime(s) definitivement dans Firestore.")
+    return deleted
+
+
 def main() -> int:
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+    delete_dead = os.environ.get("DELETE_DEAD_DOCS", "false").strip().lower() == "true"
     output_path = Path(os.environ.get("CATALOG_OUTPUT_PATH", str(DEFAULT_OUTPUT_PATH)))
 
     project_id, db_id, api_key = thumb_sync.load_firebase_config()
@@ -442,7 +507,7 @@ def main() -> int:
         return 1
 
     auth_mode = "service-account-oauth" if sa_headers else "web-api-key"
-    print(f"[INFO] Export catalogue depuis {project_id}/{db_id} (auth={auth_mode}, dry_run={dry_run})...")
+    print(f"[INFO] Export catalogue depuis {project_id}/{db_id} (auth={auth_mode}, dry_run={dry_run}, delete_dead={delete_dead})...")
 
     try:
         raw_docs = fetch_all_documents_with_quota_guard(project_id, db_id, api_key, sa_headers)
@@ -455,6 +520,9 @@ def main() -> int:
     except Exception as exc:
         print(f"[ERROR] Echec export catalogue Firestore : {exc}", file=sys.stderr)
         return 1
+
+    if delete_dead and not dry_run:
+        delete_confirmed_dead_documents(raw_docs, project_id, db_id, api_key, sa_headers)
 
     payload = build_catalog_payload(raw_docs)
     if payload["totalActive"] == 0 and output_path.exists():

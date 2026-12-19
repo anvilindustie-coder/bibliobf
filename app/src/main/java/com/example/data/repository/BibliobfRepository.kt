@@ -2418,7 +2418,16 @@ class BibliobfRepository(
         try {
             val userGrade = user?.gradeLevel
             val userId = user?.id
-            val cloudNotifs = resolvedFirebaseService?.fetchBroadcastNotifications(userGrade, userId) ?: emptyList()
+            val staticResult = com.example.data.remote.GitHubNotificationsClient.fetchGlobalNotifications(
+                context = context,
+                userGrade = userGrade,
+                userId = userId
+            )
+            val cloudNotifs = when {
+                staticResult.succeeded && staticResult.notModified -> emptyList()
+                staticResult.succeeded -> staticResult.items
+                else -> resolvedFirebaseService?.fetchBroadcastNotifications(userGrade, userId) ?: emptyList()
+            }
             var newCount = 0
 
             for (item in cloudNotifs) {

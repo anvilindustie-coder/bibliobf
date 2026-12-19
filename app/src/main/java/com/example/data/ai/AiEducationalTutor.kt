@@ -209,7 +209,7 @@ Règles essentielles :
 
         private val restStreamingClient: OkHttpClient by lazy {
             NetworkHelper.vpnResilientHttp11Client.newBuilder()
-                .readTimeout(35, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
@@ -352,10 +352,10 @@ Règles essentielles :
             put("required", JSONArray(listOf("cards")))
         }
 
-        private const val FAST_FAILOVER_CHAT_TIMEOUT_MS = 12_000L
-        private const val FAST_FAILOVER_STRUCTURED_TIMEOUT_MS = 20_000L
-        private const val FALLBACK_CHAT_TIMEOUT_MS = 22_000L
-        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 28_000L
+        private const val FAST_FAILOVER_CHAT_TIMEOUT_MS = 14_000L
+        private const val FAST_FAILOVER_STRUCTURED_TIMEOUT_MS = 28_000L
+        private const val FALLBACK_CHAT_TIMEOUT_MS = 25_000L
+        private const val STRUCTURED_FALLBACK_TIMEOUT_MS = 42_000L
 
         data class LiveQuizProbeResult(
             val working: Boolean,
@@ -469,11 +469,20 @@ Règles essentielles :
         internal fun extractCompleteJsonObjects(raw: String): List<JSONObject> {
             val cleaned = stripMarkdownCodeFences(raw)
             val result = mutableListOf<JSONObject>()
+            val arrayStart = cleaned.indexOf('[')
+            val firstObjStart = cleaned.indexOf('{')
+            val isTopLevelArray = arrayStart >= 0 && (firstObjStart < 0 || arrayStart < firstObjStart)
+            val startIndex = when {
+                isTopLevelArray -> arrayStart
+                firstObjStart >= 0 -> firstObjStart
+                else -> return emptyList()
+            }
+
             var inString = false
             var escape = false
             var depth = 0
             var objStart = -1
-            for (i in cleaned.indices) {
+            for (i in startIndex until cleaned.length) {
                 val c = cleaned[i]
                 if (escape) {
                     escape = false
@@ -490,16 +499,18 @@ Règles essentielles :
                 if (inString) continue
                 when (c) {
                     '{' -> {
-                        if (depth == 1 && cleaned.indexOf('[') in 0 until i) {
+                        if (isTopLevelArray && depth == 0) {
                             objStart = i
-                        } else if (depth == 0 && cleaned.trimStart().startsWith("[")) {
+                        } else if (!isTopLevelArray && depth == 1 && arrayStart in 0 until i) {
                             objStart = i
                         }
                         depth++
                     }
                     '}' -> {
                         if (depth > 0) depth--
-                        if (objStart >= 0 && ((depth == 1 && cleaned.indexOf('[') in 0 until objStart) || (depth == 0 && cleaned.trimStart().startsWith("[")))) {
+                        val closesItem = (isTopLevelArray && depth == 0) ||
+                            (!isTopLevelArray && depth == 1 && arrayStart in 0 until objStart)
+                        if (objStart >= 0 && closesItem) {
                             val slice = cleaned.substring(objStart, i + 1)
                             runCatching { JSONObject(slice) }.getOrNull()?.let { result.add(it) }
                             objStart = -1
@@ -520,6 +531,25 @@ Règles essentielles :
                 return runCatching { JSONArray(cleaned) }.isSuccess
             }
             return false
+        }
+
+        internal fun parseQuizCorrectIndex(obj: JSONObject): Int {
+            val rawAny = listOf("correctIndex", "correct_index", "correctOptionIndex", "answerIndex", "correct")
+                .firstNotNullOfOrNull { key -> if (obj.has(key) && !obj.isNull(key)) obj.opt(key) else null }
+            return when (rawAny) {
+                is Number -> rawAny.toInt().coerceIn(0, 3)
+                is String -> {
+                    val trimmed = rawAny.trim().uppercase()
+                    when (trimmed) {
+                        "A", "0" -> 0
+                        "B", "1" -> 1
+                        "C", "2" -> 2
+                        "D", "3" -> 3
+                        else -> trimmed.toIntOrNull()?.coerceIn(0, 3) ?: 0
+                    }
+                }
+                else -> 0
+            }
         }
 
         internal fun parseQuizItemsFromRawJson(rawJson: String): List<JSONObject> {
@@ -546,16 +576,19 @@ Règles essentielles :
                 }
             }
 
-            // 2. Direct bare JSON array
-            if (cleaned.startsWith("[")) {
-                val arr = runCatching { JSONArray(cleaned) }.getOrNull()
+            // 2. Direct bare JSON array (even with leading prose)
+            val arrStart = cleaned.indexOf('[')
+            val arrEnd = cleaned.lastIndexOf(']')
+            if (arrStart >= 0 && arrEnd > arrStart) {
+                val arr = runCatching { JSONArray(cleaned.substring(arrStart, arrEnd + 1)) }.getOrNull()
                 val found = arrayToObjects(arr)
                 if (found.isNotEmpty()) return found
             }
 
             // 3. Recovery from truncated stream: salvage every complete question object already received
             return extractCompleteJsonObjects(cleaned).filter { obj ->
-                obj.has("question") && (obj.has("a") || obj.has("options"))
+                (obj.has("question") || obj.has("q")) &&
+                    (obj.has("a") || obj.has("A") || obj.has("options") || obj.has("choices"))
             }
         }
 
@@ -582,8 +615,10 @@ Règles essentielles :
                 }
             }
 
-            if (cleaned.startsWith("[")) {
-                val arr = runCatching { JSONArray(cleaned) }.getOrNull()
+            val arrStart = cleaned.indexOf('[')
+            val arrEnd = cleaned.lastIndexOf(']')
+            if (arrStart >= 0 && arrEnd > arrStart) {
+                val arr = runCatching { JSONArray(cleaned.substring(arrStart, arrEnd + 1)) }.getOrNull()
                 val found = arrayToObjects(arr)
                 if (found.isNotEmpty()) return found
             }
@@ -648,7 +683,7 @@ Règles essentielles :
         sb.append("]\n")
 
         if (!activePageContent.isNullOrBlank()) {
-            sb.append("[Extrait page: ").append(activePageContent.take(1200)).append("]\n")
+            sb.append("[Contenu réel extrait du document :\n").append(activePageContent.take(6000)).append("\n]\n")
         }
         if (availableDocumentsContext != null) {
             if (availableDocumentsContext.isNotBlank()) {
@@ -748,7 +783,8 @@ Règles essentielles :
                 // Gemini 2.0 and evergreen -latest aliases do not require thinkingConfig
             }
             else -> {
-                generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel.lowercase()))
+                val safeLevel = if (thinkingLevel.equals("minimal", ignoreCase = true)) "low" else thinkingLevel.lowercase()
+                generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", safeLevel))
             }
         }
     }
@@ -835,10 +871,16 @@ Règles essentielles :
         responseSchemaJson: JSONObject,
         thinkingLevel: String,
         omitThinkingConfig: Boolean = false,
+        omitResponseSchema: Boolean = false,
         modelName: String = PRIMARY_MODEL_NAME
     ): JSONObject {
+        val effectivePrompt = if (omitResponseSchema) {
+            "$promptText\n\nRéponds STRICTEMENT en JSON valide (sans texte ni ```markdown autour) respectant cette structure : $responseSchemaJson"
+        } else {
+            promptText
+        }
         val partsArray = JSONArray().apply {
-            put(JSONObject().put("text", promptText))
+            put(JSONObject().put("text", effectivePrompt))
             pageBitmaps.take(4).forEach { bmp ->
                 val encoded = encodeBitmapForRest(bmp)
                 if (encoded.isNotBlank()) {
@@ -862,7 +904,9 @@ Règles essentielles :
             .put("temperature", 0.35)
             .put("maxOutputTokens", 8192)
             .put("responseMimeType", "application/json")
-            .put("responseSchema", responseSchemaJson)
+        if (!omitResponseSchema) {
+            generationConfig.put("responseSchema", responseSchemaJson)
+        }
         applyModelAwareThinkingConfig(generationConfig, modelName, thinkingLevel, omitThinkingConfig)
 
         return JSONObject()
@@ -983,6 +1027,7 @@ Règles essentielles :
         fastFirstAttemptTimeoutMs: Long = timeoutMs,
         onAttemptReset: () -> Unit = {},
         outputIsAcceptable: () -> Boolean = { hasPartialOutput() },
+        structuredSchemaRetryFactory: ((modelName: String, omitThinkingConfig: Boolean) -> JSONObject)? = null,
         attemptOverride: (suspend (apiKey: String, baseUrl: String, modelName: String, reqJson: JSONObject, attemptTimeoutMs: Long, onChunk: suspend (String) -> Unit) -> Boolean)? = null
     ): Throwable? {
         var lastError: Throwable? = null
@@ -999,12 +1044,17 @@ Règles essentielles :
         ): Pair<Boolean, String> { // (succeeded, action: "done" | "next_key" | "next_base" | "next_model")
             val epLabel = RemoteApiKeyManager.endpointLabel(baseUrl)
             var omitThinking = false
+            var omitSchema = false
             val attemptStartMs = System.currentTimeMillis()
             while (true) {
                 currentCoroutineContext().ensureActive()
                 onAttemptReset()
                 try {
-                    val reqJson = requestFactory(modelName, omitThinking)
+                    val reqJson = if (omitSchema && structuredSchemaRetryFactory != null) {
+                        structuredSchemaRetryFactory(modelName, omitThinking)
+                    } else {
+                        requestFactory(modelName, omitThinking)
+                    }
                     val gotText = if (attemptOverride != null) {
                         attemptOverride(apiKey, baseUrl, modelName, reqJson, attemptTimeoutMs, onTextChunk)
                     } else {
@@ -1065,6 +1115,16 @@ Règles essentielles :
                     }
                     val code = re.httpCode
                     val errMsg = re.message.orEmpty()
+                    val isSchemaError = code == 400 && !omitSchema && structuredSchemaRetryFactory != null &&
+                        !isKeyLevelHttpFailure(code, errMsg) && (
+                        errMsg.contains("schema", ignoreCase = true) ||
+                            errMsg.contains("responseSchema", ignoreCase = true) ||
+                            errMsg.contains("response_schema", ignoreCase = true)
+                        )
+                    if (isSchemaError) {
+                        omitSchema = true
+                        continue
+                    }
                     val isThinkingError = code == 400 && !omitThinking && !isKeyLevelHttpFailure(code, errMsg) && (
                         errMsg.contains("thinking", ignoreCase = true) ||
                             errMsg.contains("unknown name", ignoreCase = true) ||
@@ -1544,6 +1604,7 @@ Règles essentielles :
         promptText: String,
         pageBitmaps: List<Bitmap>,
         target: StructuredTarget,
+        desiredBatchItems: Int = 6,
         onStreamProgress: suspend (Int) -> Unit = {}
     ): String {
         val effectiveCtx = context ?: appContext
@@ -1587,10 +1648,13 @@ Règles essentielles :
                 }
             }
 
+            val minAcceptableSalvage = maxOf(3, (desiredBatchItems + 1) / 2)
+
             fun isCurrentStructuredOutputComplete(): Boolean {
                 val raw = restOutput.toString()
-                if (isCompleteStructuredJson(raw) && countSalvagedItems(raw) > 0) return true
-                return false
+                val count = countSalvagedItems(raw)
+                if (count <= 0) return false
+                return isCompleteStructuredJson(raw) || count >= minAcceptableSalvage
             }
 
             if (restKeys.isEmpty()) {
@@ -1600,6 +1664,17 @@ Règles essentielles :
                     NoAdminApiKeyException("Aucune clé API active configurée côté administration.")
                 }
             } else {
+                val retryWithoutSchema: (String, Boolean) -> JSONObject = { modelName, omitThinking ->
+                    buildGeminiRestStructuredRequestJson(
+                        promptText = promptText,
+                        pageBitmaps = scaledBitmaps.map { it.first },
+                        responseSchemaJson = schemaJson,
+                        thinkingLevel = "low",
+                        omitThinkingConfig = omitThinking,
+                        omitResponseSchema = true,
+                        modelName = modelName
+                    )
+                }
                 lastFailure = executeRestStreamWithKeys(
                     effectiveCtx = effectiveCtx,
                     keys = restKeys,
@@ -1610,11 +1685,12 @@ Règles essentielles :
                             promptText = promptText,
                             pageBitmaps = scaledBitmaps.map { it.first },
                             responseSchemaJson = schemaJson,
-                            thinkingLevel = "minimal",
+                            thinkingLevel = "low",
                             omitThinkingConfig = omitThinking,
                             modelName = modelName
                         )
                     },
+                    structuredSchemaRetryFactory = retryWithoutSchema,
                     hasPartialOutput = { restOutput.isNotEmpty() },
                     onAttemptReset = {
                         snapshotBestIfBetter()
@@ -1651,11 +1727,12 @@ Règles essentielles :
                                     promptText = promptText,
                                     pageBitmaps = scaledBitmaps.map { it.first },
                                     responseSchemaJson = schemaJson,
-                                    thinkingLevel = "minimal",
+                                    thinkingLevel = "low",
                                     omitThinkingConfig = omitThinking,
                                     modelName = modelName
                                 )
                             },
+                            structuredSchemaRetryFactory = retryWithoutSchema,
                             hasPartialOutput = { restOutput.isNotEmpty() },
                             onAttemptReset = {
                                 snapshotBestIfBetter()
@@ -1788,15 +1865,15 @@ Règles essentielles :
             totalQuestions = targetCount
         )
 
-        val maxPerBatch = 15
+        val maxPerBatch = 10
         val rawSegmentsCount = segments.count { it.isNotBlank() }.coerceAtLeast(1)
         val batchCount = if (targetCount <= maxPerBatch) {
             1
         } else {
             maxOf(
                 (targetCount + maxPerBatch - 1) / maxPerBatch,
-                if (rawSegmentsCount > 1) minOf(rawSegmentsCount, 3) else 1
-            ).coerceIn(1, 4)
+                if (rawSegmentsCount > 1) minOf(rawSegmentsCount, 5) else 1
+            ).coerceIn(1, 5)
         }
 
         val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
@@ -1827,7 +1904,8 @@ Règles essentielles :
                     cleanContent
                 }.ifBlank { cleanContent }.take(10_500)
 
-                val needsVisionFallback = segmentText.length < 250 || (sourceType == "SCANNED" && segmentText.length < 500)
+                val needsVisionFallback = segmentText.length < 700 ||
+                    (sourceType == "SCANNED" && segmentText.length < 1200)
                 val bitmapsForBatch = if (needsVisionFallback && pageBitmaps.isNotEmpty()) {
                     pageBitmaps
                 } else {
@@ -1871,6 +1949,7 @@ Règles essentielles :
                         promptText = promptText,
                         pageBitmaps = bitmapsForBatch,
                         target = StructuredTarget.QUIZ,
+                        desiredBatchItems = batchTarget,
                         onStreamProgress = { chars ->
                             val frac = (chars.toFloat() / (batchTarget * 260f)).coerceIn(0.05f, 0.95f)
                             val p = batchStartProgress + (batchEndProgress - batchStartProgress) * frac
@@ -1908,17 +1987,18 @@ Règles essentielles :
 
                 for (obj in parsedObjects) {
                     if (questions.size >= targetCount) break
-                    val qText = obj.optString("question", "").trim()
-                    val optionsArr = obj.optJSONArray("options")
-                    val optA = obj.optString("a", optionsArr?.optString(0).orEmpty()).trim()
-                    val optB = obj.optString("b", optionsArr?.optString(1).orEmpty()).trim()
-                    val optC = obj.optString("c", optionsArr?.optString(2).orEmpty()).trim()
-                    val optD = obj.optString("d", optionsArr?.optString(3).orEmpty()).trim()
+                    val qText = cleanAiToken(obj.optString("question", obj.optString("q", "")).trim())
+                    val optionsArr = obj.optJSONArray("options") ?: obj.optJSONArray("choices")
+                    val optA = cleanAiToken(obj.optString("a", obj.optString("A", optionsArr?.optString(0).orEmpty())).trim())
+                    val optB = cleanAiToken(obj.optString("b", obj.optString("B", optionsArr?.optString(1).orEmpty())).trim())
+                    val optC = cleanAiToken(obj.optString("c", obj.optString("C", optionsArr?.optString(2).orEmpty())).trim())
+                    val optD = cleanAiToken(obj.optString("d", obj.optString("D", optionsArr?.optString(3).orEmpty())).trim())
                     if (qText.isBlank() || optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
                         continue
                     }
                     val normKey = qText.lowercase().replace(Regex("[^a-z0-9àâéèêëîïôöùûüç]"), "")
                     if (!seenNormalized.add(normKey)) continue
+                    val rawExpl = obj.optString("explanation", obj.optString("explication", obj.optString("correction", "")))
                     val nextIdx = questions.size
                     questions.add(
                         com.example.data.model.QuizQuestionEntity(
@@ -1929,9 +2009,8 @@ Règles essentielles :
                             optionB = optB,
                             optionC = optC,
                             optionD = optD,
-                            correctOptionIndex = obj.optInt("correctIndex", 0).coerceIn(0, 3),
-                            explanation = obj.optString("explanation", "Référez-vous au passage correspondant du document.")
-                                .ifBlank { "Référez-vous au passage correspondant du document." }
+                            correctOptionIndex = parseQuizCorrectIndex(obj),
+                            explanation = cleanAiToken(rawExpl).ifBlank { "Référez-vous au passage correspondant du document." }
                         )
                     )
                 }
@@ -2007,15 +2086,15 @@ Règles essentielles :
             gradeLevel = grade
         )
 
-        val maxPerBatch = 15
+        val maxPerBatch = 10
         val rawSegmentsCount = segments.count { it.isNotBlank() }.coerceAtLeast(1)
         val batchCount = if (targetCount <= maxPerBatch) {
             1
         } else {
             maxOf(
                 (targetCount + maxPerBatch - 1) / maxPerBatch,
-                if (rawSegmentsCount > 1) minOf(rawSegmentsCount, 3) else 1
-            ).coerceIn(1, 4)
+                if (rawSegmentsCount > 1) minOf(rawSegmentsCount, 5) else 1
+            ).coerceIn(1, 5)
         }
 
         val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
@@ -2046,7 +2125,7 @@ Règles essentielles :
                     cleanContent
                 }.ifBlank { cleanContent }.take(10_500)
 
-                val needsVisionFallback = segmentText.length < 250 || (batchIdx == 0 && segmentText.length < 500)
+                val needsVisionFallback = segmentText.length < 700 || (batchIdx == 0 && segmentText.length < 1200)
                 val bitmapsForBatch = if (needsVisionFallback && pageBitmaps.isNotEmpty()) {
                     pageBitmaps
                 } else {
@@ -2091,6 +2170,7 @@ Règles essentielles :
                         promptText = promptText,
                         pageBitmaps = bitmapsForBatch,
                         target = StructuredTarget.FLASHCARDS,
+                        desiredBatchItems = batchTarget,
                         onStreamProgress = { chars ->
                             val frac = (chars.toFloat() / (batchTarget * 180f)).coerceIn(0.05f, 0.95f)
                             val p = batchStartProgress + (batchEndProgress - batchStartProgress) * frac
@@ -2128,8 +2208,8 @@ Règles essentielles :
 
                 for (obj in parsedCards) {
                     if (items.size >= targetCount) break
-                    val q = obj.optString("question", obj.optString("front", obj.optString("recto", ""))).trim()
-                    val a = obj.optString("answer", obj.optString("back", obj.optString("verso", ""))).trim()
+                    val q = cleanAiToken(obj.optString("question", obj.optString("front", obj.optString("recto", ""))).trim())
+                    val a = cleanAiToken(obj.optString("answer", obj.optString("back", obj.optString("verso", ""))).trim())
                     if (q.isNotBlank() && a.isNotBlank()) {
                         val normKey = q.lowercase().replace(Regex("[^a-z0-9àâéèêëîïôöùûüç]"), "")
                         if (!seenNormalized.add(normKey)) continue

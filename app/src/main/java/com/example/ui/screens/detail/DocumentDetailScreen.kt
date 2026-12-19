@@ -485,243 +485,152 @@ fun DocumentDetailScreen(
                 ) {
                     val activeReadingDownload = pendingReadAfterDownload && (downloadStatus is DownloadStatus.Downloading)
                     val activeReadingStatus = downloadStatus as? DownloadStatus.Downloading
-
-                    // MAIN ACTION: "LIRE" (Downloads first with live progress & speed if needed)
-                    Button(
-                        onClick = { handleReadDocument(doc) },
-                        enabled = !isOpeningOrDownloading && !pendingReadAfterDownload,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .shadow(4.dp, RoundedCornerShape(14.dp))
-                            .testTag("btn_read_pdf"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SlateBluePrimary,
-                            disabledContainerColor = SlateBluePrimary.copy(alpha = 0.7f)
-                        ),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        if (isOpeningOrDownloading || pendingReadAfterDownload) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(19.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            val btnStatusText = when {
-                                activeReadingDownload && activeReadingStatus != null -> {
-                                    val pct = (activeReadingStatus.progress * 100).toInt().coerceIn(0, 100)
-                                    val spd = if (activeReadingStatus.speedKbps > 0) " • ${AppDownloadManager.formatSpeed(activeReadingStatus.speedKbps)}" else ""
-                                    "Téléchargement $pct%$spd"
-                                }
-                                pendingReadAfterDownload -> "Préparation..."
-                                else -> statusMessage ?: "Ouverture..."
-                            }
-                            Text(
-                                text = btnStatusText,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isScannedDocument) Icons.Filled.DocumentScanner else Icons.Filled.MenuBook,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Lire",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // AFFICHER LE CORRIGÉ (uniquement si le document possède un ou plusieurs corrigés)
-                    if (parsedCorrections.isNotEmpty()) {
-                        FilledTonalButton(
-                            onClick = {
-                                if (parsedCorrections.size == 1) {
-                                    onNavigateToCorrection(doc.id, 0)
-                                } else {
-                                    showCorrectionChooserSheet = true
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_show_correction"),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (isDark) Color(0xFF064E3B) else BibliobfGreenContainer,
-                                contentColor = if (isDark) Color(0xFFA7F3D0) else BibliobfGreenPrimary
-                            ),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FactCheck,
-                                contentDescription = "Afficher le corrigé",
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (parsedCorrections.size == 1) {
-                                    "Afficher le corrigé"
-                                } else {
-                                    "Afficher le corrigé (${parsedCorrections.size})"
-                                },
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    if (showCorrectionChooserSheet && parsedCorrections.isNotEmpty()) {
-                        ModalBottomSheet(
-                            onDismissRequest = { showCorrectionChooserSheet = false },
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp)
-                                    .padding(bottom = 28.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "Choisir un corrigé",
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                parsedCorrections.forEachIndexed { idx, corr ->
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                showCorrectionChooserSheet = false
-                                                onNavigateToCorrection(doc.id, idx)
-                                            }
-                                            .testTag("item_choose_correction_$idx")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (corr.isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.Collections,
-                                                contentDescription = null,
-                                                tint = if (corr.isPdf) BibliobfRed else AcademicBluePrimary
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = corr.title,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.5.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Text(
-                                                    text = if (corr.isPdf) "PDF • ${corr.effectivePageCount} page(s)" else "Photos • ${corr.effectivePageCount} page(s)",
-                                                    fontSize = 12.sp,
-                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.Filled.ChevronRight,
-                                                contentDescription = null,
-                                                tint = SlateBluePrimary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // TRANSFORMER EN QUIZ OU FLASHCARDS (IA + OCR DIRECT)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                directTransformTarget = DocumentGeneratorTarget.QUIZ
-                                showDirectTransformSheet = true
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_detail_create_quiz"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, SlateBluePrimary.copy(alpha = 0.45f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = SlateBluePrimary.copy(alpha = if (isDark) 0.14f else 0.06f),
-                                contentColor = if (isDark) SkyBlueLight else SlateBluePrimary
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Psychology,
-                                contentDescription = "Transformer en Quiz",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Quiz",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                directTransformTarget = DocumentGeneratorTarget.FLASHCARDS
-                                showDirectTransformSheet = true
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_detail_create_flashcards"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.45f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = BibliobfGreen.copy(alpha = if (isDark) 0.14f else 0.06f),
-                                contentColor = if (isDark) Color(0xFF6EE7B7) else BibliobfGreen
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Layers,
-                                contentDescription = "Transformer en Flashcards",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Flashcards",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // DOWNLOAD PROGRESS & MANAGER CARD
                     val isActivelyDownloading = downloadStatus is DownloadStatus.Downloading
                     val isPaused = downloadStatus is DownloadStatus.Paused
                     val isFailed = downloadStatus is DownloadStatus.Failed
 
+                    // ROW 1 (TOP): LIRE | TÉLÉCHARGER
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { handleReadDocument(doc) },
+                            enabled = !isOpeningOrDownloading && !pendingReadAfterDownload,
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .heightIn(min = 48.dp)
+                                .shadow(3.dp, RoundedCornerShape(16.dp))
+                                .testTag("btn_read_pdf"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SlateBluePrimary,
+                                disabledContainerColor = SlateBluePrimary.copy(alpha = 0.72f)
+                            ),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            if (isOpeningOrDownloading || pendingReadAfterDownload) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(17.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                val btnStatusText = when {
+                                    activeReadingDownload && activeReadingStatus != null -> {
+                                        val pct = (activeReadingStatus.progress * 100).toInt().coerceIn(0, 100)
+                                        "$pct%"
+                                    }
+                                    pendingReadAfterDownload -> "Préparation"
+                                    else -> statusMessage ?: "Ouverture"
+                                }
+                                Text(
+                                    text = btnStatusText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isScannedDocument) Icons.Filled.DocumentScanner else Icons.Filled.MenuBook,
+                                    contentDescription = "Lire le document",
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(7.dp))
+                                Text(
+                                    text = "Lire",
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    if (isImageDoc) {
+                                        snackbarHostState.showSnackbar("Document disponible hors ligne.")
+                                    } else if (isDownloadedEffective) {
+                                        repository.removeDownload(context, userId, doc.id)
+                                        snackbarHostState.showSnackbar("Document retiré du stockage.")
+                                    } else if (isActivelyDownloading) {
+                                        AppDownloadManager.pauseDownload(doc.id)
+                                    } else if (isPaused || isFailed) {
+                                        AppDownloadManager.startDownload(context, userId, doc) { success ->
+                                            if (success) {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Document enregistré hors ligne !")
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        AppDownloadManager.startDownload(context, userId, doc) { success ->
+                                            coroutineScope.launch {
+                                                if (success) {
+                                                    snackbarHostState.showSnackbar("Document enregistré hors ligne !")
+                                                } else {
+                                                    snackbarHostState.showSnackbar("Erreur de téléchargement.")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_download_offline"),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDownloadedEffective) BibliobfGreenPrimary.copy(alpha = 0.55f)
+                                else SlateBluePrimary.copy(alpha = 0.45f)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isDownloadedEffective) {
+                                    BibliobfGreenPrimary.copy(alpha = if (isDark) 0.16f else 0.08f)
+                                } else {
+                                    SlateBluePrimary.copy(alpha = if (isDark) 0.12f else 0.05f)
+                                },
+                                contentColor = if (isDownloadedEffective) {
+                                    if (isDark) Color(0xFF6EE7B7) else BibliobfGreenPrimary
+                                } else {
+                                    if (isDark) SkyBlueLight else SlateBluePrimary
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    isDownloadedEffective -> Icons.Filled.CheckCircle
+                                    isActivelyDownloading -> Icons.Filled.Pause
+                                    isPaused -> Icons.Filled.PlayArrow
+                                    else -> Icons.Filled.CloudDownload
+                                },
+                                contentDescription = "Télécharger pour lecture hors ligne",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    isDownloadedEffective -> "Enregistré"
+                                    isActivelyDownloading -> "Pause"
+                                    isPaused -> "Reprendre"
+                                    else -> "Télécharger"
+                                },
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // DOWNLOAD PROGRESS & MANAGER CARD (shown only while downloading/paused/failed)
                     AnimatedVisibility(visible = isActivelyDownloading || isPaused || isFailed) {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -854,11 +763,11 @@ fun DocumentDetailScreen(
                                         modifier = Modifier.weight(1f)
                                     )
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         if (isActivelyDownloading) {
                                             IconButton(
                                                 onClick = { AppDownloadManager.pauseDownload(doc.id) },
-                                                modifier = Modifier.size(32.dp)
+                                                modifier = Modifier.minimumInteractiveComponentSize()
                                             ) {
                                                 Icon(Icons.Filled.Pause, contentDescription = "Mettre en pause", modifier = Modifier.size(18.dp))
                                             }
@@ -873,7 +782,7 @@ fun DocumentDetailScreen(
                                                         }
                                                     }
                                                 },
-                                                modifier = Modifier.size(32.dp)
+                                                modifier = Modifier.minimumInteractiveComponentSize()
                                             ) {
                                                 Icon(Icons.Filled.PlayArrow, contentDescription = "Reprendre", modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
                                             }
@@ -881,7 +790,7 @@ fun DocumentDetailScreen(
 
                                         IconButton(
                                             onClick = { AppDownloadManager.cancelDownload(context, doc.id) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
                                             Icon(Icons.Filled.Close, contentDescription = "Annuler", modifier = Modifier.size(18.dp), tint = Color.Gray)
                                         }
@@ -891,94 +800,250 @@ fun DocumentDetailScreen(
                         }
                     }
 
-                    // DOWNLOAD FOR OFFLINE + ASK EDUCATIONAL TUTOR (Compact 2-column row)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
+                    // AFFICHER LE CORRIGÉ (uniquement si le document possède un ou plusieurs corrigés)
+                    if (parsedCorrections.isNotEmpty()) {
+                        FilledTonalButton(
                             onClick = {
-                                coroutineScope.launch {
-                                    if (isImageDoc) {
-                                        snackbarHostState.showSnackbar("Document disponible hors ligne.")
-                                    } else if (isDownloadedEffective) {
-                                        repository.removeDownload(context, userId, doc.id)
-                                        snackbarHostState.showSnackbar("Document retiré du stockage.")
-                                    } else if (isActivelyDownloading) {
-                                        AppDownloadManager.pauseDownload(doc.id)
-                                    } else if (isPaused || isFailed) {
-                                        AppDownloadManager.startDownload(context, userId, doc) { success ->
-                                            if (success) {
-                                                coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar("Document enregistré hors ligne !")
-                                                }
+                                if (parsedCorrections.size == 1) {
+                                    onNavigateToCorrection(doc.id, 0)
+                                } else {
+                                    showCorrectionChooserSheet = true
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_show_correction"),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (isDark) Color(0xFF064E3B) else BibliobfGreenContainer,
+                                contentColor = if (isDark) Color(0xFFA7F3D0) else BibliobfGreenPrimary
+                            ),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FactCheck,
+                                contentDescription = "Afficher le corrigé",
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (parsedCorrections.size == 1) {
+                                    "Afficher le corrigé"
+                                } else {
+                                    "Afficher le corrigé (${parsedCorrections.size})"
+                                },
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (showCorrectionChooserSheet && parsedCorrections.isNotEmpty()) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showCorrectionChooserSheet = false },
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Choisir un corrigé",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                parsedCorrections.forEachIndexed { idx, corr ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                showCorrectionChooserSheet = false
+                                                onNavigateToCorrection(doc.id, idx)
                                             }
-                                        }
-                                    } else {
-                                        AppDownloadManager.startDownload(context, userId, doc) { success ->
-                                            coroutineScope.launch {
-                                                if (success) {
-                                                    snackbarHostState.showSnackbar("Document enregistré hors ligne !")
-                                                } else {
-                                                    snackbarHostState.showSnackbar("Erreur de téléchargement.")
-                                                }
+                                            .testTag("item_choose_correction_$idx")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (corr.isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.Collections,
+                                                contentDescription = null,
+                                                tint = if (corr.isPdf) BibliobfRed else AcademicBluePrimary
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = corr.title,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (corr.isPdf) "PDF • ${corr.effectivePageCount} page(s)" else "Photos • ${corr.effectivePageCount} page(s)",
+                                                    fontSize = 12.sp,
+                                                    color = if (isDark) DarkTextSecondary else LightTextSecondary
+                                                )
                                             }
+                                            Icon(
+                                                imageVector = Icons.Filled.ChevronRight,
+                                                contentDescription = null,
+                                                tint = SlateBluePrimary
+                                            )
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // ROW 2 (MIDDLE): ASSISTANT | RÉSUMÉ (both extract real document content in AI Tutor)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                onNavigateToAiAssistant(
+                                    doc.id,
+                                    "Explique-moi le contenu réel et les notions essentielles de ce document de façon claire et structurée."
+                                )
                             },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("btn_download_offline"),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary
+                                .testTag("btn_ask_ai_for_doc"),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = AcademicBluePrimary.copy(alpha = if (isDark) 0.22f else 0.12f),
+                                contentColor = if (isDark) SkyBlueLight else AcademicBluePrimary
                             )
                         ) {
                             Icon(
-                                imageVector = when {
-                                    isDownloadedEffective -> Icons.Filled.CheckCircle
-                                    isActivelyDownloading -> Icons.Filled.Pause
-                                    isPaused -> Icons.Filled.PlayArrow
-                                    else -> Icons.Filled.CloudDownload
-                                },
-                                contentDescription = null,
-                                tint = if (isDownloadedEffective) BibliobfGreenPrimary else SlateBluePrimary,
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "Ouvrir l'assistant sur ce document",
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = when {
-                                    isDownloadedEffective -> "Enregistré"
-                                    isActivelyDownloading -> "Pause"
-                                    isPaused -> "Reprendre"
-                                    else -> "Télécharger"
-                                },
+                                text = "Assistant",
                                 fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
 
                         FilledTonalButton(
-                            onClick = { onNavigateToAiAssistant(doc.id, "Peux-tu m'expliquer les points clés de ce cours ?") },
+                            onClick = {
+                                onNavigateToAiAssistant(
+                                    doc.id,
+                                    "Fais-moi un résumé clair et structuré de ce document à partir de son contenu réel : idées clés, définitions ou formules importantes et points à retenir pour l'examen."
+                                )
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("btn_ask_ai_for_doc"),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                .testTag("btn_detail_summary"),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color(0xFF7C3AED).copy(alpha = if (isDark) 0.22f else 0.10f),
+                                contentColor = if (isDark) Color(0xFFC4B5FD) else Color(0xFF6D28D9)
+                            )
                         ) {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp), tint = SlateBluePrimary)
+                            Icon(
+                                imageVector = Icons.Filled.Summarize,
+                                contentDescription = "Résumer ce document",
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Tuteur",
+                                text = "Résumé",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SlateBluePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // ROW 3 (BOTTOM): QUIZ | FLASHCARDS (compact balanced row)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                directTransformTarget = DocumentGeneratorTarget.QUIZ
+                                showDirectTransformSheet = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_detail_create_quiz"),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color(0xFFD97706).copy(alpha = if (isDark) 0.15f else 0.06f),
+                                contentColor = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Psychology,
+                                contentDescription = "Transformer en Quiz",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Quiz",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                directTransformTarget = DocumentGeneratorTarget.FLASHCARDS
+                                showDirectTransformSheet = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_detail_create_flashcards"),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            border = BorderStroke(1.dp, BibliobfGreen.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BibliobfGreen.copy(alpha = if (isDark) 0.15f else 0.06f),
+                                contentColor = if (isDark) Color(0xFF6EE7B7) else BibliobfGreen
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Layers,
+                                contentDescription = "Transformer en Flashcards",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Flashcards",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

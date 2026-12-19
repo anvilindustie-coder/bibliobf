@@ -4,12 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Simulation sans ecriture ni commit de catalog.json'
+        description: 'Simulation sans ecriture ni commit'
         required: false
         default: false
         type: boolean
+      delete_dead_docs:
+        description: 'Supprimer aussi dans Firestore les documents morts confirmes (Supabase/local)'
+        required: false
+        default: true
+        type: boolean
   schedule:
-    # Une seule passe quotidienne juste apres la reinitialisation du quota Firestore (minuit PT = 08h UTC)
+    # Une passe quotidienne juste apres la reinitialisation du quota Firestore (minuit PT = 08h UTC)
     - cron: '30 8 * * *'
 
 concurrency:
@@ -54,32 +59,45 @@ jobs:
           python scripts/export_firestore_catalog.py
         env:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DELETE_DEAD_DOCS: ${{ inputs.delete_dead_docs || 'true' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIREBASE_DB_ID: ${{ secrets.FIREBASE_DB_ID }}
 
-      - name: Commit and push updated catalog.json
+      - name: Export public global notifications to notifications.json
+        run: |
+          python scripts/export_firestore_notifications.py
+        env:
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_DB_ID: ${{ secrets.FIREBASE_DB_ID }}
+
+      - name: Commit and push updated static JSON files
         run: |
           set -euo pipefail
           if [ "${DRY_RUN}" = "true" ]; then
             echo "Mode dry-run actif : aucun commit."
             exit 0
           fi
-          if [ ! -f catalog.json ]; then
-            echo "Aucun catalog.json genere (quota Firestore ou export vide)."
-            exit 0
-          fi
           mkdir -p app/src/main/assets
-          cp catalog.json app/src/main/assets/catalog.json
-          git add catalog.json app/src/main/assets/catalog.json
-          if git diff --cached --quiet -- catalog.json app/src/main/assets/catalog.json; then
-            echo "Aucun changement dans catalog.json."
+          if [ -f catalog.json ]; then
+            cp catalog.json app/src/main/assets/catalog.json
+            git add catalog.json app/src/main/assets/catalog.json
+          fi
+          if [ -f notifications.json ]; then
+            cp notifications.json app/src/main/assets/notifications.json
+            git add notifications.json app/src/main/assets/notifications.json
+          fi
+          if git diff --cached --quiet; then
+            echo "Aucun changement dans catalog.json ou notifications.json."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore(catalog): sync static catalog.json [skip ci]"
+          git commit -m "chore(static): sync catalog.json and notifications.json [skip ci]"
           git pull --rebase --autostash origin main
           git push origin HEAD:main
         env:

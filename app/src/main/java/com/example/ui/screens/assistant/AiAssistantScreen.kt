@@ -441,6 +441,74 @@ fun AiAssistantScreen(
     }
 
     var initialQuestionDispatched by rememberSaveable(docId, initialQuestion) { mutableStateOf(false) }
+    var cachedDocExtractedText by remember(docId) { mutableStateOf<String?>(null) }
+    var cachedDocFallbackImageBase64 by remember(docId) { mutableStateOf<String?>(null) }
+    var cachedDocExtractionDone by remember(docId) { mutableStateOf(false) }
+
+    suspend fun resolveRealDocumentContext(targetDoc: DocumentEntity?): Pair<String?, String?> {
+        if (targetDoc == null) return null to null
+        if (cachedDocExtractionDone) return cachedDocExtractedText to cachedDocFallbackImageBase64
+
+        // 1. Try real PDF / scanned-page extraction first (adaptive 1–2 pages, ultra-fast)
+        val extractedContent = runCatching {
+            com.example.util.DocumentContentExtractor.extractRealContent(
+                context = context,
+                doc = targetDoc,
+                targetItemCount = 10,
+                onStatus = { status -> streamingResponse = status }
+            ).getOrNull()
+        }.getOrNull()
+
+        val extractedText = extractedContent?.textContent?.trim().orEmpty()
+        var fallbackImage: String? = null
+        val bitmaps = extractedContent?.pageBitmaps.orEmpty()
+        if (bitmaps.isNotEmpty()) {
+            try {
+                if (extractedText.length < 150) {
+                    val bmp = bitmaps.first()
+                    if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                        fallbackImage = withContext(Dispatchers.Default) {
+                            val baos = ByteArrayOutputStream()
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                        }
+                    }
+                }
+            } finally {
+                bitmaps.forEach { bmp ->
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+        }
+
+        if (extractedText.length >= 40) {
+            val capped = extractedText.take(6500)
+            cachedDocExtractedText = capped
+            cachedDocFallbackImageBase64 = fallbackImage
+            cachedDocExtractionDone = true
+            return capped to fallbackImage
+        }
+
+        // 2. Properly parse pdfSamplePagesJson (both plain text AND JSON array of page objects)
+        val parsedSample = parseSamplePagesTextForTutor(targetDoc.pdfSamplePagesJson)
+        if (parsedSample.isNotBlank()) {
+            val capped = parsedSample.take(6500)
+            cachedDocExtractedText = capped
+            cachedDocFallbackImageBase64 = fallbackImage
+            cachedDocExtractionDone = true
+            return capped to fallbackImage
+        }
+
+        // 3. Last-resort metadata fallback only when neither PDF nor sample text is available
+        val meta = listOf(targetDoc.contentKeywords.trim(), targetDoc.description.trim())
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+            .takeIf { it.isNotBlank() }
+        cachedDocExtractedText = meta
+        cachedDocFallbackImageBase64 = fallbackImage
+        cachedDocExtractionDone = true
+        return meta to fallbackImage
+    }
 
     // Auto-send initial question reliably without cancelling on async Room/Flow emissions
     LaunchedEffect(initialQuestion, docId) {
@@ -469,11 +537,12 @@ fun AiAssistantScreen(
                         runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
                             ?: repository.getDocumentByIdDirect(docId)
                     } else null
-                    val transcription = targetDoc?.let { doc ->
-                        val rawOcr = doc.pdfSamplePagesJson.trim()
-                        if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
-                            doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
-                        }
+                    val (transcription, docFallbackImg) = resolveRealDocumentContext(targetDoc)
+                    if (streamingResponse?.let {
+                            it.startsWith("Lecture") || it.startsWith("Téléchargement") || it.startsWith("Analyse")
+                        } == true
+                    ) {
+                        streamingResponse = ""
                     }
 
                     val needsLibraryCatalog = shouldQueryLibraryCatalogForAi(initialQuestion)
@@ -507,6 +576,7 @@ fun AiAssistantScreen(
                             activeSubject = targetDoc?.subject ?: activeDocument?.subject,
                             activePageContent = transcription,
                             languageCode = currentLang,
+                            imageBase64 = docFallbackImg,
                             availableDocumentsContext = catalogContext,
                             availableAstucesContext = astucesContext
                         ).collect { token ->
@@ -596,12 +666,16 @@ fun AiAssistantScreen(
                     runCatching { listState.animateScrollToItem(messages.size) }
                 }
 
-                val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) repository.getDocumentByIdDirect(docId) else null
-                val transcription = targetDoc?.let { doc ->
-                    val rawOcr = doc.pdfSamplePagesJson.trim()
-                    if (rawOcr.isNotBlank() && !rawOcr.startsWith("[")) rawOcr else {
-                        doc.contentKeywords.trim().takeIf { it.isNotBlank() } ?: doc.description
-                    }
+                val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) {
+                    runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
+                        ?: repository.getDocumentByIdDirect(docId)
+                } else null
+                val (transcription, docFallbackImg) = resolveRealDocumentContext(targetDoc)
+                if (streamingResponse?.let {
+                        it.startsWith("Lecture") || it.startsWith("Téléchargement") || it.startsWith("Analyse")
+                    } == true
+                ) {
+                    streamingResponse = ""
                 }
 
                 val effectiveQuery = q.ifBlank { questionToSave }
@@ -634,7 +708,7 @@ fun AiAssistantScreen(
                         activeSubject = targetDoc?.subject ?: activeDocument?.subject,
                         activePageContent = transcription,
                         languageCode = currentLang,
-                        imageBase64 = sentImageBase64,
+                        imageBase64 = sentImageBase64 ?: docFallbackImg,
                         availableDocumentsContext = catalogContext,
                         availableAstucesContext = astucesContext
                     ).collect { token ->
@@ -4143,3 +4217,35 @@ private fun decodeAssistantImageForVision(
         null
     }
 }
+
+internal fun parseSamplePagesTextForTutor(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    if (!trimmed.startsWith("[")) return trimmed
+    return try {
+        val arr = org.json.JSONArray(trimmed)
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i) ?: continue
+            val text = when (item) {
+                is org.json.JSONObject -> {
+                    item.optString("textBody")
+                        .ifBlank { item.optString("content") }
+                        .ifBlank { item.optString("text") }
+                        .trim()
+                }
+                is String -> item.trim()
+                else -> ""
+            }
+            if (text.isNotBlank()) {
+                val pageLabel = (item as? org.json.JSONObject)?.optInt("pageNumber", i + 1) ?: (i + 1)
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append("[Page ").append(pageLabel).append("]\n").append(text)
+            }
+        }
+        sb.toString().trim()
+    } catch (_: Throwable) {
+        ""
+    }
+}
+
