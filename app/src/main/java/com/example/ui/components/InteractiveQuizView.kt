@@ -12,7 +12,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -38,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -59,14 +59,18 @@ fun InteractiveQuizView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
+    // Match the app's actual active theme instead of the device system theme
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     val successColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
     val successContainer = if (isDark) Color(0xFF0F2D1C) else Color(0xFFDCFCE7)
-    val errorColor = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+    val onSuccessContainer = if (isDark) Color(0xFFECFDF5) else Color(0xFF052E16)
+    val errorColor = if (isDark) Color(0xFFF87171) else Color(0xFFB91C1C)
     val errorContainer = if (isDark) Color(0xFF3A1616) else Color(0xFFFEE2E2)
-    val amberColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val onErrorContainer = if (isDark) Color(0xFFFEF2F2) else Color(0xFF450A0A)
+    val amberColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
     val amberContainer = if (isDark) Color(0xFF35270B) else Color(0xFFFEF3C7)
+    val onBadgeAccent = if (isDark) Color(0xFF0F172A) else Color.White
 
     if (questions.isEmpty()) {
         Card(
@@ -328,8 +332,14 @@ fun InteractiveQuizView(
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                     val badgeFg = when {
-                        (hasAnswered && (isCorrect || isSelected)) || isSelected -> Color.White
+                        hasAnswered && (isCorrect || isSelected) -> onBadgeAccent
+                        isSelected -> MaterialTheme.colorScheme.onPrimary
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val optionTextColor = when {
+                        hasAnswered && isCorrect -> onSuccessContainer
+                        hasAnswered && isSelected && !isCorrect -> onErrorContainer
+                        else -> MaterialTheme.colorScheme.onSurface
                     }
 
                     Surface(
@@ -365,14 +375,14 @@ fun InteractiveQuizView(
                                     Icon(
                                         imageVector = Icons.Default.Check,
                                         contentDescription = "Bonne réponse",
-                                        tint = Color.White,
+                                        tint = onBadgeAccent,
                                         modifier = Modifier.size(17.dp)
                                     )
                                 } else if (hasAnswered && isSelected && !isCorrect) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Mauvaise réponse",
-                                        tint = Color.White,
+                                        tint = onBadgeAccent,
                                         modifier = Modifier.size(17.dp)
                                     )
                                 } else {
@@ -390,7 +400,7 @@ fun InteractiveQuizView(
                                     fontWeight = if (isSelected || (hasAnswered && isCorrect)) FontWeight.SemiBold else FontWeight.Normal,
                                     lineHeight = 20.sp
                                 ),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = optionTextColor,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -437,7 +447,7 @@ fun InteractiveQuizView(
                                 Text(
                                     text = currentQuestion.explanation,
                                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = if (isCorrect) onSuccessContainer else onErrorContainer
                                 )
                             }
                         }
@@ -783,7 +793,7 @@ fun InteractiveQuizView(
                                         Text(
                                             text = q.explanation,
                                             fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             lineHeight = 17.sp
                                         )
                                     }
