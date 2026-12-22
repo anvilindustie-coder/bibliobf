@@ -1252,7 +1252,7 @@ fun DocumentDetailScreen(
                     onDeleteComment = { comment ->
                         coroutineScope.launch {
                             try {
-                                repository.deleteDocumentComment(comment.id)
+                                repository.deleteDocumentComment(comment.id, comment.userId)
                                 snackbarHostState.showSnackbar("Commentaire supprimé")
                             } catch (_: Exception) {}
                         }

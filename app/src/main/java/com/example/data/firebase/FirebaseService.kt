@@ -1879,21 +1879,11 @@ class FirebaseService(private val context: Context) {
         if (!clean.contains("@")) {
             val restExact = runRestUsersNameQuery("fullName", clean, lightweightProjection = false, restoreProgressToLocal = true)
             if (!restExact.isNullOrEmpty()) return@withContext restExact.first()
-
-            // Accent/order-insensitive fallback via lightweight scan + full doc hydration
-            val fuzzyOutcome = runRestAllUsersProjectionQuery()
-            if (fuzzyOutcome is RestUsersOutcome.Success) {
-                val matched = fuzzyOutcome.users
-                    .mapNotNull { u ->
-                        val score = matchScoreFlexibleName(u.fullName, clean, allowSubstring = true)
-                        if (score > 0) score to u else null
-                    }
-                    .sortedByDescending { it.first }
-                    .firstOrNull()
-                    ?.second
-                if (matched != null) {
-                    return@withContext runRestFetchUserById(matched.id, restoreProgressToLocal = true) ?: matched
-                }
+            val tokens = clean.lowercase().split(" ").filter { it.isNotBlank() }
+            if (tokens.size >= 2) {
+                val reversed = tokens.reversed().joinToString(" ")
+                val restRev = runRestUsersNameQuery("fullNameLower", reversed, lightweightProjection = false, restoreProgressToLocal = true)
+                if (!restRev.isNullOrEmpty()) return@withContext restRev.first()
             }
         }
 
@@ -2173,7 +2163,7 @@ class FirebaseService(private val context: Context) {
     private fun runRestAllUsersProjectionQuery(
         lightweightProjection: Boolean = true,
         restoreProgressToLocal: Boolean = false,
-        limit: Int = 5000
+        limit: Int = 500
     ): RestUsersOutcome {
         val cfg = resolveFirestoreRestConfig() ?: return RestUsersOutcome.NetworkError
         val (projectId, apiKey, dbId) = cfg
@@ -2277,34 +2267,9 @@ class FirebaseService(private val context: Context) {
                     return@withContext Result.success(prioritized)
                 }
 
-                if (!clean.contains("@")) {
-                    // Full paginated accent/order/fuzzy scan across all users in Firestore
-                    val scanOutcome = runRestAllUsersProjectionQuery(lightweightProjection = true, restoreProgressToLocal = false)
-                    if (scanOutcome is RestUsersOutcome.Success) {
-                        val scored = scanOutcome.users.mapNotNull { u ->
-                            val score = matchScoreFlexibleName(u.fullName, clean, allowSubstring = allowFuzzyMatch)
-                            if (score > 0) score to u else null
-                        }.sortedWith(
-                            compareByDescending<Pair<Int, UserEntity>> { it.first }
-                                .thenByDescending { if (it.second.secretQuestion.isNotBlank() && it.second.secretAnswerHash.isNotBlank()) 1 else 0 }
-                        )
-                        val bestExactOrReordered = scored.filter { it.first >= 2 }.map { it.second }
-                        if (bestExactOrReordered.isNotEmpty()) {
-                            return@withContext Result.success(bestExactOrReordered)
-                        }
-                        if (allowFuzzyMatch) {
-                            val fuzzyMatches = scored.filter { it.first == 1 }.map { it.second }
-                            if (fuzzyMatches.isNotEmpty()) {
-                                return@withContext Result.success(fuzzyMatches)
-                            }
-                        }
-                        return@withContext Result.success(emptyList())
-                    } else {
-                        lastRestFailure = scanOutcome
-                    }
-                } else {
-                    return@withContext Result.success(emptyList())
-                }
+                // Quota-safe guard: never scan all 5,000 Firestore user docs per login attempt.
+                // Accent/order-insensitive matching is handled natively via SQL indexes in Cloudflare D1.
+                return@withContext Result.success(emptyList())
             }
             is RestUsersOutcome.HttpError, is RestUsersOutcome.NetworkError -> {
                 lastRestFailure = primaryOutcome
@@ -2512,6 +2477,19 @@ class FirebaseService(private val context: Context) {
             val cleanDocId = sanitizeFirestoreId(docId)
             val sessionId = sanitizeFirestoreId("${cleanUserId}_$cleanDocId", maxLen = 160)
             val now = System.currentTimeMillis()
+            // Primary: Cloudflare D1
+            if (com.example.data.remote.CloudflareD1AuthClient.recordReadingSession(
+                    id = sessionId,
+                    userId = cleanUserId,
+                    docId = cleanDocId,
+                    pageNumber = pageNumber,
+                    totalPages = totalPages,
+                    durationSeconds = durationSeconds,
+                    updatedAt = now
+                )
+            ) {
+                return@withContext true
+            }
             val payload = hashMapOf<String, Any?>(
                 "id" to sessionId,
                 "userId" to cleanUserId,
@@ -2570,15 +2548,33 @@ class FirebaseService(private val context: Context) {
             val cleanMessage = message.trim().ifBlank { cleanTitle }.take(2000)
             val cleanCategory = category.trim().ifBlank { "SYSTEM" }.take(80)
             val now = System.currentTimeMillis()
+            val cleanGrade = targetGrade?.trim()?.takeIf { it.isNotBlank() }?.take(80)
+            val cleanTargetUser = targetUserId?.trim()?.takeIf { it.isNotBlank() }?.take(160)
+            val cleanTargetDoc = targetDocId?.trim()?.takeIf { it.isNotBlank() }?.take(160)
+            // Primary: Cloudflare D1
+            if (com.example.data.remote.CloudflareD1AuthClient.broadcastNotification(
+                    id = notifId,
+                    targetType = cleanType,
+                    targetGrade = cleanGrade,
+                    targetUserId = cleanTargetUser,
+                    title = cleanTitle,
+                    message = cleanMessage,
+                    category = cleanCategory,
+                    targetDocId = cleanTargetDoc,
+                    createdAt = now
+                )
+            ) {
+                return@withContext true
+            }
             val payload = hashMapOf<String, Any?>(
                 "id" to notifId,
                 "targetType" to cleanType,
-                "targetGrade" to targetGrade?.trim()?.takeIf { it.isNotBlank() }?.take(80),
-                "targetUserId" to targetUserId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+                "targetGrade" to cleanGrade,
+                "targetUserId" to cleanTargetUser,
                 "title" to cleanTitle,
                 "message" to cleanMessage,
                 "category" to cleanCategory,
-                "targetDocId" to targetDocId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+                "targetDocId" to cleanTargetDoc,
                 "createdAt" to now
             )
             val cfg = resolveFirestoreRestConfig()
@@ -2688,6 +2684,10 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchBroadcastNotifications(userGrade: String?, userId: String?): List<JSONObject> = withContext(Dispatchers.IO) {
+        // Primary: Cloudflare D1 (zero Firestore quota)
+        com.example.data.remote.CloudflareD1AuthClient.fetchNotifications(userGrade, userId)
+            ?.let { return@withContext it }
+
         if (isNotificationsQuotaBackedOff()) {
             Log.w(TAG, "Skipping Firestore broadcast notifications read (active 429 quota backoff)")
             return@withContext emptyList()
@@ -2757,17 +2757,23 @@ class FirebaseService(private val context: Context) {
         val db = firestore ?: return null
         return try {
             val cutoff = System.currentTimeMillis() - (2L * 24L * 3600L * 1000L)
-            db.collection(COLLECTION_NOTIFICATIONS)
+            var reg: ListenerRegistration? = null
+            reg = db.collection(COLLECTION_NOTIFICATIONS)
                 .whereGreaterThanOrEqualTo("createdAt", cutoff)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        Log.w(TAG, "Realtime notification listener error: ${error.message}")
+                        Log.w(TAG, "Realtime notification listener detached after error: ${error.message}")
+                        if (isQuotaExceededResponse(0, error.message)) {
+                            markNotificationsQuotaExceeded()
+                        }
+                        runCatching { reg?.remove() }
                         return@addSnapshotListener
                     }
                     if (snapshot != null && !snapshot.isEmpty) {
                         onChange()
                     }
                 }
+            reg
         } catch (e: Throwable) {
             Log.w(TAG, "Could not attach Firestore notification listener: ${e.message}")
             null
@@ -2835,6 +2841,10 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchDocumentComments(docId: String): List<DocumentCommentEntity> = withContext(Dispatchers.IO) {
+        // Primary: Cloudflare D1
+        com.example.data.remote.CloudflareD1AuthClient.fetchComments(docId)
+            ?.let { return@withContext it }
+
         fetchDocumentCommentsViaRest(docId)?.let { return@withContext it }
 
         val db = firestore ?: return@withContext emptyList()
@@ -2871,16 +2881,38 @@ class FirebaseService(private val context: Context) {
         if (cleanText.isBlank()) return@withContext false
         try {
             val cleanId = sanitizeFirestoreId(comment.id)
+            val cleanDocId = sanitizeFirestoreId(comment.docId)
+            val cleanUserId = sanitizeFirestoreId(comment.userId)
+            val cleanUserName = comment.userName.trim().ifBlank { "Élève" }.take(200)
+            val cleanGrade = comment.userGrade.take(80)
+            val cleanParent = comment.parentId?.trim()?.takeIf { it.isNotBlank() }?.take(160)
+            val cleanReplyTo = comment.replyToUserName?.trim()?.takeIf { it.isNotBlank() }?.take(200)
+            val createdAt = comment.createdAtMillis.coerceAtLeast(0L)
+            val normalizedComment = comment.copy(
+                id = cleanId,
+                docId = cleanDocId,
+                userId = cleanUserId,
+                userName = cleanUserName,
+                userGrade = cleanGrade,
+                text = cleanText,
+                parentId = cleanParent,
+                replyToUserName = cleanReplyTo,
+                createdAtMillis = createdAt
+            )
+            // Primary: Cloudflare D1
+            if (com.example.data.remote.CloudflareD1AuthClient.postComment(normalizedComment)) {
+                return@withContext true
+            }
             val payload = hashMapOf<String, Any?>(
                 "id" to cleanId,
-                "docId" to sanitizeFirestoreId(comment.docId),
-                "userId" to sanitizeFirestoreId(comment.userId),
-                "userName" to comment.userName.trim().ifBlank { "Élève" }.take(200),
-                "userGrade" to comment.userGrade.take(80),
+                "docId" to cleanDocId,
+                "userId" to cleanUserId,
+                "userName" to cleanUserName,
+                "userGrade" to cleanGrade,
                 "text" to cleanText,
-                "parentId" to comment.parentId?.trim()?.takeIf { it.isNotBlank() }?.take(160),
-                "replyToUserName" to comment.replyToUserName?.trim()?.takeIf { it.isNotBlank() }?.take(200),
-                "createdAtMillis" to comment.createdAtMillis.coerceAtLeast(0L)
+                "parentId" to cleanParent,
+                "replyToUserName" to cleanReplyTo,
+                "createdAtMillis" to createdAt
             )
             val cfg = resolveFirestoreRestConfig()
             if (cfg != null) {
@@ -2909,8 +2941,12 @@ class FirebaseService(private val context: Context) {
         }
     }
 
-    suspend fun deleteDocumentComment(commentId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteDocumentComment(commentId: String, requesterUserId: String? = null): Boolean = withContext(Dispatchers.IO) {
         val cleanId = sanitizeFirestoreId(commentId)
+        // Primary: Cloudflare D1
+        if (com.example.data.remote.CloudflareD1AuthClient.deleteComment(cleanId, requesterUserId)) {
+            return@withContext true
+        }
         val cfg = resolveFirestoreRestConfig()
         if (cfg != null) {
             val (projectId, apiKey, dbId) = cfg
@@ -2945,6 +2981,44 @@ class FirebaseService(private val context: Context) {
             val now = System.currentTimeMillis()
             var existingOccurrences = 0
             var existingCreatedAt = report.createdAt.takeIf { it > 0L } ?: now
+            val normCategoryEarly = report.category.trim().uppercase().let {
+                if (it in com.example.util.AppErrorReporter.ALLOWED_CATEGORIES) it else "NETWORK"
+            }
+            val safeTitle = com.example.util.AppErrorReporter.sanitizeSensitiveText(report.title).ifBlank { "Anomalie" }.take(240)
+            val safeDetails = com.example.util.AppErrorReporter.sanitizeSensitiveText(report.details).take(7500)
+            val safeDocId = report.docId.trim().take(150)
+            val safeDocTitle = com.example.util.AppErrorReporter.sanitizeSensitiveText(report.docTitle).take(280)
+            val safeScreen = com.example.util.AppErrorReporter.sanitizeSensitiveText(report.screen).take(110)
+            val safeAppVer = report.appVersion.trim().take(55)
+            val safeBrand = com.example.util.AppErrorReporter.sanitizeSensitiveText(report.deviceBrand).take(60)
+            val safeDevice = report.deviceModel.trim().take(110)
+            val safeAndroid = report.androidVersion.trim().take(38)
+            val safeUserId = report.userId.trim().take(120)
+            val safeUserName = com.example.util.AppErrorReporter.sanitizeSensitiveText(report.userName).take(120)
+            val safeGrade = report.userGrade.trim().take(75)
+
+            // Primary: Cloudflare D1 (atomic server-side occurrences increment)
+            if (com.example.data.remote.CloudflareD1AuthClient.reportAppError(
+                    id = cleanId,
+                    category = normCategoryEarly,
+                    title = safeTitle,
+                    details = safeDetails,
+                    docId = safeDocId,
+                    docTitle = safeDocTitle,
+                    screen = safeScreen,
+                    appVersion = safeAppVer,
+                    deviceModel = safeDevice,
+                    androidVersion = safeAndroid,
+                    userGrade = safeGrade,
+                    occurrences = report.occurrences.coerceAtLeast(1),
+                    createdAt = existingCreatedAt,
+                    deviceBrand = safeBrand,
+                    userId = safeUserId,
+                    userName = safeUserName
+                )
+            ) {
+                return@withContext true
+            }
 
             val cfg = resolveFirestoreRestConfig()
             if (cfg != null) {
@@ -2974,10 +3048,13 @@ class FirebaseService(private val context: Context) {
                 "docId" to report.docId.trim().take(150),
                 "docTitle" to com.example.util.AppErrorReporter.sanitizeSensitiveText(report.docTitle).take(280),
                 "screen" to com.example.util.AppErrorReporter.sanitizeSensitiveText(report.screen).take(110),
-                "appVersion" to report.appVersion.trim().take(55),
-                "deviceModel" to report.deviceModel.trim().take(110),
-                "androidVersion" to report.androidVersion.trim().take(38),
-                "userGrade" to report.userGrade.trim().take(75),
+                "appVersion" to safeAppVer,
+                "deviceBrand" to safeBrand,
+                "deviceModel" to safeDevice,
+                "androidVersion" to safeAndroid,
+                "userId" to safeUserId,
+                "userName" to safeUserName,
+                "userGrade" to safeGrade,
                 "status" to "OPEN",
                 "occurrences" to finalOccurrences,
                 "createdAt" to existingCreatedAt.coerceAtLeast(0L),
@@ -3012,6 +3089,10 @@ class FirebaseService(private val context: Context) {
     }
 
     suspend fun fetchAppErrors(limit: Int = 120): List<com.example.util.AppErrorReport> = withContext(Dispatchers.IO) {
+        // Primary: Cloudflare D1
+        com.example.data.remote.CloudflareD1AuthClient.fetchAppErrors(limit)
+            ?.let { return@withContext it }
+
         val cfg = resolveFirestoreRestConfig()
         if (cfg != null) {
             try {
@@ -3054,8 +3135,11 @@ class FirebaseService(private val context: Context) {
                                 docTitle = str("docTitle"),
                                 screen = str("screen"),
                                 appVersion = str("appVersion"),
+                                deviceBrand = str("deviceBrand"),
                                 deviceModel = str("deviceModel"),
                                 androidVersion = str("androidVersion"),
+                                userId = str("userId"),
+                                userName = str("userName"),
                                 userGrade = str("userGrade"),
                                 status = str("status").ifBlank { "OPEN" },
                                 occurrences = intV("occurrences", 1),
@@ -3092,8 +3176,11 @@ class FirebaseService(private val context: Context) {
                     docTitle = doc.getString("docTitle") ?: "",
                     screen = doc.getString("screen") ?: "",
                     appVersion = doc.getString("appVersion") ?: "",
+                    deviceBrand = doc.getString("deviceBrand") ?: "",
                     deviceModel = doc.getString("deviceModel") ?: "",
                     androidVersion = doc.getString("androidVersion") ?: "",
+                    userId = doc.getString("userId") ?: "",
+                    userName = doc.getString("userName") ?: "",
                     userGrade = doc.getString("userGrade") ?: "",
                     status = doc.getString("status") ?: "OPEN",
                     occurrences = (doc.get("occurrences") as? Number)?.toInt() ?: 1,
@@ -3111,6 +3198,10 @@ class FirebaseService(private val context: Context) {
         val cleanId = sanitizeFirestoreId(errorId)
         val status = if (newStatus.equals("RESOLVED", ignoreCase = true)) "RESOLVED" else "OPEN"
         val now = System.currentTimeMillis()
+        // Primary: Cloudflare D1
+        if (com.example.data.remote.CloudflareD1AuthClient.updateAppErrorStatus(cleanId, status)) {
+            return@withContext true
+        }
         val cfg = resolveFirestoreRestConfig()
         if (cfg != null) {
             val (projectId, apiKey, dbId) = cfg
@@ -3140,6 +3231,10 @@ class FirebaseService(private val context: Context) {
 
     suspend fun deleteAppError(errorId: String): Boolean = withContext(Dispatchers.IO) {
         val cleanId = sanitizeFirestoreId(errorId)
+        // Primary: Cloudflare D1
+        if (com.example.data.remote.CloudflareD1AuthClient.deleteAppError(cleanId)) {
+            return@withContext true
+        }
         val cfg = resolveFirestoreRestConfig()
         if (cfg != null) {
             val (projectId, apiKey, dbId) = cfg

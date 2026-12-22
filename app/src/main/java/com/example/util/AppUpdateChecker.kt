@@ -58,6 +58,9 @@ object AppUpdateChecker {
     private var realtimeListener: ListenerRegistration? = null
 
     @Volatile
+    private var d1AuthoritativeActive: Boolean = false
+
+    @Volatile
     private var lastCheckAttemptMs: Long = 0L
 
     private val restClient by lazy {
@@ -168,6 +171,49 @@ object AppUpdateChecker {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun fetchViaD1(context: Context, forceIgnoreEtag: Boolean = false): AppUpdateInfo? {
+        val meta = runCatching {
+            com.example.data.remote.CloudflareD1AuthClient.fetchAppMeta(
+                metaKey = DOCUMENT_VERSION,
+                forceIgnoreEtag = forceIgnoreEtag
+            )
+        }.getOrNull() ?: return null
+
+        d1AuthoritativeActive = true
+        runCatching { realtimeListener?.remove() }
+        realtimeListener = null
+
+        if (meta.notModified) {
+            return _liveUpdateInfo.value ?: AppUpdateInfo(
+                hasUpdate = false,
+                latestVersionCode = BuildConfig.VERSION_CODE,
+                latestVersionName = BuildConfig.VERSION_NAME,
+                releaseNotes = "",
+                playStoreUrl = "https://play.google.com/store/apps/details?id=${context.packageName}"
+            )
+        }
+
+        val data = meta.data
+        val remoteCode = data.optInt("latestVersionCode", -1)
+        if (remoteCode <= 0) return null
+        val remoteName = data.optString("latestVersionName").trim()
+            .takeIf { it.isNotBlank() } ?: "1.0.$remoteCode"
+        val notes = data.optString("releaseNotes").trim()
+            .takeIf { it.isNotBlank() } ?: "Nouvelles améliorations et corrections."
+        val url = data.optString("playStoreUrl").trim()
+            .takeIf { it.isNotBlank() } ?: "https://play.google.com/store/apps/details?id=${context.packageName}"
+        val updatedAt = data.optLong("updatedAt", meta.updatedAt)
+
+        return AppUpdateInfo(
+            hasUpdate = remoteCode > BuildConfig.VERSION_CODE,
+            latestVersionCode = remoteCode,
+            latestVersionName = remoteName,
+            releaseNotes = notes,
+            playStoreUrl = url,
+            updatedAtMillis = updatedAt
+        )
     }
 
     private fun fetchViaRest(context: Context): AppUpdateInfo? {
@@ -281,13 +327,19 @@ object AppUpdateChecker {
     }
 
     fun startRealtimeListener(context: Context) {
+        if (d1AuthoritativeActive) return
         if (realtimeListener != null) return
         val appCtx = context.applicationContext ?: context
         runCatching {
             val db = resolveFirestore(appCtx) ?: return
             realtimeListener = db.collection(COLLECTION_META).document(DOCUMENT_VERSION)
                 .addSnapshotListener { snapshot, error ->
-                    if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                    if (error != null) {
+                        runCatching { realtimeListener?.remove() }
+                        realtimeListener = null
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
                     // Ignore stale local-only cache emits on startup; wait for server-synced or live update
                     if (snapshot.metadata.isFromCache) return@addSnapshotListener
                     val remoteCode = (snapshot.get("latestVersionCode") as? Number)?.toInt() ?: return@addSnapshotListener
@@ -317,12 +369,13 @@ object AppUpdateChecker {
 
     suspend fun fetchPublishedVersionStatus(context: Context): AppUpdateInfo? = withContext(Dispatchers.IO) {
         if (!NetworkHelper.isOnline(context)) return@withContext null
+        val d1Info = fetchViaD1(context, forceIgnoreEtag = true)
+        if (d1AuthoritativeActive) return@withContext d1Info
         fetchViaRest(context) ?: fetchViaSdkServer(context)
     }
 
     suspend fun checkForUpdate(context: Context, forceNetwork: Boolean = false): AppUpdateInfo = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext ?: context
-        startRealtimeListener(appCtx)
         val defaultUrl = "https://play.google.com/store/apps/details?id=${appCtx.packageName}"
         val defaultInfo = AppUpdateInfo(
             hasUpdate = false,
@@ -339,8 +392,18 @@ object AppUpdateChecker {
         }
         lastCheckAttemptMs = now
 
-        // Prefer direct Firestore REST first (never serves stale SQLite cache and avoids VPN/gRPC hangs),
-        // then fall back to Firestore SDK with Source.SERVER.
+        // 1. Primary: Cloudflare D1 (/meta/app_version) — zero Firestore quota
+        val d1Resolved = fetchViaD1(appCtx, forceIgnoreEtag = forceNetwork)
+        if (d1AuthoritativeActive) {
+            return@withContext if (d1Resolved != null && d1Resolved.latestVersionCode > 0) {
+                evaluateAndPublish(appCtx, d1Resolved)
+            } else {
+                defaultInfo
+            }
+        }
+
+        // 2. Fallback: Firestore listener + REST/SDK while D1 Worker isn't deployed yet
+        startRealtimeListener(appCtx)
         val resolved = fetchViaRest(appCtx) ?: fetchViaSdkServer(appCtx) ?: return@withContext defaultInfo
         evaluateAndPublish(appCtx, resolved)
     }
@@ -399,7 +462,43 @@ object AppUpdateChecker {
         val playUrl = "https://play.google.com/store/apps/details?id=${context.packageName}"
         val now = System.currentTimeMillis()
 
-        // 1. Direct REST PATCH first so success guarantees immediate server commit (no local offline queue illusion)
+        // 0. Primary: Cloudflare D1 (/meta/app_version) — instant edge cache purge, zero Firestore quota
+        val d1Payload = JSONObject()
+            .put("latestVersionCode", latestVersionCode)
+            .put("latestVersionName", cleanName)
+            .put("releaseNotes", cleanNotes)
+            .put("playStoreUrl", playUrl)
+            .put("updatedAt", now)
+        val d1Result = runCatching {
+            com.example.data.remote.CloudflareD1AuthClient.publishAppMeta(DOCUMENT_VERSION, d1Payload)
+        }.getOrNull()
+        if (d1Result != null && d1Result.isSuccess) {
+            d1AuthoritativeActive = true
+            runCatching { realtimeListener?.remove() }
+            realtimeListener = null
+            // Best-effort mirror to Firestore without blocking success
+            runCatching {
+                val db = resolveFirestore(context)
+                if (db != null) {
+                    withTimeoutOrNull(4_000L) {
+                        db.collection(COLLECTION_META).document(DOCUMENT_VERSION)
+                            .set(
+                                mapOf(
+                                    "latestVersionCode" to latestVersionCode,
+                                    "latestVersionName" to cleanName,
+                                    "releaseNotes" to cleanNotes,
+                                    "playStoreUrl" to playUrl,
+                                    "updatedAt" to now
+                                ),
+                                SetOptions.merge()
+                            ).await()
+                    }
+                }
+            }
+            return@withContext Result.success(Unit)
+        }
+
+        // 1. Direct REST PATCH fallback so success guarantees immediate server commit
         var restServerError: String? = null
         val cfg = resolveRestConfig(context)
         if (cfg != null) {

@@ -58,6 +58,7 @@ jobs:
           check_secret "GEMINI_API_KEY" "${GEMINI_API_KEY:-}" "false"
           check_secret "GITHUB_UPLOAD_RELAY_URL" "${GITHUB_UPLOAD_RELAY_URL:-}" "false"
           check_secret "GITHUB_API_CONFIG_URL" "${GITHUB_API_CONFIG_URL:-}" "false"
+          check_secret "ADMIN_SYNC_KEY" "${ADMIN_SYNC_KEY:-}" "false"
           check_secret "GOOGLE_SERVICES_JSON" "${GOOGLE_SERVICES_JSON:-}" "false"
 
           if [ "$MISSING" -ne 0 ]; then
@@ -73,6 +74,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
           GITHUB_API_CONFIG_URL: ${{ secrets.GITHUB_API_CONFIG_URL }}
+          ADMIN_SYNC_KEY: ${{ secrets.ADMIN_SYNC_KEY }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
 
       - name: Verifier le fichier Release Key
@@ -142,6 +144,9 @@ jobs:
             printf 'GITHUB_UPLOAD_RELAY_URL=%s\n' "$RELAY_URL"
             API_CFG_URL="${GITHUB_API_CONFIG_URL:-https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/api-keys.json}"
             printf 'GITHUB_API_CONFIG_URL=%s\n' "$API_CFG_URL"
+            if [ -n "${ADMIN_SYNC_KEY:-}" ]; then
+              printf 'ADMIN_SYNC_KEY=%s\n' "$ADMIN_SYNC_KEY"
+            fi
           } > .env
           echo "[OK] .env prepare pour le build release."
         env:
@@ -149,6 +154,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
           GITHUB_API_CONFIG_URL: ${{ secrets.GITHUB_API_CONFIG_URL }}
+          ADMIN_SYNC_KEY: ${{ secrets.ADMIN_SYNC_KEY }}
 
       - name: Générer l'AAB et l'APK signés
         run: |
@@ -163,6 +169,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_UPLOAD_RELAY_URL: ${{ secrets.GITHUB_UPLOAD_RELAY_URL }}
           GITHUB_API_CONFIG_URL: ${{ secrets.GITHUB_API_CONFIG_URL || format('https://raw.githubusercontent.com/{0}/main/api-keys.json', github.repository) }}
+          ADMIN_SYNC_KEY: ${{ secrets.ADMIN_SYNC_KEY }}
 
       - name: Publier l'AAB et l'APK
         uses: actions/upload-artifact@v6

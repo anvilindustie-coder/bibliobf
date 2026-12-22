@@ -1199,7 +1199,7 @@ Règles essentielles :
             }
         }
 
-        // Phase 2 (deep fallback): try remaining alternate endpoints/models for keys not already rejected or rate-limited
+        // Phase 2a (deep fallback): try remaining alternate endpoints/models for keys not rejected or rate-limited
         for (apiKey in keys) {
             if (apiKey in rejectedKeys || apiKey in rateLimitedKeys) continue
             val baseUrls = resolveBaseUrlOrderForKey(effectiveCtx, apiKey)
@@ -1234,7 +1234,23 @@ Règles essentielles :
                 RemoteApiKeyManager.markKeyFailed(effectiveCtx, apiKey, 403)
             }
         }
-        return lastError ?: IllegalStateException("Aucune clé IA n'a répondu.")
+
+        // Phase 2b (separate-model quota fallback): a 429 on one model (e.g. flash) does not mean flash-lite is exhausted
+        for (apiKey in keys) {
+            if (apiKey in rejectedKeys || apiKey !in rateLimitedKeys) continue
+            val baseUrls = resolveBaseUrlOrderForKey(effectiveCtx, apiKey)
+            val models = resolveModelOrderForKey(apiKey, effectiveCtx)
+            for (baseUrl in baseUrls) {
+                for (modelName in models) {
+                    val triple = Triple(apiKey, baseUrl, modelName)
+                    if (!attemptedPairs.add(triple)) continue
+                    val (ok, action) = runSingleAttempt(apiKey, baseUrl, modelName, timeoutMs)
+                    if (ok) return null
+                    if (action == "next_base") break
+                }
+            }
+        }
+        return lastError ?: IllegalStateException("Aucune réponse disponible pour le moment.")
     }
 
     /**
@@ -1492,9 +1508,32 @@ Règles essentielles :
         return false
     }
 
-    internal suspend fun formatAiErrorMessage(t: Throwable, languageCode: String = "fr"): String {
-        if (t is AiServiceException) return t.userFriendlyMessage
+    fun sanitizeUserFacingError(raw: String?, languageCode: String = "fr"): String {
+        val text = raw.orEmpty().trim()
         val lang = languageCode.trim().lowercase()
+        val fallback = when (lang) {
+            "en" -> "Service temporarily unavailable. Please try again in a moment."
+            "ar" -> "الخدمة غير متاحة مؤقتاً. يرجى المحاولة مرة أخرى بعد لحظات."
+            else -> "Le service est momentanément indisponible. Réessaie dans quelques instants."
+        }
+        if (text.isBlank()) return fallback
+        val low = text.lowercase()
+        val leaksInternal = Regex("""\b(?:400|401|403|404|408|429|500|502|503|504)\b""").containsMatchIn(low) ||
+            listOf(
+                "http", "api key", "clé api", "cle api", "clé active", "cle active",
+                "gemini", "vertex", "aiza", "aq.", "resource_exhausted", "resource exhausted",
+                "quota", "rate limit", "too many requests", "invalid argument",
+                "json", "exception", "stacktrace", "firestore", "firebase", "app check",
+                "d1 ", "worker", "cloudflare", "api-keys.json", "beaucoup d'élèves", "révisent en même temps"
+            ).any { it in low }
+        return if (leaksInternal) fallback else text
+    }
+
+    internal suspend fun formatAiErrorMessage(t: Throwable, languageCode: String = "fr"): String {
+        val lang = languageCode.trim().lowercase()
+        if (t is AiServiceException) {
+            return sanitizeUserFacingError(t.userFriendlyMessage, lang)
+        }
         val msgLower = t.message.orEmpty().lowercase()
         val effectiveCtx = context ?: appContext
 
@@ -1547,9 +1586,9 @@ Règles essentielles :
                 else -> "**Temps d'attente dépassé**\n\nLa réponse a mis trop de temps sur ce réseau. Réessaie dans un instant."
             }
             isQuotaOrDemand -> when (lang) {
-                "en" -> "**High demand right now**\n\nMany students are using the assistant at the same time. Please retry in a few seconds!"
-                "ar" -> "**ضغط مؤقت على الخدمة**\n\nحاول مرة أخرى بعد بضع ثوانٍ."
-                else -> "**Forte affluence en ce moment**\n\nBeaucoup d'élèves révisent en même temps. Réessaie dans quelques secondes."
+                "en" -> "**Service temporarily busy**\n\nThe response could not be generated right now. Please try again in a few seconds."
+                "ar" -> "**الخدمة بطيئة مؤقتاً**\n\nتعذر إنشاء الرد حالياً. حاول مرة أخرى بعد بضع ثوانٍ."
+                else -> "**Service momentanément ralenti**\n\nLa réponse n'a pas pu être générée pour le moment. Réessaie dans quelques secondes."
             }
             reallyOffline -> when (lang) {
                 "en" -> "**Internet connection required**\n\nCheck your Wi-Fi or mobile data and try again."
@@ -1557,9 +1596,9 @@ Règles essentielles :
                 else -> "**Connexion Internet requise**\n\nVérifie ton Wi-Fi ou tes données mobiles puis réessaie."
             }
             isNoAdminKey -> when (lang) {
-                "en" -> "**Service not configured**\n\nNo active API key is currently available from administration. Contact the administrator."
-                "ar" -> "**الخدمة غير مهيأة حالياً**\n\nلا يوجد مفتاح نشط حالياً. يرجى التواصل مع المسؤول."
-                else -> "**Service IA non configuré**\n\nAucune clé active n'est disponible côté administration pour le moment. Contacte l'administrateur."
+                "en" -> "**Assistant temporarily unavailable**\n\nConfiguration is being updated by the administrator. Please try again later."
+                "ar" -> "**المساعد غير متاح مؤقتاً**\n\nيتم تحديث الإعدادات من قبل المسؤول. يرجى المحاولة لاحقاً."
+                else -> "**Assistant momentanément indisponible**\n\nLa configuration est en cours de mise à jour par l'administrateur. Réessaie un peu plus tard."
             }
             else -> when (lang) {
                 "en" -> "**Service temporarily unavailable**\n\nPlease try again in a moment."

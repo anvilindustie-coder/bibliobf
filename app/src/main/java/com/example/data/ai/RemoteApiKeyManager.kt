@@ -101,6 +101,9 @@ object RemoteApiKeyManager {
     @Volatile
     private var aiConfigListener: ListenerRegistration? = null
 
+    @Volatile
+    private var d1AuthoritativeActive: Boolean = false
+
     private val _configVersionFlow = MutableStateFlow(0L)
     val configVersionFlow: StateFlow<Long> = _configVersionFlow.asStateFlow()
 
@@ -845,28 +848,58 @@ object RemoteApiKeyManager {
     private suspend fun syncCloudAiStatsInternal(context: Context) {
         statsSyncMutex.withLock {
             if (!NetworkHelper.isOnline(context)) return
-            val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(context) ?: return
-            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_AI_STATS?key=$apiKey"
 
-            val cloudSnapshot = runCatching {
-                val raw = fetchUrlText(endpoint) ?: return@runCatching null
-                val fields = JSONObject(raw).optJSONObject("fields") ?: return@runCatching null
-                val totalReq = fields.optJSONObject("totalRequests")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val totalOk = fields.optJSONObject("totalSuccesses")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val total429 = fields.optJSONObject("totalQuota429s")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val totalErr = fields.optJSONObject("totalErrors")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val updated = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val perKeyJson = fields.optJSONObject("keyMetricsJson")?.optString("stringValue").orEmpty()
-                val wrapper = JSONObject().apply {
-                    put("totalRequests", totalReq)
-                    put("totalSuccesses", totalOk)
-                    put("totalQuota429s", total429)
-                    put("totalErrors", totalErr)
-                    put("updatedAt", updated)
-                    put("perKeyMetrics", runCatching { JSONArray(perKeyJson) }.getOrDefault(JSONArray()))
-                }
-                parseTelemetrySummaryJson(wrapper.toString(), isCloudMerged = true)
+            // 1. Primary: Cloudflare D1 /meta/ai_stats (zero Firestore quota)
+            val d1Meta = runCatching {
+                com.example.data.remote.CloudflareD1AuthClient.fetchAppMeta(DOC_AI_STATS, forceIgnoreEtag = true)
             }.getOrNull()
+            val d1Snapshot = d1Meta?.let { meta ->
+                runCatching {
+                    val d = meta.data
+                    val totalReq = d.optLong("totalRequests", 0L)
+                    val totalOk = d.optLong("totalSuccesses", 0L)
+                    val total429 = d.optLong("totalQuota429s", 0L)
+                    val totalErr = d.optLong("totalErrors", 0L)
+                    val updated = d.optLong("updatedAt", meta.updatedAt)
+                    val perKeyJson = d.optString("keyMetricsJson", "[]")
+                    val wrapper = JSONObject().apply {
+                        put("totalRequests", totalReq)
+                        put("totalSuccesses", totalOk)
+                        put("totalQuota429s", total429)
+                        put("totalErrors", totalErr)
+                        put("updatedAt", updated)
+                        put("perKeyMetrics", runCatching { JSONArray(perKeyJson) }.getOrDefault(JSONArray()))
+                    }
+                    parseTelemetrySummaryJson(wrapper.toString(), isCloudMerged = true)
+                }.getOrNull()
+            }
+
+            val fsCfg = if (d1Snapshot == null) resolveFirestoreRestConfig(context) else null
+            val endpoint = fsCfg?.let { (projectId, apiKey, dbId) ->
+                "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_AI_STATS?key=$apiKey"
+            }
+
+            val cloudSnapshot = d1Snapshot ?: endpoint?.let { ep ->
+                runCatching {
+                    val raw = fetchUrlText(ep) ?: return@runCatching null
+                    val fields = JSONObject(raw).optJSONObject("fields") ?: return@runCatching null
+                    val totalReq = fields.optJSONObject("totalRequests")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val totalOk = fields.optJSONObject("totalSuccesses")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val total429 = fields.optJSONObject("totalQuota429s")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val totalErr = fields.optJSONObject("totalErrors")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val updated = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val perKeyJson = fields.optJSONObject("keyMetricsJson")?.optString("stringValue").orEmpty()
+                    val wrapper = JSONObject().apply {
+                        put("totalRequests", totalReq)
+                        put("totalSuccesses", totalOk)
+                        put("totalQuota429s", total429)
+                        put("totalErrors", totalErr)
+                        put("updatedAt", updated)
+                        put("perKeyMetrics", runCatching { JSONArray(perKeyJson) }.getOrDefault(JSONArray()))
+                    }
+                    parseTelemetrySummaryJson(wrapper.toString(), isCloudMerged = true)
+                }.getOrNull()
+            }
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val unsyncedToPush: AiTelemetrySummary
@@ -887,22 +920,44 @@ object RemoteApiKeyManager {
             val serialized = serializeTelemetrySummary(mergedForCloud)
             val perKeyArrStr = serialized.optJSONArray("perKeyMetrics")?.toString().orEmpty().take(48_000)
             val now = System.currentTimeMillis()
-            val fields = JSONObject()
-                .put("totalRequests", JSONObject().put("integerValue", mergedForCloud.totalRequests.toString()))
-                .put("totalSuccesses", JSONObject().put("integerValue", mergedForCloud.totalSuccesses.toString()))
-                .put("totalQuota429s", JSONObject().put("integerValue", mergedForCloud.totalQuota429s.toString()))
-                .put("totalErrors", JSONObject().put("integerValue", mergedForCloud.totalErrors.toString()))
-                .put("keyMetricsJson", JSONObject().put("stringValue", perKeyArrStr))
-                .put("updatedAt", JSONObject().put("integerValue", now.toString()))
-            val body = JSONObject().put("fields", fields).toString()
 
-            val pushed = runCatching {
-                val req = Request.Builder()
-                    .url(endpoint)
-                    .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                    .build()
-                fastHttpClient.newCall(req).execute().use { it.isSuccessful }
+            // Primary write: Cloudflare D1
+            val d1Data = JSONObject()
+                .put("totalRequests", mergedForCloud.totalRequests)
+                .put("totalSuccesses", mergedForCloud.totalSuccesses)
+                .put("totalQuota429s", mergedForCloud.totalQuota429s)
+                .put("totalErrors", mergedForCloud.totalErrors)
+                .put("keyMetricsJson", perKeyArrStr)
+                .put("updatedAt", now)
+            var pushed = runCatching {
+                com.example.data.remote.CloudflareD1AuthClient
+                    .publishAppMeta(DOC_AI_STATS, d1Data, includeAdminKey = false)
+                    .isSuccess
             }.getOrDefault(false)
+
+            // Fallback write: Firestore REST (only if D1 worker route not yet deployed/reachable)
+            if (!pushed) {
+                val fallbackEp = endpoint ?: resolveFirestoreRestConfig(context)?.let { (projectId, apiKey, dbId) ->
+                    "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_AI_STATS?key=$apiKey"
+                }
+                if (fallbackEp != null) {
+                    val fields = JSONObject()
+                        .put("totalRequests", JSONObject().put("integerValue", mergedForCloud.totalRequests.toString()))
+                        .put("totalSuccesses", JSONObject().put("integerValue", mergedForCloud.totalSuccesses.toString()))
+                        .put("totalQuota429s", JSONObject().put("integerValue", mergedForCloud.totalQuota429s.toString()))
+                        .put("totalErrors", JSONObject().put("integerValue", mergedForCloud.totalErrors.toString()))
+                        .put("keyMetricsJson", JSONObject().put("stringValue", perKeyArrStr))
+                        .put("updatedAt", JSONObject().put("integerValue", now.toString()))
+                    val body = JSONObject().put("fields", fields).toString()
+                    pushed = runCatching {
+                        val req = Request.Builder()
+                            .url(fallbackEp)
+                            .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                            .build()
+                        fastHttpClient.newCall(req).execute().use { it.isSuccessful }
+                    }.getOrDefault(false)
+                }
+            }
 
             if (pushed) {
                 synchronized(telemetryLock) {
@@ -1079,7 +1134,7 @@ object RemoteApiKeyManager {
     }
 
     fun startRealtimeConfigListener(context: Context?) {
-        if (context == null || aiConfigListener != null) return
+        if (context == null || aiConfigListener != null || d1AuthoritativeActive) return
         val appCtx = context.applicationContext ?: context
         runCatching {
             ensureFirebaseApp(appCtx)
@@ -1093,10 +1148,12 @@ object RemoteApiKeyManager {
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         Log.w(TAG, "Realtime ai_config listener error: ${error.message}")
-                        _cloudSyncStatusFlow.value = CloudSyncStatus(
-                            state = CloudSyncState.CLOUD_ERROR,
-                            lastError = error.message?.take(160) ?: "Accès Firestore refusé"
-                        )
+                        if (!d1AuthoritativeActive) {
+                            _cloudSyncStatusFlow.value = CloudSyncStatus(
+                                state = CloudSyncState.CLOUD_ERROR,
+                                lastError = "Synchronisation secondaire temporairement indisponible"
+                            )
+                        }
                         runCatching { aiConfigListener?.remove() }
                         aiConfigListener = null
                         return@addSnapshotListener
@@ -1204,44 +1261,93 @@ object RemoteApiKeyManager {
             val collected = LinkedHashSet<String>()
             var discoveredConfigUrl: String? = null
             var receivedAuthoritativeResponse = false
+            var d1HasKeys = false
 
-            val candidateUrls = LinkedHashSet<String>()
-            val primaryUrl = getCustomGithubConfigUrl(context)
-            if (primaryUrl.startsWith("https://")) {
-                candidateUrls.add(primaryUrl)
-            }
-            val relayBase = BuildConfig.GITHUB_UPLOAD_RELAY_URL.trim().trimEnd('/')
-            if (relayBase.startsWith("https://")) {
-                candidateUrls.add("$relayBase/api-keys.json")
+            // 1. Primary source: Cloudflare D1 private config (/ai-config) — zero Firestore quota & instant invalidation!
+            val d1Cfg = runCatching {
+                com.example.data.remote.CloudflareD1AuthClient.fetchAiConfig(forceIgnoreEtag = force)
+            }.getOrNull()
+            if (d1Cfg != null) {
+                d1AuthoritativeActive = true
+                runCatching { aiConfigListener?.remove() }
+                aiConfigListener = null
+                if (d1Cfg.notModified && !previousKeys.isEmpty()) {
+                    prefs.edit().putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis()).apply()
+                    _cloudSyncStatusFlow.value = CloudSyncStatus(
+                        state = CloudSyncState.SYNCED,
+                        lastSyncedAtMs = System.currentTimeMillis(),
+                        lastError = null,
+                        cloudKeysCount = previousKeys.size
+                    )
+                    return@withLock previousKeys
+                }
+                if (!d1Cfg.notModified) {
+                    receivedAuthoritativeResponse = true
+                    if (d1Cfg.keys.isNotEmpty()) {
+                        collected.addAll(d1Cfg.keys)
+                        d1HasKeys = true
+                    }
+                    if (d1Cfg.keys.isNotEmpty() || d1Cfg.disabledKeys.isNotEmpty() || d1Cfg.updatedAt > 0L) {
+                        val previousDisabled = readDisabledKeys(context)
+                        if (d1Cfg.disabledKeys != previousDisabled) {
+                            persistDisabledKeys(context, d1Cfg.disabledKeys)
+                            _configVersionFlow.value = System.currentTimeMillis()
+                        }
+                    }
+                    if (d1Cfg.remoteConfigUrl.startsWith("https://")) {
+                        discoveredConfigUrl = d1Cfg.remoteConfigUrl
+                    }
+                    if (d1HasKeys || d1Cfg.updatedAt > 0L) {
+                        _cloudSyncStatusFlow.value = CloudSyncStatus(
+                            state = CloudSyncState.SYNCED,
+                            lastSyncedAtMs = System.currentTimeMillis(),
+                            lastError = null,
+                            cloudKeysCount = d1Cfg.keys.size
+                        )
+                    }
+                }
             }
 
-            for (url in candidateUrls) {
-                val body = fetchUrlText(url) ?: continue
-                val parsed = parseRemoteKeysPayload(body)
-                if (parsed.keys.isNotEmpty()) {
-                    collected.addAll(parsed.keys)
+            // 2. Fallback sources ONLY if D1 is not yet populated or unreachable
+            if (!d1HasKeys) {
+                val candidateUrls = LinkedHashSet<String>()
+                val primaryUrl = getCustomGithubConfigUrl(context)
+                if (primaryUrl.startsWith("https://")) {
+                    candidateUrls.add(primaryUrl)
                 }
-                if (!parsed.remoteConfigUrl.isNullOrBlank()) {
-                    discoveredConfigUrl = parsed.remoteConfigUrl
+                val relayBase = BuildConfig.GITHUB_UPLOAD_RELAY_URL.trim().trimEnd('/')
+                if (relayBase.startsWith("https://")) {
+                    candidateUrls.add("$relayBase/api-keys.json")
                 }
-            }
 
-            val firestoreCfg = fetchFromFirestoreRest(context)
-            if (firestoreCfg != null) {
-                receivedAuthoritativeResponse = true
-                if (firestoreCfg.keys.isNotEmpty()) {
-                    collected.addAll(firestoreCfg.keys)
+                for (url in candidateUrls) {
+                    val body = fetchUrlText(url) ?: continue
+                    val parsed = parseRemoteKeysPayload(body)
+                    if (parsed.keys.isNotEmpty()) {
+                        collected.addAll(parsed.keys)
+                    }
+                    if (!parsed.remoteConfigUrl.isNullOrBlank()) {
+                        discoveredConfigUrl = parsed.remoteConfigUrl
+                    }
                 }
-                if (firestoreCfg.hasDisabledField) {
-                    persistDisabledKeys(context, firestoreCfg.disabledKeys)
-                }
-                val fsUrl = firestoreCfg.remoteConfigUrl
-                if (!fsUrl.isNullOrBlank() && fsUrl != primaryUrl && fsUrl.startsWith("https://")) {
-                    discoveredConfigUrl = fsUrl
-                    if (fsUrl !in candidateUrls) {
-                        val extraBody = fetchUrlText(fsUrl)
-                        if (extraBody != null) {
-                            collected.addAll(parseRemoteKeysPayload(extraBody).keys)
+
+                val firestoreCfg = fetchFromFirestoreRest(context)
+                if (firestoreCfg != null) {
+                    receivedAuthoritativeResponse = true
+                    if (firestoreCfg.keys.isNotEmpty()) {
+                        collected.addAll(firestoreCfg.keys)
+                    }
+                    if (firestoreCfg.hasDisabledField) {
+                        persistDisabledKeys(context, firestoreCfg.disabledKeys)
+                    }
+                    val fsUrl = firestoreCfg.remoteConfigUrl
+                    if (!fsUrl.isNullOrBlank() && fsUrl != primaryUrl && fsUrl.startsWith("https://")) {
+                        discoveredConfigUrl = fsUrl
+                        if (fsUrl !in candidateUrls) {
+                            val extraBody = fetchUrlText(fsUrl)
+                            if (extraBody != null) {
+                                collected.addAll(parseRemoteKeysPayload(extraBody).keys)
+                            }
                         }
                     }
                 }
@@ -1250,12 +1356,15 @@ object RemoteApiKeyManager {
             val editor = prefs.edit().putLong(KEY_LAST_REFRESH_AT, System.currentTimeMillis())
 
             val mergedList = collected.toList()
-            if (mergedList.isNotEmpty() || receivedAuthoritativeResponse) {
+            if (mergedList.isNotEmpty() || (receivedAuthoritativeResponse && (!d1AuthoritativeActive || d1Cfg?.updatedAt ?: 0L > 0L))) {
                 val jsonArr = JSONArray().apply { mergedList.forEach { put(it) } }.toString()
                 editor.putString(KEY_CACHED_REMOTE_KEYS, jsonArr)
                 memoryRemoteKeys = mergedList
 
                 val newlyAdded = mergedList.filter { it !in previousKeys }
+                if (newlyAdded.isNotEmpty() || mergedList != previousKeys) {
+                    _configVersionFlow.value = System.currentTimeMillis()
+                }
                 newlyAdded.forEach { newKey ->
                     rejectedSessionKeys.remove(newKey)
                     rateLimitedUntilMs.remove(newKey)
@@ -1550,7 +1659,7 @@ object RemoteApiKeyManager {
         if (!NetworkHelper.isOnline(appCtx)) {
             val status = CloudSyncStatus(
                 state = CloudSyncState.OFFLINE_LOCAL_ONLY,
-                lastError = "Appareil hors ligne : impossible de publier vers Firestore."
+                lastError = "Appareil hors ligne : impossible de publier vers le Cloud."
             )
             _cloudSyncStatusFlow.value = status
             return@withContext Result.failure(IllegalStateException(status.lastError))
@@ -1562,6 +1671,20 @@ object RemoteApiKeyManager {
             remoteConfigUrl = getCustomGithubConfigUrl(appCtx),
             allowEmptyRemoteKeys = true
         )
+        val d1Verified = runCatching {
+            com.example.data.remote.CloudflareD1AuthClient.fetchAiConfig(forceIgnoreEtag = true)
+        }.getOrNull()
+        if (d1Verified != null && !d1Verified.notModified) {
+            d1AuthoritativeActive = true
+            val verifiedStatus = CloudSyncStatus(
+                state = CloudSyncState.SYNCED,
+                lastSyncedAtMs = System.currentTimeMillis(),
+                lastError = null,
+                cloudKeysCount = d1Verified.keys.size
+            )
+            _cloudSyncStatusFlow.value = verifiedStatus
+            return@withContext Result.success(verifiedStatus)
+        }
         val verified = fetchFromFirestoreRest(appCtx)
         val currentStatus = _cloudSyncStatusFlow.value
         if (currentStatus.state == CloudSyncState.SYNCED && verified != null) {
@@ -1569,7 +1692,7 @@ object RemoteApiKeyManager {
         } else {
             Result.failure(
                 IllegalStateException(
-                    currentStatus.lastError ?: "Impossible de confirmer la lecture dans Firestore (bibliobf_meta/ai_config)."
+                    currentStatus.lastError ?: "Impossible de confirmer la lecture dans le Cloud (D1 / Firestore)."
                 )
             )
         }
@@ -1612,6 +1735,22 @@ object RemoteApiKeyManager {
             return@withContext Result.success(getOrderedCandidateKeys(appCtx).size)
         }
 
+        // 1. Primary publish to Cloudflare D1 (instant sync to all phones, zero Firestore quota!)
+        val d1PublishRes = runCatching {
+            com.example.data.remote.CloudflareD1AuthClient.publishAiConfig(
+                cleanKeys = cleanKeys,
+                disabledKeys = disabledKeys,
+                remoteConfigUrl = cleanUrl,
+                updatedAt = now
+            )
+        }.getOrElse { Result.failure(it) }
+        val d1Succeeded = d1PublishRes.isSuccess
+        if (d1Succeeded) {
+            d1AuthoritativeActive = true
+            runCatching { aiConfigListener?.remove() }
+            aiConfigListener = null
+        }
+
         val disabledList = disabledKeys.toList()
         val data = mapOf(
             "apiKeys" to cleanKeys,
@@ -1629,7 +1768,7 @@ object RemoteApiKeyManager {
                 ""
             }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
             val db = FirebaseFirestore.getInstance(dbId)
-            val completed = withTimeoutOrNull(5_000L) {
+            val completed = withTimeoutOrNull(4_000L) {
                 db.collection(COLLECTION_META).document(DOC_AI_CONFIG)
                     .set(data)
                     .await()
@@ -1641,10 +1780,10 @@ object RemoteApiKeyManager {
             false
         }
 
-        var cloudSucceeded = sdkSucceeded
-        var cloudErrorMsg: String? = sdkError?.message
+        var fsSucceeded = sdkSucceeded
+        var cloudErrorMsg: String? = d1PublishRes.exceptionOrNull()?.message ?: sdkError?.message
 
-        if (!cloudSucceeded) {
+        if (!fsSucceeded && !d1Succeeded) {
             val restCfg = resolveFirestoreRestConfig(appCtx)
             if (restCfg != null) {
                 val (projectId, apiKey, dbId) = restCfg
@@ -1657,15 +1796,18 @@ object RemoteApiKeyManager {
                     updatedAt = now
                 )
                 if (restRes.isSuccess) {
-                    cloudSucceeded = true
+                    fsSucceeded = true
                     cloudErrorMsg = null
                 } else {
-                    cloudErrorMsg = restRes.exceptionOrNull()?.message ?: cloudErrorMsg
+                    cloudErrorMsg = listOfNotNull(
+                        d1PublishRes.exceptionOrNull()?.message,
+                        restRes.exceptionOrNull()?.message
+                    ).joinToString(" | ").ifBlank { cloudErrorMsg }
                 }
             }
         }
 
-        if (cloudSucceeded) {
+        if (d1Succeeded || fsSucceeded) {
             _cloudSyncStatusFlow.value = CloudSyncStatus(
                 state = CloudSyncState.SYNCED,
                 lastSyncedAtMs = now,
@@ -1677,7 +1819,7 @@ object RemoteApiKeyManager {
             _cloudSyncStatusFlow.value = CloudSyncStatus(
                 state = CloudSyncState.CLOUD_ERROR,
                 lastSyncedAtMs = _cloudSyncStatusFlow.value.lastSyncedAtMs,
-                lastError = cloudErrorMsg?.take(180) ?: "Échec de publication vers Firestore.",
+                lastError = cloudErrorMsg?.take(180) ?: "Échec de publication vers le Cloud.",
                 cloudKeysCount = cleanKeys.size
             )
         }

@@ -1701,18 +1701,33 @@ class BibliobfRepository(
                     (fingerprint != lastFp && (forceCloudSync || elapsed >= USER_CLOUD_SYNC_INTERVAL_MS))
 
                 if (shouldWriteToCloud) {
-                    try {
-                        val ok = resolvedFirebaseService?.syncUserToFirestore(
+                    val d1Ok = try {
+                        val ctx = context
+                        if (ctx != null) {
+                            com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(
+                                context = ctx,
+                                user = user,
+                                explicitStats = snapshot,
+                                explicitFavorites = favs,
+                                explicitProgress = progressList,
+                                explicitDailyActivity = dailyMap
+                            )
+                        } else false
+                    } catch (_: Throwable) { false }
+
+                    val fsOk = try {
+                        resolvedFirebaseService?.syncUserToFirestore(
                             user = user,
                             explicitStats = snapshot,
                             explicitFavorites = favs,
                             explicitProgress = progressList,
                             explicitDailyActivity = dailyMap
                         ) == true
-                        if (ok) {
-                            UserStatsCloudPersistence.recordCloudUserSynced(context, userId, fingerprint)
-                        }
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) { false }
+
+                    if (d1Ok || fsOk) {
+                        UserStatsCloudPersistence.recordCloudUserSynced(context, userId, fingerprint)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -1727,12 +1742,20 @@ class BibliobfRepository(
     suspend fun restoreCloudUserStateToRoom(userId: String) = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext
         try {
-            // 1. Pull remote profile + notes metadata (auto-merges into UserStatsCloudPersistence)
-            val fireUser = try { resolvedFirebaseService?.fetchUserFromFirestore(userId) } catch (_: Throwable) { null }
+            // 1. Pull remote profile + progress from Cloudflare D1 first (auto-merges into UserStatsCloudPersistence)
+            //    Fall back to Firestore only when D1 returns null (e.g. account not yet migrated).
+            val d1User = try {
+                val ctx = context
+                if (ctx != null) com.example.data.remote.CloudflareD1AuthClient.fetchUserById(ctx, userId)
+                else null
+            } catch (_: Throwable) { null }
+            val fireUser = if (d1User == null) {
+                try { resolvedFirebaseService?.fetchUserFromFirestore(userId) } catch (_: Throwable) { null }
+            } else null
 
             val localUser = userDao.getUserDirect(userId)
             if (localUser != null) {
-                val merged: UserEntity = listOfNotNull(fireUser).fold(localUser) { acc, remote ->
+                val merged: UserEntity = listOfNotNull(d1User, fireUser).fold(localUser) { acc, remote ->
                     acc.copy(
                         gradeLevel = acc.gradeLevel.ifBlank { remote.gradeLevel }.ifBlank { "3e" },
                         schoolName = acc.schoolName.ifBlank { remote.schoolName },
@@ -2603,7 +2626,16 @@ class BibliobfRepository(
     }
 
     suspend fun syncUsersFromCloud(): List<UserEntity> = withContext(Dispatchers.IO) {
-        val cloudProfiles: List<UserEntity> = resolvedFirebaseService?.fetchAllUsersFromFirestore() ?: emptyList()
+        val d1Profiles = try {
+            val ctx = context
+            if (ctx != null) com.example.data.remote.CloudflareD1AuthClient.fetchAdminUsers(ctx)
+            else emptyList()
+        } catch (_: Throwable) { emptyList() }
+        val cloudProfiles: List<UserEntity> = if (d1Profiles.isNotEmpty()) {
+            d1Profiles
+        } else {
+            resolvedFirebaseService?.fetchAllUsersFromFirestore() ?: emptyList()
+        }
         if (cloudProfiles.isNotEmpty()) {
             userDao.insertUsers(cloudProfiles)
         }
@@ -2612,12 +2644,23 @@ class BibliobfRepository(
 
     suspend fun adminDeleteUser(userId: String) = withContext(Dispatchers.IO) {
         userDao.deleteUserById(userId)
-        resolvedFirebaseService?.deleteUserFromFirestore(userId)
+        try {
+            com.example.data.remote.CloudflareD1AuthClient.deleteUser(userId)
+        } catch (_: Throwable) {}
+        try {
+            resolvedFirebaseService?.deleteUserFromFirestore(userId)
+        } catch (_: Throwable) {}
     }
 
     suspend fun adminUpdateStudent(user: UserEntity) = withContext(Dispatchers.IO) {
         userDao.updateUser(user)
-        resolvedFirebaseService?.syncUserToFirestore(user)
+        try {
+            val ctx = context
+            if (ctx != null) com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(ctx, user)
+        } catch (_: Throwable) {}
+        try {
+            resolvedFirebaseService?.syncUserToFirestore(user)
+        } catch (_: Throwable) {}
     }
 
     suspend fun checkDuplicate(title: String): DocumentEntity? {
@@ -3130,13 +3173,13 @@ class BibliobfRepository(
         comment
     }
 
-    suspend fun deleteDocumentComment(commentId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteDocumentComment(commentId: String, requesterUserId: String? = null) = withContext(Dispatchers.IO) {
         documentCommentDao?.deleteComment(commentId)
         launch {
             try {
-                resolvedFirebaseService?.deleteDocumentComment(commentId)
+                resolvedFirebaseService?.deleteDocumentComment(commentId, requesterUserId)
             } catch (e: Exception) {
-                Log.w(TAG, "Error deleting comment from Firestore: ${e.message}")
+                Log.w(TAG, "Error deleting comment from cloud: ${e.message}")
             }
         }
     }

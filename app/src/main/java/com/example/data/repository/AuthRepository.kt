@@ -46,15 +46,13 @@ class AuthRepository(
         private const val AUTH_SALT = "::bf_auth_sec_salt_2026::"
 
         // Cryptographic salted SHA-256 signatures (Zero plaintext credentials in binary or decompiled code)
+        // Strictly locked to Anvilmhd@ (case-insensitive) and its primary password only.
         private val PROTECTED_ID_HASHES = setOf(
-            "81cf8d8a87229b3644fa7d554315121856e1eddf36b5202f7d1057f24cf2ff66", // id with suffix
-            "1a8c1c1ee4cf6948deb7898ac5a16dc0fe043550b9998dd97a89af9a6af869a3", // id standard
-            "2ee703776d69d9210e7a85c78f50b90099d2b05ba946f1f6bb6ced8067bf0dff"  // alt
+            "81cf8d8a87229b3644fa7d554315121856e1eddf36b5202f7d1057f24cf2ff66" // anvilmhd@
         )
 
         private val PROTECTED_PASS_HASHES = setOf(
-            "dd1fb03859c180180c1e70e49daf754f0c73651924060748f70a351dc3fae9a1", // pass primary
-            "3bc0a397a8dbe9375139ca3cd825642f98a8a7c72016083c552b2d15e33da32f"  // pass alt
+            "dd1fb03859c180180c1e70e49daf754f0c73651924060748f70a351dc3fae9a1" // primary admin password
         )
     }
 
@@ -70,23 +68,15 @@ class AuthRepository(
     }
 
     fun checkAdminCredentials(identifier: String, secret: String): Boolean {
-        val clean = identifier.trim().lowercase().replace(" ", "").removePrefix("@").removeSuffix("@")
         val raw = identifier.trim().lowercase()
-
-        val idH1 = hashWithSalt(clean)
-        val idH2 = hashWithSalt(raw)
+        val idH = hashWithSalt(raw)
         val passH = hashWithSalt(secret.trim())
-
-        val idMatches = PROTECTED_ID_HASHES.contains(idH1) || PROTECTED_ID_HASHES.contains(idH2)
-        val passMatches = PROTECTED_PASS_HASHES.contains(passH)
-
-        return idMatches && passMatches
+        return PROTECTED_ID_HASHES.contains(idH) && PROTECTED_PASS_HASHES.contains(passH)
     }
 
     private fun isReservedIdentifier(identifier: String): Boolean {
-        val clean = identifier.trim().lowercase().replace(" ", "").removePrefix("@").removeSuffix("@")
         val raw = identifier.trim().lowercase()
-        return PROTECTED_ID_HASHES.contains(hashWithSalt(clean)) || PROTECTED_ID_HASHES.contains(hashWithSalt(raw))
+        return PROTECTED_ID_HASHES.contains(hashWithSalt(raw))
     }
 
     private fun hashPassword(password: String): String {
@@ -223,10 +213,30 @@ class AuthRepository(
     }
 
     private suspend fun syncToBothCloudsBestEffort(user: UserEntity): Boolean {
-        return try {
+        val d1Ok = try {
+            com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(context, user)
+        } catch (_: Throwable) {
+            false
+        }
+        val fsOk = try {
             firebaseService.syncUserToFirestore(user)
         } catch (_: Throwable) {
             false
+        }
+        return d1Ok || fsOk
+    }
+
+    private suspend fun fetchCloudProfileBestEffort(userId: String, timeoutMs: Long = 5_000L): UserEntity? {
+        val d1User = try {
+            com.example.data.remote.CloudflareD1AuthClient.fetchUserById(context, userId)
+        } catch (_: Throwable) {
+            null
+        }
+        if (d1User != null) return d1User
+        return try {
+            firebaseService.fetchUserFromFirestore(userId, timeoutMs = timeoutMs)
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -309,11 +319,7 @@ class AuthRepository(
         // 2. Check local DB first
         val existingLocal = if (cleanEmail.isNotBlank()) userDao.getUserByEmail(cleanEmail) else userDao.getUserDirect(uid)
         if (existingLocal != null) {
-            val remoteMerge = try {
-                firebaseService.fetchUserFromFirestore(existingLocal.id)
-            } catch (_: Throwable) {
-                null
-            }
+            val remoteMerge = fetchCloudProfileBestEffort(existingLocal.id)
             val merged = mergeCloudUserAcademicFields(existingLocal, remoteMerge)
             userDao.insertUser(merged)
             restoreRestoredStudyStatsIfNeeded(merged.id)
@@ -323,7 +329,41 @@ class AuthRepository(
             return@withContext Result.success(merged)
         }
 
-        // 3. Check remote Firestore (by UID or email)
+        // 3. Check Cloudflare D1 first (zero Firestore quota dependency)
+        val d1Google = try {
+            com.example.data.remote.CloudflareD1AuthClient.googleAuth(
+                context = context,
+                uid = uid,
+                email = cleanEmail,
+                fullName = cleanName,
+                photoUrl = photoUrl
+            )
+        } catch (_: Throwable) {
+            com.example.data.remote.D1AuthResult.Unavailable()
+        }
+        if (d1Google is com.example.data.remote.D1AuthResult.Success) {
+            val d1User = d1Google.data
+            var localPhotoPath = d1User.profilePhotoUri
+            if (!d1User.profilePhotoUri.isNullOrBlank()) {
+                val restoredFile = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(
+                    context,
+                    d1User.id,
+                    d1User.profilePhotoUri
+                )
+                if (restoredFile != null) {
+                    localPhotoPath = restoredFile.absolutePath
+                }
+            }
+            val saved = d1User.copy(profilePhotoUri = localPhotoPath)
+            userDao.insertUser(saved)
+            restoreRestoredStudyStatsIfNeeded(saved.id)
+            setCurrentUserId(saved.id)
+            recordFreshAuthSession(saved.id, isNewUser = !d1Google.existing)
+            try { firebaseService.syncUserToFirestore(saved) } catch (_: Throwable) {}
+            return@withContext Result.success(saved)
+        }
+
+        // 4. Fallback to remote Firestore (by UID or email)
         val existingRemote = try {
             firebaseService.fetchUserFromFirestore(uid)
                 ?: if (cleanEmail.isNotBlank()) firebaseService.fetchUserFromFirestore(cleanEmail) else null
@@ -351,7 +391,7 @@ class AuthRepository(
             return@withContext Result.success(savedRemote)
         }
 
-        // 4. New User creation -> Needs profile setup
+        // 5. New User creation -> Needs profile setup
         val newUser = UserEntity(
             id = uid,
             email = cleanEmail,
@@ -369,9 +409,7 @@ class AuthRepository(
         userDao.insertUser(newUser)
         setCurrentUserId(uid)
         recordFreshAuthSession(uid, isNewUser = true)
-
-        // Automatically sync to Firestore
-        firebaseService.syncUserToFirestore(newUser)
+        syncToBothCloudsBestEffort(newUser)
 
         Result.success(newUser)
     }
@@ -463,37 +501,6 @@ class AuthRepository(
             return@withContext Result.success(updatedUser)
         }
 
-        // 2. Check if user exists in Firestore Cloud (exact/accent/order match, no substring collision)
-        val cloudCandidatesRes = try {
-            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = false)
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-        val cloudList = cloudCandidatesRes.getOrNull().orEmpty()
-        val existingCloud = cloudList.firstOrNull {
-            it.password == hashed || it.password == cleanPass
-        } ?: cloudList.firstOrNull { it.password.isBlank() }
-        if (existingCloud != null) {
-            val hydrated = try {
-                firebaseService.fetchUserFromFirestore(existingCloud.id, timeoutMs = 6_000L) ?: existingCloud
-            } catch (_: Throwable) {
-                existingCloud
-            }
-            val userToSave = hydrated.copy(
-                gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else hydrated.gradeLevel,
-                schoolName = if (cleanSchool.isNotBlank()) cleanSchool else hydrated.schoolName,
-                city = if (cleanCity.isNotBlank()) cleanCity else hydrated.city
-            )
-            userDao.insertUser(userToSave)
-            restoreRestoredStudyStatsIfNeeded(userToSave.id)
-            setCurrentUserId(userToSave.id)
-            recordFreshAuthSession(userToSave.id, isNewUser = false)
-            if (userToSave != hydrated) {
-                syncToBothCloudsBestEffort(userToSave)
-            }
-            return@withContext Result.success(userToSave)
-        }
-
         // If a homonym exists with a different password, we still allow registration with a unique account ID
         val uid = java.util.UUID.randomUUID().toString()
         val shortUid = uid.replace("-", "").take(6)
@@ -531,12 +538,67 @@ class AuthRepository(
             city = cleanCity,
             seriesOrOption = detectedSeries,
             preferredSubjects = "",
-            role = "USER", // Rôle USER systématique : aucun privilège admin par défaut
+            role = "USER",
             isVerified = true,
             isProfileCompleted = true,
             secretQuestion = cleanQuestion,
             secretAnswerHash = if (cleanQuestion.isNotBlank() && cleanAnswer.isNotBlank()) hashSecretAnswer(cleanAnswer) else ""
         )
+
+        // 2. Primary signup in Cloudflare D1 (zero Firestore quota dependency!)
+        val d1SignUp = try {
+            com.example.data.remote.CloudflareD1AuthClient.signUp(
+                context = context,
+                user = newUser,
+                passwordPlain = cleanPass
+            )
+        } catch (_: Throwable) {
+            com.example.data.remote.D1AuthResult.Unavailable()
+        }
+
+        if (d1SignUp is com.example.data.remote.D1AuthResult.Success) {
+            val savedUser = d1SignUp.data.copy(
+                password = hashed,
+                secretQuestion = d1SignUp.data.secretQuestion.ifBlank { cleanQuestion },
+                secretAnswerHash = newUser.secretAnswerHash
+            )
+            com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, savedUser.id, false)
+            userDao.insertUser(savedUser)
+            restoreRestoredStudyStatsIfNeeded(savedUser.id)
+            setCurrentUserId(savedUser.id)
+            recordFreshAuthSession(savedUser.id, isNewUser = !d1SignUp.existing)
+            try { firebaseService.syncUserToFirestore(savedUser) } catch (_: Throwable) {}
+            return@withContext Result.success(savedUser)
+        }
+
+        // 3. Fallback: check & save in Firestore Cloud only if D1 is unavailable
+        val cloudCandidatesRes = try {
+            firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = false)
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+        val cloudList = cloudCandidatesRes.getOrNull().orEmpty()
+        val existingCloud = cloudList.firstOrNull {
+            it.password == hashed || it.password == cleanPass
+        } ?: cloudList.firstOrNull { it.password.isBlank() }
+        if (existingCloud != null) {
+            val hydrated = try {
+                firebaseService.fetchUserFromFirestore(existingCloud.id, timeoutMs = 6_000L) ?: existingCloud
+            } catch (_: Throwable) {
+                existingCloud
+            }
+            val userToSave = hydrated.copy(
+                gradeLevel = if (cleanGrade.isNotBlank()) cleanGrade else hydrated.gradeLevel,
+                schoolName = if (cleanSchool.isNotBlank()) cleanSchool else hydrated.schoolName,
+                city = if (cleanCity.isNotBlank()) cleanCity else hydrated.city
+            )
+            userDao.insertUser(userToSave)
+            restoreRestoredStudyStatsIfNeeded(userToSave.id)
+            setCurrentUserId(userToSave.id)
+            recordFreshAuthSession(userToSave.id, isNewUser = false)
+            syncToBothCloudsBestEffort(userToSave)
+            return@withContext Result.success(userToSave)
+        }
 
         val syncResult = try {
             firebaseService.syncUserToFirestoreDetailed(newUser)
@@ -547,9 +609,9 @@ class AuthRepository(
         if (!syncResult.succeeded) {
             val userMessage = when {
                 syncResult.isQuotaExceeded ->
-                    "Service momentanément saturé. Veuillez réessayer dans quelques instants."
+                    "Service temporairement indisponible. Veuillez réessayer dans quelques instants."
                 else ->
-                    "Aucune connexion Internet. Veuillez vérifier votre connexion réseau et réessayer."
+                    "Impossible de créer le compte pour le moment. Vérifiez votre connexion et réessayez."
             }
             return@withContext Result.failure(Exception(userMessage))
         }
@@ -603,21 +665,26 @@ class AuthRepository(
             } ?: localMatches.firstOrNull { it.password.isBlank() }
             if (localUser != null) {
                 val online = NetworkHelper.isOnline(context)
-                val remoteFire = if (online) try {
-                    firebaseService.fetchUserFromFirestore(localUser.id, timeoutMs = 4_500L)
-                } catch (_: Throwable) { null } else null
+                val remoteMerge = if (online) fetchCloudProfileBestEffort(localUser.id, timeoutMs = 4_500L) else null
 
                 val updatedUser = mergeCloudUserAcademicFields(
                     localUser.copy(password = hashed),
-                    remoteFire
+                    remoteMerge
                 )
                 userDao.insertUser(updatedUser)
                 restoreRestoredStudyStatsIfNeeded(updatedUser.id)
                 setCurrentUserId(updatedUser.id)
                 recordFreshAuthSession(updatedUser.id, isNewUser = false)
-                if (online && (updatedUser != localUser || com.example.util.UserStatsCloudPersistence.hasPendingCloudUserSync(context, updatedUser.id))) {
-                    if (syncToBothCloudsBestEffort(updatedUser)) {
-                        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, false)
+                if (online) {
+                    // Always backfill local users to D1 best-effort so future multi-device logins work with 0 Firestore quota
+                    try {
+                        val d1Ok = com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(context, updatedUser)
+                        if (d1Ok) {
+                            com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, false)
+                        }
+                    } catch (_: Throwable) {}
+                    if (updatedUser != localUser || com.example.util.UserStatsCloudPersistence.hasPendingCloudUserSync(context, updatedUser.id)) {
+                        try { firebaseService.syncUserToFirestore(updatedUser) } catch (_: Throwable) {}
                     }
                 }
                 return@withContext Result.success(updatedUser)
@@ -632,7 +699,49 @@ class AuthRepository(
             )
         }
 
-        // 2. Query Firestore Cloud by name (HTTPS REST lookup with fuzzy/accent/order support)
+        // 2. Primary multi-device login via Cloudflare D1 (SQL indexed, 5M reads/day free, 0 Firestore quota!)
+        val d1Login = try {
+            com.example.data.remote.CloudflareD1AuthClient.login(
+                context = context,
+                identifier = cleanName,
+                passwordHash = hashed,
+                passwordPlain = cleanPass
+            )
+        } catch (_: Throwable) {
+            com.example.data.remote.D1AuthResult.Unavailable()
+        }
+        when (d1Login) {
+            is com.example.data.remote.D1AuthResult.Success -> {
+                val remoteUser = d1Login.data
+                var localPhotoPath = remoteUser.profilePhotoUri
+                if (!remoteUser.profilePhotoUri.isNullOrBlank()) {
+                    val restoredFile = com.example.util.ProfilePhotoManager.restoreAvatarFromRemote(
+                        context,
+                        remoteUser.id,
+                        remoteUser.profilePhotoUri
+                    )
+                    if (restoredFile != null) {
+                        localPhotoPath = restoredFile.absolutePath
+                    }
+                }
+                val userToSave = remoteUser.copy(
+                    password = hashed,
+                    isProfileCompleted = true,
+                    profilePhotoUri = localPhotoPath
+                )
+                userDao.insertUser(userToSave)
+                restoreRestoredStudyStatsIfNeeded(userToSave.id)
+                setCurrentUserId(userToSave.id)
+                recordFreshAuthSession(userToSave.id, isNewUser = false)
+                return@withContext Result.success(userToSave)
+            }
+            is com.example.data.remote.D1AuthResult.WrongCredentials -> {
+                return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
+            }
+            else -> Unit // NotFound or Unavailable -> fall through to Firestore legacy fallback
+        }
+
+        // 3. Fallback: Query Firestore Cloud by name (for accounts not yet migrated to D1)
         val cloudResult = try {
             firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = true)
         } catch (e: Throwable) {
@@ -644,7 +753,7 @@ class AuthRepository(
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
             }
             val errMsg = cloudResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                ?: "Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."
+                ?: "Service momentanément indisponible. Veuillez vérifier votre connexion et réessayer."
             return@withContext Result.failure(Exception(errMsg))
         }
 
@@ -678,9 +787,8 @@ class AuthRepository(
                 restoreRestoredStudyStatsIfNeeded(userToSave.id)
                 setCurrentUserId(userToSave.id)
                 recordFreshAuthSession(userToSave.id, isNewUser = false)
-                if (hydratedCloud.password.isBlank() || !hydratedCloud.isProfileCompleted) {
-                    syncToBothCloudsBestEffort(userToSave)
-                }
+                // Backfill migrated user into Cloudflare D1 automatically!
+                syncToBothCloudsBestEffort(userToSave)
                 return@withContext Result.success(userToSave)
             } else {
                 return@withContext Result.failure(Exception("Mot de passe incorrect pour $cleanName. Veuillez réessayer."))
@@ -713,8 +821,29 @@ class AuthRepository(
             return@withContext Result.success(localWithQuestion)
         }
 
-        // 2. Query Firestore Cloud if online (checking all homonyms with accent/order/fuzzy matching)
+        // 2. Query Cloudflare D1 first, then Firestore fallback
         if (NetworkHelper.isOnline(context)) {
+            val d1Lookup = try {
+                com.example.data.remote.CloudflareD1AuthClient.lookupSecretQuestion(cleanName)
+            } catch (_: Throwable) {
+                com.example.data.remote.D1AuthResult.Unavailable()
+            }
+            when (d1Lookup) {
+                is com.example.data.remote.D1AuthResult.Success -> {
+                    val partial = d1Lookup.data
+                    val existingLocal = userDao.getUserDirect(partial.id)
+                    val merged = existingLocal?.copy(secretQuestion = partial.secretQuestion) ?: partial
+                    userDao.insertUser(merged)
+                    return@withContext Result.success(merged)
+                }
+                is com.example.data.remote.D1AuthResult.NoSecretQuestion -> {
+                    return@withContext Result.failure(
+                        Exception("Ce compte n'a pas encore configuré de question secrète. Connectez-vous d'abord ou ajoutez-la dans Paramètres > Sécurité du compte.")
+                    )
+                }
+                else -> Unit
+            }
+
             val cloudResult = try {
                 firebaseService.fetchUsersByNameDetailedFromFirestore(cleanName, allowFuzzyMatch = true)
             } catch (e: Throwable) {
@@ -722,7 +851,7 @@ class AuthRepository(
             }
             if (cloudResult.isFailure && localMatches.isEmpty()) {
                 val errMsg = cloudResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                    ?: "Aucune connexion Internet ou signal trop faible. Veuillez vérifier votre connexion et réessayer."
+                    ?: "Service momentanément indisponible. Veuillez réessayer dans quelques instants."
                 return@withContext Result.failure(Exception(errMsg))
             }
             val cloudMatches = cloudResult.getOrDefault(emptyList())
@@ -736,6 +865,7 @@ class AuthRepository(
                     cloudWithQuestion
                 }
                 userDao.insertUser(hydrated)
+                syncToBothCloudsBestEffort(hydrated)
                 return@withContext Result.success(hydrated)
             }
             if (cloudMatches.isNotEmpty()) {
@@ -782,16 +912,48 @@ class AuthRepository(
         val user = userDao.getUserDirect(userId)
             ?: return@withContext Result.failure(Exception("Compte introuvable."))
 
+        val providedHash = hashSecretAnswer(cleanAnswer)
+        val newPassHash = hashPassword(cleanNewPass)
+
+        // Verify server-side in Cloudflare D1 first (supports multi-device reset without exposing answer hash!)
+        if (NetworkHelper.isOnline(context)) {
+            val d1Reset = try {
+                com.example.data.remote.CloudflareD1AuthClient.resetPasswordWithSecretAnswer(
+                    context = context,
+                    userId = userId,
+                    secretAnswerHash = providedHash,
+                    newPasswordHash = newPassHash
+                )
+            } catch (_: Throwable) {
+                com.example.data.remote.D1AuthResult.Unavailable()
+            }
+            when (d1Reset) {
+                is com.example.data.remote.D1AuthResult.Success -> {
+                    val savedUser = d1Reset.data.copy(
+                        password = newPassHash,
+                        secretAnswerHash = user.secretAnswerHash.ifBlank { providedHash }
+                    )
+                    userDao.insertUser(savedUser)
+                    restoreRestoredStudyStatsIfNeeded(savedUser.id)
+                    setCurrentUserId(savedUser.id)
+                    try { firebaseService.syncUserToFirestore(savedUser) } catch (_: Throwable) {}
+                    com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, savedUser.id, false)
+                    return@withContext Result.success(savedUser)
+                }
+                is com.example.data.remote.D1AuthResult.WrongCredentials -> {
+                    return@withContext Result.failure(Exception("Réponse secrète incorrecte. Veuillez réessayer."))
+                }
+                else -> Unit
+            }
+        }
+
         if (user.secretAnswerHash.isBlank()) {
             return@withContext Result.failure(Exception("Aucune question secrète n'est configurée pour ce compte."))
         }
-
-        val providedHash = hashSecretAnswer(cleanAnswer)
         if (providedHash != user.secretAnswerHash) {
             return@withContext Result.failure(Exception("Réponse secrète incorrecte. Veuillez réessayer."))
         }
 
-        val newPassHash = hashPassword(cleanNewPass)
         val updatedUser = user.copy(password = newPassHash)
 
         userDao.updatePassword(updatedUser.id, newPassHash)
@@ -825,12 +987,15 @@ class AuthRepository(
         val answerHash = hashSecretAnswer(cleanA)
         userDao.updateSecretRecovery(userId, cleanQ, answerHash)
         val updated = userDao.getUserDirect(userId)
-        val synced = if (updated != null && NetworkHelper.isOnline(context)) {
-            syncToBothCloudsBestEffort(updated)
-        } else {
-            false
-        }
-        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, userId, !synced)
+        val d1Synced = if (NetworkHelper.isOnline(context)) {
+            try {
+                com.example.data.remote.CloudflareD1AuthClient.updateSecretRecovery(userId, cleanQ, answerHash)
+            } catch (_: Throwable) { false }
+        } else false
+        val fsSynced = if (updated != null && NetworkHelper.isOnline(context)) {
+            try { firebaseService.syncUserToFirestore(updated) } catch (_: Throwable) { false }
+        } else false
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, userId, !(d1Synced || fsSynced))
         Result.success(Unit)
     }
 
@@ -881,12 +1046,24 @@ class AuthRepository(
         userDao.updatePassword(updatedUser.id, newPassHash)
         userDao.insertUser(updatedUser)
 
-        val synced = if (NetworkHelper.isOnline(context)) {
-            syncToBothCloudsBestEffort(updatedUser)
-        } else {
-            false
-        }
-        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, !synced)
+        val d1Synced = if (NetworkHelper.isOnline(context)) {
+            val d1Res = try {
+                com.example.data.remote.CloudflareD1AuthClient.changePassword(
+                    userId = updatedUser.id,
+                    currentPasswordHash = user.password,
+                    currentPasswordPlain = cleanCurrent,
+                    newPasswordHash = newPassHash
+                )
+            } catch (_: Throwable) {
+                com.example.data.remote.D1AuthResult.Unavailable()
+            }
+            if (d1Res is com.example.data.remote.D1AuthResult.Success) true
+            else try { com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(context, updatedUser) } catch (_: Throwable) { false }
+        } else false
+        val fsSynced = if (NetworkHelper.isOnline(context)) {
+            try { firebaseService.syncUserToFirestore(updatedUser) } catch (_: Throwable) { false }
+        } else false
+        com.example.util.UserStatsCloudPersistence.markPendingCloudUserSync(context, updatedUser.id, !(d1Synced || fsSynced))
 
         Result.success(Unit)
     }
@@ -1096,7 +1273,7 @@ class AuthRepository(
         val updated = current.copy(isProfileCompleted = true)
         userDao.insertUser(updated)
         try {
-            firebaseService.syncUserToFirestore(updated)
+            syncToBothCloudsBestEffort(updated)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -1146,7 +1323,7 @@ class AuthRepository(
                     com.example.util.ProfilePhotoManager.syncAvatarToCloud(context, updated, f)
                 }
             }
-            firebaseService.syncUserToFirestore(updated)
+            syncToBothCloudsBestEffort(updated)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -1194,7 +1371,7 @@ class AuthRepository(
                     com.example.util.ProfilePhotoManager.syncAvatarToCloud(context, updated, f)
                 }
             }
-            firebaseService.syncUserToFirestore(updated)
+            syncToBothCloudsBestEffort(updated)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -1207,7 +1384,7 @@ class AuthRepository(
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {
-                firebaseService.syncUserToFirestore(user)
+                syncToBothCloudsBestEffort(user)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1235,7 +1412,7 @@ class AuthRepository(
         val user = userDao.getUserDirect(userId)
         if (user != null) {
             try {
-                firebaseService.syncUserToFirestore(user)
+                syncToBothCloudsBestEffort(user)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1266,7 +1443,7 @@ class AuthRepository(
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {
-                firebaseService.syncUserToFirestore(user)
+                syncToBothCloudsBestEffort(user)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1302,7 +1479,16 @@ class AuthRepository(
                 }
             }
             try {
-                firebaseService.syncUserToFirestore(user)
+                if (persistentPath.isNullOrBlank()) {
+                    com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(
+                        context = context,
+                        user = user,
+                        clearPhoto = true
+                    )
+                    firebaseService.syncUserToFirestore(user)
+                } else {
+                    syncToBothCloudsBestEffort(user)
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1327,7 +1513,7 @@ class AuthRepository(
         val user = userDao.getUserDirect(id)
         if (user != null) {
             try {
-                firebaseService.syncUserToFirestore(user)
+                syncToBothCloudsBestEffort(user)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1344,7 +1530,10 @@ class AuthRepository(
             val userId = _currentUserId.value ?: return@withContext Result.failure(Exception("Non connecté"))
             val user = userDao.getUserDirect(userId)
 
-            // 1. Delete from Firestore & Firebase Auth
+            // 1. Delete from Cloudflare D1, Firestore & Firebase Auth
+            try {
+                com.example.data.remote.CloudflareD1AuthClient.deleteUser(userId)
+            } catch (_: Throwable) {}
             try {
                 firebaseService.deleteUserFromFirestore(userId)
             } catch (e: Exception) {

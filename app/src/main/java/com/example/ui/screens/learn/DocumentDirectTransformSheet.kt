@@ -207,7 +207,7 @@ fun DocumentDirectTransformSheet(
                 isGenerating = false
                 generationJob = null
                 generationProgress = 0f
-                errorMessage = e.userFriendlyMessage.replace("**", "")
+                errorMessage = tutor.sanitizeUserFacingError(e.userFriendlyMessage.replace("**", ""), "fr")
             } catch (e: Exception) {
                 isGenerating = false
                 generationJob = null
@@ -222,7 +222,7 @@ fun DocumentDirectTransformSheet(
                     msg.contains("fichier PDF est", ignoreCase = true) ||
                     msg.contains("Connexion Internet requise", ignoreCase = true)
                 ) {
-                    errorMessage = msg
+                    errorMessage = tutor.sanitizeUserFacingError(msg, "fr")
                 } else {
                     AppErrorReporter.reportNonFatal(
                         context = context,
@@ -234,7 +234,10 @@ fun DocumentDirectTransformSheet(
                         screen = "DocumentDirectTransformSheet",
                         throwable = e
                     )
-                    errorMessage = tutor.formatAiErrorMessage(e, "fr").replace("**", "")
+                    errorMessage = tutor.sanitizeUserFacingError(
+                        tutor.formatAiErrorMessage(e, "fr").replace("**", ""),
+                        "fr"
+                    )
                 }
             }
         }

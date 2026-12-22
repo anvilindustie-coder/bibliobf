@@ -3846,12 +3846,49 @@ fun AdminDashboardScreen(
                                                 }
                                             }
 
+                                            val errorTimeText = remember(err.updatedAt, err.createdAt) {
+                                                val ts = if (err.updatedAt > 0L) err.updatedAt else err.createdAt
+                                                if (ts > 0L) {
+                                                    try {
+                                                        java.text.SimpleDateFormat("dd/MM/yyyy 'à' HH:mm", java.util.Locale.FRANCE)
+                                                            .format(java.util.Date(ts))
+                                                    } catch (_: Throwable) {
+                                                        ""
+                                                    }
+                                                } else ""
+                                            }
+                                            val userDisplay = buildString {
+                                                val name = err.userName.trim()
+                                                val idShort = err.userId.trim().take(18)
+                                                val grade = err.userGrade.trim()
+                                                if (name.isNotBlank()) append(name)
+                                                else if (idShort.isNotBlank()) append(idShort)
+                                                else append("Non connecté")
+                                                if (grade.isNotBlank()) append(" ($grade)")
+                                            }
+                                            val deviceDisplay = when {
+                                                err.deviceModel.isNotBlank() && err.deviceBrand.isNotBlank() &&
+                                                    !err.deviceModel.startsWith(err.deviceBrand, ignoreCase = true) ->
+                                                    "${err.deviceBrand} ${err.deviceModel}"
+                                                err.deviceModel.isNotBlank() -> err.deviceModel
+                                                err.deviceBrand.isNotBlank() -> err.deviceBrand
+                                                else -> ""
+                                            }
+                                            val identityLine = listOfNotNull(
+                                                "Utilisateur : $userDisplay",
+                                                errorTimeText.takeIf { it.isNotBlank() }?.let { "Heure : $it" }
+                                            ).joinToString(" • ")
+                                            Text(
+                                                text = identityLine,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isDark) DarkTextPrimary.copy(alpha = 0.85f) else LightTextPrimary.copy(alpha = 0.85f)
+                                            )
                                             val metaLine = listOfNotNull(
-                                                err.screen.takeIf { it.isNotBlank() }?.let { "Écran: $it" },
-                                                err.deviceModel.takeIf { it.isNotBlank() },
+                                                deviceDisplay.takeIf { it.isNotBlank() }?.let { "Appareil : $it" },
                                                 err.androidVersion.takeIf { it.isNotBlank() },
-                                                err.appVersion.takeIf { it.isNotBlank() }?.let { "v$it" },
-                                                err.userGrade.takeIf { it.isNotBlank() }
+                                                err.screen.takeIf { it.isNotBlank() }?.let { "Écran : $it" },
+                                                err.appVersion.takeIf { it.isNotBlank() }?.let { "v$it" }
                                             ).joinToString(" • ")
                                             if (metaLine.isNotBlank()) {
                                                 Text(

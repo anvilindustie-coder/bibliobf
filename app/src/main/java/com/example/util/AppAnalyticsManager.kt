@@ -391,44 +391,72 @@ object AppAnalyticsManager {
     private suspend fun syncCloudAnalyticsInternal(context: Context) {
         syncMutex.withLock {
             if (!NetworkHelper.isOnline(context)) return
-            val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(context) ?: return
-            val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_APP_ANALYTICS?key=$apiKey"
 
-            val cloudSnapshot = runCatching {
-                val req = Request.Builder()
-                    .url(endpoint)
-                    .get()
-                    .header("Accept", "application/json")
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                val raw = httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
-                } ?: return@runCatching null
-                val fields = JSONObject(raw).optJSONObject("fields") ?: return@runCatching null
-                val totalOpens = fields.optJSONObject("totalOpens")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val totalNewOpens = fields.optJSONObject("totalNewOpens")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val totalConsults = fields.optJSONObject("totalConsultations")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val updatedAt = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull() ?: 0L
-                val dailyOpensJson = fields.optJSONObject("dailyOpensJson")?.optString("stringValue").orEmpty()
-                val dailyNewOpensJson = fields.optJSONObject("dailyNewOpensJson")?.optString("stringValue").orEmpty()
-                val dailyConsultsJson = fields.optJSONObject("dailyConsultationsJson")?.optString("stringValue").orEmpty()
-                val cityStatsJson = fields.optJSONObject("cityStatsJson")?.optString("stringValue").orEmpty()
-                val searchQueriesJson = fields.optJSONObject("searchQueriesJson")?.optString("stringValue").orEmpty()
-                val docReadsJson = fields.optJSONObject("docReadsJson")?.optString("stringValue").orEmpty()
-                AnalyticsSnapshot(
-                    totalOpens = totalOpens,
-                    totalNewOpens = totalNewOpens,
-                    totalConsultations = totalConsults,
-                    dailyOpens = parseLongMapJson(dailyOpensJson),
-                    dailyNewOpens = parseLongMapJson(dailyNewOpensJson),
-                    dailyConsultations = parseLongMapJson(dailyConsultsJson),
-                    cityStats = parseCityMapJson(cityStatsJson),
-                    searchQueries = parseSearchQueriesJson(searchQueriesJson),
-                    docReads = parseLongMapJson(docReadsJson),
-                    updatedAt = updatedAt,
-                    isCloudMerged = true
-                )
+            // 1. Primary: Cloudflare D1 /meta/app_analytics (zero Firestore quota)
+            val d1Meta = runCatching {
+                com.example.data.remote.CloudflareD1AuthClient.fetchAppMeta(DOC_APP_ANALYTICS, forceIgnoreEtag = true)
             }.getOrNull()
+            val d1Snapshot = d1Meta?.let { meta ->
+                runCatching {
+                    val d = meta.data
+                    AnalyticsSnapshot(
+                        totalOpens = d.optLong("totalOpens", 0L),
+                        totalNewOpens = d.optLong("totalNewOpens", 0L),
+                        totalConsultations = d.optLong("totalConsultations", 0L),
+                        dailyOpens = parseLongMapJson(d.optString("dailyOpensJson", "{}")),
+                        dailyNewOpens = parseLongMapJson(d.optString("dailyNewOpensJson", "{}")),
+                        dailyConsultations = parseLongMapJson(d.optString("dailyConsultationsJson", "{}")),
+                        cityStats = parseCityMapJson(d.optString("cityStatsJson", "{}")),
+                        searchQueries = parseSearchQueriesJson(d.optString("searchQueriesJson", "{}")),
+                        docReads = parseLongMapJson(d.optString("docReadsJson", "{}")),
+                        updatedAt = d.optLong("updatedAt", meta.updatedAt),
+                        isCloudMerged = true
+                    )
+                }.getOrNull()
+            }
+
+            val fsCfg = if (d1Snapshot == null) resolveFirestoreRestConfig(context) else null
+            val endpoint = fsCfg?.let { (projectId, apiKey, dbId) ->
+                "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_APP_ANALYTICS?key=$apiKey"
+            }
+
+            val cloudSnapshot = d1Snapshot ?: endpoint?.let { ep ->
+                runCatching {
+                    val req = Request.Builder()
+                        .url(ep)
+                        .get()
+                        .header("Accept", "application/json")
+                        .header("Cache-Control", "no-cache")
+                        .build()
+                    val raw = httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string() else null
+                    } ?: return@runCatching null
+                    val fields = JSONObject(raw).optJSONObject("fields") ?: return@runCatching null
+                    val totalOpens = fields.optJSONObject("totalOpens")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val totalNewOpens = fields.optJSONObject("totalNewOpens")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val totalConsults = fields.optJSONObject("totalConsultations")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val updatedAt = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull() ?: 0L
+                    val dailyOpensJson = fields.optJSONObject("dailyOpensJson")?.optString("stringValue").orEmpty()
+                    val dailyNewOpensJson = fields.optJSONObject("dailyNewOpensJson")?.optString("stringValue").orEmpty()
+                    val dailyConsultsJson = fields.optJSONObject("dailyConsultationsJson")?.optString("stringValue").orEmpty()
+                    val cityStatsJson = fields.optJSONObject("cityStatsJson")?.optString("stringValue").orEmpty()
+                    val searchQueriesJson = fields.optJSONObject("searchQueriesJson")?.optString("stringValue").orEmpty()
+                    val docReadsJson = fields.optJSONObject("docReadsJson")?.optString("stringValue").orEmpty()
+                    AnalyticsSnapshot(
+                        totalOpens = totalOpens,
+                        totalNewOpens = totalNewOpens,
+                        totalConsultations = totalConsults,
+                        dailyOpens = parseLongMapJson(dailyOpensJson),
+                        dailyNewOpens = parseLongMapJson(dailyNewOpensJson),
+                        dailyConsultations = parseLongMapJson(dailyConsultsJson),
+                        cityStats = parseCityMapJson(cityStatsJson),
+                        searchQueries = parseSearchQueriesJson(searchQueriesJson),
+                        docReads = parseLongMapJson(docReadsJson),
+                        updatedAt = updatedAt,
+                        isCloudMerged = true
+                    )
+                }.getOrNull()
+            }
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val unsyncedToPush: AnalyticsSnapshot
@@ -457,50 +485,76 @@ object AppAnalyticsManager {
             val searchQueriesStr = serializeSearchQueries(trimmed.searchQueries).toString().take(24_000)
             val docReadsStr = serializeLongMap(trimmed.docReads).toString().take(24_000)
 
-            val restFields = JSONObject()
-                .put("totalOpens", JSONObject().put("integerValue", trimmed.totalOpens.toString()))
-                .put("totalNewOpens", JSONObject().put("integerValue", trimmed.totalNewOpens.toString()))
-                .put("totalConsultations", JSONObject().put("integerValue", trimmed.totalConsultations.toString()))
-                .put("dailyOpensJson", JSONObject().put("stringValue", dailyOpensStr))
-                .put("dailyNewOpensJson", JSONObject().put("stringValue", dailyNewOpensStr))
-                .put("dailyConsultationsJson", JSONObject().put("stringValue", dailyConsultsStr))
-                .put("cityStatsJson", JSONObject().put("stringValue", cityStatsStr))
-                .put("searchQueriesJson", JSONObject().put("stringValue", searchQueriesStr))
-                .put("docReadsJson", JSONObject().put("stringValue", docReadsStr))
-                .put("updatedAt", JSONObject().put("integerValue", now.toString()))
-            val body = JSONObject().put("fields", restFields).toString()
-
+            // Primary write: Cloudflare D1
+            val d1Data = JSONObject()
+                .put("totalOpens", trimmed.totalOpens)
+                .put("totalNewOpens", trimmed.totalNewOpens)
+                .put("totalConsultations", trimmed.totalConsultations)
+                .put("dailyOpensJson", dailyOpensStr)
+                .put("dailyNewOpensJson", dailyNewOpensStr)
+                .put("dailyConsultationsJson", dailyConsultsStr)
+                .put("cityStatsJson", cityStatsStr)
+                .put("searchQueriesJson", searchQueriesStr)
+                .put("docReadsJson", docReadsStr)
+                .put("updatedAt", now)
             var pushed = runCatching {
-                val req = Request.Builder()
-                    .url(endpoint)
-                    .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                    .build()
-                httpClient.newCall(req).execute().use { it.isSuccessful }
+                com.example.data.remote.CloudflareD1AuthClient
+                    .publishAppMeta(DOC_APP_ANALYTICS, d1Data, includeAdminKey = false)
+                    .isSuccess
             }.getOrDefault(false)
 
+            // Fallback write: Firestore REST / SDK (only if D1 unavailable)
             if (!pushed) {
-                pushed = runCatching {
-                    val db = FirebaseFirestore.getInstance(dbId)
-                    withTimeoutOrNull(5_000L) {
-                        db.collection(COLLECTION_META).document(DOC_APP_ANALYTICS)
-                            .set(
-                                mapOf(
-                                    "totalOpens" to trimmed.totalOpens,
-                                    "totalNewOpens" to trimmed.totalNewOpens,
-                                    "totalConsultations" to trimmed.totalConsultations,
-                                    "dailyOpensJson" to dailyOpensStr,
-                                    "dailyNewOpensJson" to dailyNewOpensStr,
-                                    "dailyConsultationsJson" to dailyConsultsStr,
-                                    "cityStatsJson" to cityStatsStr,
-                                    "searchQueriesJson" to searchQueriesStr,
-                                    "docReadsJson" to docReadsStr,
-                                    "updatedAt" to now
-                                ),
-                                SetOptions.merge()
-                            ).await()
-                        true
-                    } == true
-                }.getOrDefault(false)
+                val cfg = fsCfg ?: resolveFirestoreRestConfig(context)
+                if (cfg != null) {
+                    val (projectId, apiKey, dbId) = cfg
+                    val fallbackEp = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_APP_ANALYTICS?key=$apiKey"
+                    val restFields = JSONObject()
+                        .put("totalOpens", JSONObject().put("integerValue", trimmed.totalOpens.toString()))
+                        .put("totalNewOpens", JSONObject().put("integerValue", trimmed.totalNewOpens.toString()))
+                        .put("totalConsultations", JSONObject().put("integerValue", trimmed.totalConsultations.toString()))
+                        .put("dailyOpensJson", JSONObject().put("stringValue", dailyOpensStr))
+                        .put("dailyNewOpensJson", JSONObject().put("stringValue", dailyNewOpensStr))
+                        .put("dailyConsultationsJson", JSONObject().put("stringValue", dailyConsultsStr))
+                        .put("cityStatsJson", JSONObject().put("stringValue", cityStatsStr))
+                        .put("searchQueriesJson", JSONObject().put("stringValue", searchQueriesStr))
+                        .put("docReadsJson", JSONObject().put("stringValue", docReadsStr))
+                        .put("updatedAt", JSONObject().put("integerValue", now.toString()))
+                    val body = JSONObject().put("fields", restFields).toString()
+
+                    pushed = runCatching {
+                        val req = Request.Builder()
+                            .url(fallbackEp)
+                            .patch(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                            .build()
+                        httpClient.newCall(req).execute().use { it.isSuccessful }
+                    }.getOrDefault(false)
+
+                    if (!pushed) {
+                        pushed = runCatching {
+                            val db = FirebaseFirestore.getInstance(dbId)
+                            withTimeoutOrNull(5_000L) {
+                                db.collection(COLLECTION_META).document(DOC_APP_ANALYTICS)
+                                    .set(
+                                        mapOf(
+                                            "totalOpens" to trimmed.totalOpens,
+                                            "totalNewOpens" to trimmed.totalNewOpens,
+                                            "totalConsultations" to trimmed.totalConsultations,
+                                            "dailyOpensJson" to dailyOpensStr,
+                                            "dailyNewOpensJson" to dailyNewOpensStr,
+                                            "dailyConsultationsJson" to dailyConsultsStr,
+                                            "cityStatsJson" to cityStatsStr,
+                                            "searchQueriesJson" to searchQueriesStr,
+                                            "docReadsJson" to docReadsStr,
+                                            "updatedAt" to now
+                                        ),
+                                        SetOptions.merge()
+                                    ).await()
+                                true
+                            } == true
+                        }.getOrDefault(false)
+                    }
+                }
             }
 
             if (pushed) {

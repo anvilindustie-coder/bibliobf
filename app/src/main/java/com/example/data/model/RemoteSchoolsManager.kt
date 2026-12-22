@@ -58,6 +58,9 @@ object RemoteSchoolsManager {
     @Volatile
     private var realtimeListener: ListenerRegistration? = null
 
+    @Volatile
+    private var d1AuthoritativeActive: Boolean = false
+
     private val _customSchoolsFlow = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val customSchoolsFlow: StateFlow<Map<String, List<String>>> = _customSchoolsFlow.asStateFlow()
 
@@ -163,6 +166,7 @@ object RemoteSchoolsManager {
     }
 
     fun startRealtimeListener(context: Context) {
+        if (d1AuthoritativeActive) return
         if (realtimeListener != null) return
         val appCtx = context.applicationContext ?: context
         runCatching {
@@ -175,7 +179,12 @@ object RemoteSchoolsManager {
             val db = FirebaseFirestore.getInstance(dbId)
             realtimeListener = db.collection(COLLECTION_META).document(DOC_SCHOOLS_CONFIG)
                 .addSnapshotListener { snapshot, error ->
-                    if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                    if (error != null) {
+                        runCatching { realtimeListener?.remove() }
+                        realtimeListener = null
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
                     val jsonStr = snapshot.getString("customSchoolsJson").orEmpty()
                     val parsed = parseCustomSchoolsJson(jsonStr)
                     persistCustomSchoolsLocally(appCtx, parsed)
@@ -203,14 +212,34 @@ object RemoteSchoolsManager {
                 return@withLock getCustomSchoolsSnapshot(context)
             }
 
-            // 1. Try Firestore REST first (works reliably even behind VPN / missing Play Services)
+            // 1. Primary: Cloudflare D1 (/meta/schools_config) — zero Firestore quota
+            val d1Meta = runCatching {
+                com.example.data.remote.CloudflareD1AuthClient.fetchAppMeta(
+                    metaKey = DOC_SCHOOLS_CONFIG,
+                    forceIgnoreEtag = force
+                )
+            }.getOrNull()
+            if (d1Meta != null) {
+                d1AuthoritativeActive = true
+                runCatching { realtimeListener?.remove() }
+                realtimeListener = null
+                if (d1Meta.notModified) {
+                    prefs.edit().putLong(KEY_LAST_SYNC_MS, now).apply()
+                    return@withLock getCustomSchoolsSnapshot(context)
+                }
+                val parsed = parseCustomSchoolsJson(d1Meta.data.optString("customSchoolsJson", ""))
+                persistCustomSchoolsLocally(context, parsed)
+                return@withLock parsed
+            }
+
+            // 2. Fallback: Firestore REST (while D1 Worker isn't deployed yet)
             val restParsed = fetchViaFirestoreRest(context)
             if (restParsed != null) {
                 persistCustomSchoolsLocally(context, restParsed)
                 return@withLock restParsed
             }
 
-            // 2. Fallback to Firestore SDK
+            // 3. Fallback: Firestore SDK
             val sdkParsed = runCatching {
                 ensureFirebaseApp(context)
                 val dbId = try {
@@ -308,7 +337,34 @@ object RemoteSchoolsManager {
             "updatedAt" to now
         )
 
-        // 1. Firestore SDK
+        // 1. Primary: Cloudflare D1 (/meta/schools_config)
+        val d1Payload = JSONObject()
+            .put("customSchoolsJson", jsonStr)
+            .put("updatedAt", now)
+        val d1Ok = runCatching {
+            com.example.data.remote.CloudflareD1AuthClient.publishAppMeta(DOC_SCHOOLS_CONFIG, d1Payload).isSuccess
+        }.getOrDefault(false)
+        if (d1Ok) {
+            d1AuthoritativeActive = true
+            runCatching { realtimeListener?.remove() }
+            realtimeListener = null
+            // Best-effort mirror to Firestore (ignore quota/network errors)
+            runCatching {
+                ensureFirebaseApp(appCtx)
+                val dbId = try {
+                    appCtx.getString(R.string.firestore_database_id).trim()
+                } catch (_: Throwable) { "" }.ifBlank { DEFAULT_FIRESTORE_DB_ID }
+                withTimeoutOrNull(4_000L) {
+                    FirebaseFirestore.getInstance(dbId)
+                        .collection(COLLECTION_META).document(DOC_SCHOOLS_CONFIG)
+                        .set(payload, SetOptions.merge())
+                        .await()
+                }
+            }
+            return true
+        }
+
+        // 2. Fallback: Firestore SDK
         try {
             ensureFirebaseApp(appCtx)
             val dbId = try {

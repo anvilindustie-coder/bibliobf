@@ -179,9 +179,15 @@ object ProfilePhotoManager {
             // Si le storage est accessible, utiliser l'URL Firebase, sinon utiliser la chaîne Base64 compacte (~18 Ko)
             val avatarPayload = publicUrl ?: base64Thumbnail
 
-            // 2. Mettre à jour Firestore
+            // 2. Mettre à jour Cloudflare D1 (source principale) puis Firestore (best-effort)
+            val updatedWithAvatar = user.copy(profilePhotoUri = avatarPayload)
             try {
-                firebase.syncUserToFirestore(user.copy(profilePhotoUri = avatarPayload))
+                com.example.data.remote.CloudflareD1AuthClient.syncUserProfile(context, updatedWithAvatar)
+            } catch (e: Exception) {
+                Log.w(TAG, "Erreur sync D1 avatar : ${e.message}")
+            }
+            try {
+                firebase.syncUserToFirestore(updatedWithAvatar)
             } catch (e: Exception) {
                 Log.w(TAG, "Erreur sync Firebase avatar : ${e.message}")
             }
@@ -190,7 +196,7 @@ object ProfilePhotoManager {
             val db = BibliobfDatabase.getInstance(context)
             db.userDao().updateProfilePhoto(user.id, avatarFile.absolutePath)
 
-            Log.d(TAG, "Avatar synchronisé sur Firebase avec succès pour ${user.fullName}")
+            Log.d(TAG, "Avatar synchronisé sur le cloud avec succès pour ${user.fullName}")
             avatarPayload
         } catch (e: Exception) {
             Log.e(TAG, "Erreur syncAvatarToCloud : ${e.message}", e)

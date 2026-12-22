@@ -68,6 +68,12 @@ android {
         ?: ""
     ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "GITHUB_API_CONFIG_URL", "\"$envGithubApiConfigUrl\"")
+    val envAdminSyncKey = (
+      System.getenv("ADMIN_SYNC_KEY")?.takeIf { it.isNotBlank() }
+        ?: dotEnvMap["ADMIN_SYNC_KEY"]?.takeIf { it.isNotBlank() }
+        ?: ""
+    ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "ADMIN_SYNC_KEY", "\"$envAdminSyncKey\"")
   }
 
   signingConfigs {
@@ -153,6 +159,7 @@ secrets {
   ignoreList.add("GEMINI_API_KEY")
   ignoreList.add("GITHUB_UPLOAD_RELAY_URL")
   ignoreList.add("GITHUB_API_CONFIG_URL")
+  ignoreList.add("ADMIN_SYNC_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

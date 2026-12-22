@@ -488,7 +488,7 @@ fun DocumentGeneratorPickerSheet(
                 generationJob = null
                 generationProgress = 0f
                 lastFailedDoc = doc
-                errorMessage = e.userFriendlyMessage.replace("**", "")
+                errorMessage = tutor.sanitizeUserFacingError(e.userFriendlyMessage.replace("**", ""), "fr")
             } catch (e: Exception) {
                 isGenerating = false
                 generationJob = null
@@ -504,7 +504,7 @@ fun DocumentGeneratorPickerSheet(
                     rawMsg.contains("fichier PDF est", ignoreCase = true) ||
                     rawMsg.contains("Connexion Internet requise", ignoreCase = true)
                 ) {
-                    errorMessage = rawMsg
+                    errorMessage = tutor.sanitizeUserFacingError(rawMsg, "fr")
                 } else {
                     AppErrorReporter.reportNonFatal(
                         context = context,
@@ -517,7 +517,10 @@ fun DocumentGeneratorPickerSheet(
                         userGrade = effectiveGrade,
                         throwable = e
                     )
-                    errorMessage = tutor.formatAiErrorMessage(e, "fr").replace("**", "")
+                    errorMessage = tutor.sanitizeUserFacingError(
+                        tutor.formatAiErrorMessage(e, "fr").replace("**", ""),
+                        "fr"
+                    )
                 }
             }
         }

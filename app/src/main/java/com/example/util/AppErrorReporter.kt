@@ -22,8 +22,11 @@ data class AppErrorReport(
     val docTitle: String = "",
     val screen: String = "",
     val appVersion: String = "",
+    val deviceBrand: String = "",
     val deviceModel: String = "",
     val androidVersion: String = "",
+    val userId: String = "",
+    val userName: String = "",
     val userGrade: String = "",
     val status: String = "OPEN", // OPEN, RESOLVED
     val occurrences: Int = 1,
@@ -101,6 +104,53 @@ object AppErrorReporter {
         }
     }
 
+    private fun resolveDeviceBrand(): String {
+        val raw = Build.MANUFACTURER.orEmpty().trim().ifBlank { Build.BRAND.orEmpty().trim() }
+        if (raw.isBlank()) return ""
+        return raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }.take(60)
+    }
+
+    private fun resolveDeviceModel(): String {
+        val brand = resolveDeviceBrand()
+        val model = Build.MODEL.orEmpty().trim()
+        val combined = when {
+            brand.isBlank() -> model
+            model.isBlank() -> brand
+            model.startsWith(brand, ignoreCase = true) -> model
+            else -> "$brand $model"
+        }
+        return combined.trim().take(110)
+    }
+
+    private fun readCurrentUserIdSync(context: Context): String {
+        return runCatching {
+            val prefs = context.getSharedPreferences("bibliobf_auth_prefs", Context.MODE_PRIVATE)
+            val legacy = context.getSharedPreferences("bibliobf_auth", Context.MODE_PRIVATE)
+            (prefs.getString("current_user_id", null) ?: legacy.getString("current_user_id", null)).orEmpty().trim()
+        }.getOrDefault("")
+    }
+
+    private suspend fun resolveUserInfo(
+        context: Context,
+        hintUserId: String = "",
+        hintUserName: String = "",
+        hintGrade: String = ""
+    ): Triple<String, String, String> {
+        val uid = hintUserId.trim().ifBlank { readCurrentUserIdSync(context) }.take(120)
+        var name = hintUserName.trim()
+        var grade = hintGrade.trim()
+        if (uid.isNotBlank() && (name.isBlank() || grade.isBlank())) {
+            runCatching {
+                val user = com.example.data.local.BibliobfDatabase.getInstance(context).userDao().getUserDirect(uid)
+                if (user != null) {
+                    if (name.isBlank()) name = user.fullName.trim()
+                    if (grade.isBlank()) grade = user.gradeLevel.trim()
+                }
+            }
+        }
+        return Triple(uid, sanitizeSensitiveText(name).take(120), sanitizeSensitiveText(grade).take(75))
+    }
+
     private fun savePendingCrashSync(context: Context, threadName: String, throwable: Throwable) {
         val stack = Log.getStackTraceString(throwable)
         val rawTitle = "${throwable.javaClass.simpleName}: ${throwable.message.orEmpty().lineSequence().firstOrNull().orEmpty()}"
@@ -115,8 +165,10 @@ object AppErrorReporter {
             put("details", safeDetails)
             put("screen", threadName.take(100))
             put("appVersion", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})".take(55))
-            put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(110))
+            put("deviceBrand", resolveDeviceBrand())
+            put("deviceModel", resolveDeviceModel())
             put("androidVersion", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})".take(38))
+            put("userId", readCurrentUserIdSync(context).take(120))
             put("createdAt", now)
         }.toString()
         context.getSharedPreferences(PREFS_PENDING_CRASH, Context.MODE_PRIVATE)
@@ -136,6 +188,10 @@ object AppErrorReporter {
                 if (!NetworkHelper.isOnline(appCtx)) return@launch
 
                 val obj = JSONObject(raw)
+                val (uid, uName, uGrade) = resolveUserInfo(
+                    appCtx,
+                    hintUserId = obj.optString("userId", "")
+                )
                 val report = AppErrorReport(
                     id = obj.optString("id", "").ifBlank { buildFingerprintId("CRASH", obj.optString("title"), "") },
                     category = "CRASH",
@@ -145,9 +201,12 @@ object AppErrorReporter {
                     docTitle = "",
                     screen = obj.optString("screen", "").take(110),
                     appVersion = obj.optString("appVersion", "").take(55),
-                    deviceModel = obj.optString("deviceModel", "").take(110),
+                    deviceBrand = obj.optString("deviceBrand", "").ifBlank { resolveDeviceBrand() }.take(60),
+                    deviceModel = obj.optString("deviceModel", "").ifBlank { resolveDeviceModel() }.take(110),
                     androidVersion = obj.optString("androidVersion", "").take(38),
-                    userGrade = "",
+                    userId = uid,
+                    userName = uName,
+                    userGrade = uGrade,
                     status = "OPEN",
                     occurrences = 1,
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
@@ -185,7 +244,9 @@ object AppErrorReporter {
         docTitle: String = "",
         screen: String = "",
         userGrade: String = "",
-        throwable: Throwable? = null
+        throwable: Throwable? = null,
+        userId: String = "",
+        userName: String = ""
     ) {
         val effectiveCtx = (context ?: appContext)?.let { it.applicationContext ?: it } ?: return
         val normCategory = category.trim().uppercase().let { if (it in ALLOWED_CATEGORIES) it else "NETWORK" }
@@ -210,32 +271,42 @@ object AppErrorReporter {
         val safeDetails = sanitizeSensitiveText(combinedDetails).take(7500)
         val safeDocTitle = sanitizeSensitiveText(docTitle).take(280)
         val safeScreen = sanitizeSensitiveText(screen).take(110)
-        val safeGrade = sanitizeSensitiveText(userGrade).take(75)
         val now = System.currentTimeMillis()
-
-        val report = AppErrorReport(
-            id = buildFingerprintId(normCategory, safeTitle, cleanDocId),
-            category = normCategory,
-            title = safeTitle,
-            details = safeDetails,
-            docId = cleanDocId,
-            docTitle = safeDocTitle,
-            screen = safeScreen,
-            appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})".take(55),
-            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(110),
-            androidVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})".take(38),
-            userGrade = safeGrade,
-            status = "OPEN",
-            occurrences = 1,
-            createdAt = now,
-            updatedAt = now
-        )
+        val brand = resolveDeviceBrand()
+        val model = resolveDeviceModel()
+        val androidVer = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})".take(38)
+        val appVer = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})".take(55)
 
         reportScope.launch {
             runCatching {
-                if (NetworkHelper.isOnline(effectiveCtx)) {
-                    FirebaseService(effectiveCtx).reportAppError(report)
-                }
+                if (!NetworkHelper.isOnline(effectiveCtx)) return@runCatching
+                val (uid, uName, uGrade) = resolveUserInfo(
+                    context = effectiveCtx,
+                    hintUserId = userId,
+                    hintUserName = userName,
+                    hintGrade = userGrade
+                )
+                val report = AppErrorReport(
+                    id = buildFingerprintId(normCategory, safeTitle, cleanDocId),
+                    category = normCategory,
+                    title = safeTitle,
+                    details = safeDetails,
+                    docId = cleanDocId,
+                    docTitle = safeDocTitle,
+                    screen = safeScreen,
+                    appVersion = appVer,
+                    deviceBrand = brand,
+                    deviceModel = model,
+                    androidVersion = androidVer,
+                    userId = uid,
+                    userName = uName,
+                    userGrade = uGrade,
+                    status = "OPEN",
+                    occurrences = 1,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                FirebaseService(effectiveCtx).reportAppError(report)
             }
         }
     }
