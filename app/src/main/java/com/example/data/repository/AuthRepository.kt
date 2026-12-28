@@ -1521,6 +1521,7 @@ class AuthRepository(
     }
 
     fun signOut() {
+        com.example.util.NotificationManagerHelper.clearAdminNotifications(context)
         setCurrentUserId(null)
         firebaseService.signOut()
     }

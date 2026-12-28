@@ -11,7 +11,8 @@ object DatabaseSeeder {
         badgeDao: BadgeDao,
         notificationDao: NotificationDao,
         readingDao: ReadingDao? = null,
-        interactionDao: InteractionDao? = null
+        interactionDao: InteractionDao? = null,
+        seedStarterDocs: Boolean = false
     ) {
         // 1. Seed Users (Default student)
         val defaultStudent = UserEntity(
@@ -61,7 +62,9 @@ object DatabaseSeeder {
             BadgeEntity(id = "badge_dl_1", code = "FIRST_DOWNLOAD", title = "Mode Hors-Ligne", description = "Télécharger 1 document pour réviser sans connexion", iconName = "download", targetThreshold = 1)
         )
         badgeDao.insertBadges(badges)
-        seedStarterCurriculumDocumentsIfEmpty(documentDao)
+        if (seedStarterDocs) {
+            seedStarterCurriculumDocumentsIfEmpty(documentDao)
+        }
     }
 
     suspend fun seedStarterCurriculumDocumentsIfEmpty(documentDao: DocumentDao) {

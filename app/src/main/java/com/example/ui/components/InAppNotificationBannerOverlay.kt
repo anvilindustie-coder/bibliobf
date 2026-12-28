@@ -72,13 +72,17 @@ import kotlinx.coroutines.delay
 fun InAppNotificationBannerOverlay(
     visibleOnCurrentRoute: Boolean,
     onOpenNotification: (InAppNotificationBanner) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAdminUser: Boolean = false
 ) {
     val activeBanner by InAppNotificationPopupManager.currentBanner.collectAsStateWithLifecycle()
-    val shouldShow = visibleOnCurrentRoute && activeBanner != null
+    val blockedAdminBanner = activeBanner?.category == "ADMIN_ALERT" && !isAdminUser
+    val shouldShow = visibleOnCurrentRoute && activeBanner != null && !blockedAdminBanner
 
-    LaunchedEffect(activeBanner?.id, visibleOnCurrentRoute) {
-        if (shouldShow && activeBanner != null) {
+    LaunchedEffect(activeBanner?.id, visibleOnCurrentRoute, isAdminUser) {
+        if (blockedAdminBanner) {
+            InAppNotificationPopupManager.dismissCurrent()
+        } else if (shouldShow && activeBanner != null) {
             delay(6500L)
             InAppNotificationPopupManager.dismissCurrent()
         }

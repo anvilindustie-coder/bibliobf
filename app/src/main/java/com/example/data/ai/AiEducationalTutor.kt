@@ -223,11 +223,8 @@ Règles essentielles :
             modelName: String,
             baseUrlOverride: String? = null
         ): String {
-            val base = baseUrlOverride?.takeIf { it.startsWith("https://") } ?: if (isVertexExpressApiKey(apiKey)) {
-                RemoteApiKeyManager.ENDPOINT_VERTEX_V1
-            } else {
-                RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA
-            }
+            val base = baseUrlOverride?.takeIf { it.startsWith("https://") }
+                ?: RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA
             return "$base/$modelName:streamGenerateContent?alt=sse"
         }
 
@@ -235,13 +232,10 @@ Règles essentielles :
             val cachedBase = RemoteApiKeyManager.getWorkingRouteForKey(ctx, apiKey)?.first
             return buildList {
                 if (!cachedBase.isNullOrBlank()) add(cachedBase)
+                add(RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA)
+                add(RemoteApiKeyManager.ENDPOINT_VERTEX_V1)
                 if (isVertexExpressApiKey(apiKey)) {
-                    add(RemoteApiKeyManager.ENDPOINT_VERTEX_V1)
                     add(RemoteApiKeyManager.ENDPOINT_VERTEX_V1BETA1)
-                    add(RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA)
-                } else {
-                    add(RemoteApiKeyManager.ENDPOINT_GEMINI_V1BETA)
-                    add(RemoteApiKeyManager.ENDPOINT_VERTEX_V1)
                 }
             }.distinct()
         }
@@ -251,9 +245,9 @@ Règles essentielles :
             return if (isVertexExpressApiKey(apiKey)) {
                 listOfNotNull(
                     cachedRouteModel,
+                    EVERGREEN_LITE_MODEL_NAME,
                     FAST_LITE_MODEL_NAME,
                     PRIMARY_MODEL_NAME,
-                    EVERGREEN_LITE_MODEL_NAME,
                     STABLE_FLASH_20_MODEL_NAME
                 ).distinct()
             } else {

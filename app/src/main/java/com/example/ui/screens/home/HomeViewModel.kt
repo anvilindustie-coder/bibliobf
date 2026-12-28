@@ -124,7 +124,8 @@ class HomeViewModel(
         val refreshSeed = syncMeta.refreshSeed
         val networkError = syncMeta.networkError
         val allDocs = rawDocs.filter { doc ->
-            !BibliobfRepository.isTestOrJunkDocument(doc.title, doc.description, doc.contentKeywords)
+            !doc.id.startsWith("starter_") &&
+                !BibliobfRepository.isTestOrJunkDocument(doc.title, doc.description, doc.contentKeywords)
         }
         val random = java.util.Random(refreshSeed)
         val userGrade = user?.gradeLevel ?: "3e"
@@ -401,18 +402,42 @@ class HomeViewModel(
                 !(isRomanDoc(doc) && !hasNovelReadingHistory)
             }.ifEmpty { allCatalogDocs }
 
-            val tabPourToi = pourToiCandidates.map { doc ->
-                var s = if (doc.id in cycleMatchedIds) 100f else 0f
-                s += (relevanceMap[doc.id] ?: 0).toFloat()
+            fun isGenericAllLevels(doc: DocumentEntity): Boolean {
+                val g = GradeMatcher.normalizeGrade(doc.gradeLevel)
+                return g.isBlank() || g.contains("tous") || g.contains("toutes") || g.contains("national")
+            }
+
+            fun scorePourToi(doc: DocumentEntity): Float {
+                var s = (relevanceMap[doc.id] ?: 0).toFloat()
                 val subjLower = doc.subject.lowercase()
                 if (preferredSubjects.any { subjLower.contains(it) || it.contains(subjLower) }) s += 20f
                 if (subjLower in recentSubjectNames) s += 15f
                 if (doc.docType in listOf("Examen", "Sujet", "Annales", "Cours", "Devoir", "Fiche")) s += 10f
                 s += (doc.rating * 2f) + (doc.downloadCount.coerceAtMost(50) * 0.1f)
-                doc to s
-            }.sortedByDescending { it.second }.map { it.first }.let { list ->
-                rotateWithinBands(list, bandSize = 6).take(24)
+                return s
             }
+
+            val pourToiStrictClass = rotateWithinBands(
+                pourToiCandidates.filter { it.id in exactMatchedIds && !isGenericAllLevels(it) }
+                    .sortedByDescending(::scorePourToi),
+                bandSize = 6
+            )
+            val pourToiAllLevels = rotateWithinBands(
+                pourToiCandidates.filter { it.id in exactMatchedIds && isGenericAllLevels(it) }
+                    .sortedByDescending(::scorePourToi),
+                bandSize = 6
+            )
+            val pourToiCycle = rotateWithinBands(
+                pourToiCandidates.filter { it.id !in exactMatchedIds && it.id in cycleMatchedIds }
+                    .sortedByDescending(::scorePourToi),
+                bandSize = 6
+            )
+            val pourToiOther = rotateWithinBands(
+                pourToiCandidates.filter { it.id !in exactMatchedIds && it.id !in cycleMatchedIds }
+                    .sortedByDescending(::scorePourToi),
+                bandSize = 6
+            )
+            val tabPourToi = (pourToiStrictClass + pourToiAllLevels + pourToiCycle + pourToiOther).take(24)
 
             val examList = allCatalogDocs.filter { doc ->
                 doc.category.contains("Examen", ignoreCase = true) ||

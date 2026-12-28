@@ -133,15 +133,29 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 com.example.data.seed.DatabaseSeeder.purgeSeededNovels(database.documentDao())
+                database.documentDao().deleteStarterPlaceholderDocuments()
                 if (database.userDao().getAllUsersDirect().isEmpty()) {
                     com.example.data.seed.DatabaseSeeder.seedAll(
                         userDao = database.userDao(),
                         documentDao = database.documentDao(),
                         badgeDao = database.badgeDao(),
                         notificationDao = database.notificationDao(),
+                        seedStarterDocs = false
                     )
+                }
+                val existingDocIds = database.documentDao().getAllDocumentIds()
+                val needsBundledCatalog = existingDocIds.size < 20 || existingDocIds.all { it.startsWith("starter_") }
+                if (needsBundledCatalog) {
+                    val bundled = com.example.data.remote.GitHubCatalogClient.loadBundledCatalog(applicationContext)
+                    if (bundled.succeeded && bundled.activeDocs.isNotEmpty()) {
+                        database.documentDao().insertDocuments(bundled.activeDocs)
+                        database.documentDao().deleteStarterPlaceholderDocuments()
+                        bundled.hiddenDocIds.forEach { hid ->
+                            database.documentDao().deleteDocumentById(hid)
+                        }
+                    }
                 } else {
-                    com.example.data.seed.DatabaseSeeder.seedStarterCurriculumDocumentsIfEmpty(database.documentDao())
+                    database.documentDao().deleteStarterPlaceholderDocuments()
                 }
                 com.example.data.seed.DatabaseSeeder.seedLearningHubData(
                     videoDao = database.educationalVideoDao(),
@@ -192,7 +206,10 @@ class MainActivity : ComponentActivity() {
                             com.example.util.AppAnalyticsManager.recordAppOpen(
                                 context = applicationContext,
                                 userId = currentUsr.id,
-                                city = currentUsr.city
+                                city = currentUsr.city,
+                                displayName = currentUsr.fullName,
+                                gradeLevel = currentUsr.gradeLevel,
+                                schoolName = currentUsr.schoolName
                             )
                             repository.restoreCloudUserStateToRoom(currentUsr.id)
                             repository.persistAndSyncUserStatsSnapshot(currentUsr.id, forceCloudSync = false)
@@ -344,10 +361,17 @@ class MainActivity : ComponentActivity() {
                 com.example.util.AppAnalyticsManager.recordAppOpen(
                     context = applicationContext,
                     userId = u?.id,
-                    city = u?.city
+                    city = u?.city,
+                    displayName = u?.fullName,
+                    gradeLevel = u?.gradeLevel,
+                    schoolName = u?.schoolName
                 )
+                runCatching { com.example.data.model.RemoteSchoolsManager.refreshIfNeeded(applicationContext) }
                 if (u != null) {
                     runCatching { repository.syncBroadcastNotifications(applicationContext, u) }
+                    if (u.role.equals("ADMIN", ignoreCase = true)) {
+                        runCatching { com.example.util.AdminAlertMonitor.checkAndNotifyIfNeeded(applicationContext) }
+                    }
                 }
             }
             com.example.util.AppStudyTimeTracker.startTracking(

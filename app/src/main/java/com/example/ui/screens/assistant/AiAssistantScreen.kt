@@ -825,17 +825,7 @@ fun AiAssistantScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (isDark) Color.White else Color(0xFF0F172A),
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "• $userGrade",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                                maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -2137,7 +2127,7 @@ internal fun calculateContextualSuggestions(
         val pools = when {
             isTechOrPro -> listOf(
                 listOf(
-                    "Trouve-moi des documents de $userGrade",
+                    "Trouve-moi un cours ou une annale",
                     "Donne-moi des astuces pour réussir en TP et en atelier",
                     "Calculer P = U × I et rendement électrique",
                     "Règles du cartouche et dessin technique",
@@ -2161,7 +2151,7 @@ internal fun calculateContextualSuggestions(
             )
             isBtsOrHigher -> listOf(
                 listOf(
-                    "Documents et annales pour $userGrade",
+                    "Chercher des annales et exercices",
                     "Astuces de révision et mémorisation efficace",
                     "Méthodologie de l'étude de cas ($examLabel)",
                     "Structurer un rapport de stage / mémoire",
@@ -2185,7 +2175,7 @@ internal fun calculateContextualSuggestions(
             )
             isCollege -> listOf(
                 listOf(
-                    "Trouve-moi des documents de $userGrade",
+                    "Trouve-moi un cours ou une annale",
                     "Donne-moi des astuces de l'application pour bien réviser",
                     if (gLower.contains("3e") || gLower.contains("4e")) "Expliquer le théorème de Thalès & Pythagore" else "Maîtriser fractions, angles et périmètres",
                     "Comprendre les bases de Physique-Chimie",
@@ -2202,7 +2192,7 @@ internal fun calculateContextualSuggestions(
             )
             else -> listOf( // Lycée Général (2nde, 1ère, Terminale)
                 listOf(
-                    "Trouve-moi des documents de $userGrade",
+                    "Trouve-moi un cours ou une annale",
                     "Quelles astuces de l'app pour mieux mémoriser ?",
                     "Dérivées, limites et étude de fonction",
                     "Équilibrer une réaction chimique et bilan molaire",
@@ -3996,30 +3986,24 @@ private fun buildPersonalizedWelcomeMessage(
         ?.map { it.trim() }
         ?.filter { it.isNotBlank() }
         .orEmpty()
-    val seriesLabel = user?.seriesOrOption?.takeIf {
-        it.isNotBlank() && !it.equals("Enseignement Général", ignoreCase = true)
-    }
-    val gradeWithSeries = if (seriesLabel != null) "$userGrade ($seriesLabel)" else userGrade
-
     if (languageCode.equals("en", ignoreCase = true)) {
         val timeGreeting = when (hour) {
             in 5..11 -> "Good morning $userName"
             in 12..17 -> "Good afternoon $userName"
             in 18..21 -> "Good evening $userName"
-            else -> "Late study session, $userName"
+            else -> "Good evening $userName"
         }
         if (activeDocument != null) {
-            return "$timeGreeting! Ready to work on « ${activeDocument.title} » (${activeDocument.subject}). Ask me to explain a passage, solve an exercise, or quiz you!"
+            return "$timeGreeting! I have « ${activeDocument.title} » open with you. Would you like a summary, a clear explanation, or help solving an exercise?"
         }
         if (lastReadDoc != null && seed % 2 == 0) {
-            return "$timeGreeting! You were recently studying « ${lastReadDoc.title} ». Would you like to continue with an exercise, review key formulas, or explore something else?"
+            return "$timeGreeting! How did « ${lastReadDoc.title} » go? Want to pick up where you left off or ask me something new?"
         }
-        val favSubject = preferredList.getOrNull(seed % maxOf(1, preferredList.size))
-        return if (favSubject != null) {
-            "$timeGreeting! In $gradeWithSeries, want to practice $favSubject today, check a lesson, or ask a question?"
-        } else {
-            "$timeGreeting! What lesson, exercise, or topic for $gradeWithSeries would you like to tackle right now?"
-        }
+        val enPrompts = listOf(
+            "How are your studies going today? Ask me anything you need help with.",
+            "What would you like to work on right now? I'm here to help step by step."
+        )
+        return "$timeGreeting! ${enPrompts[seed % enPrompts.size]}"
     }
 
     if (languageCode.equals("ar", ignoreCase = true)) {
@@ -4029,9 +4013,9 @@ private fun buildPersonalizedWelcomeMessage(
             else -> "مساء الخير يا $userName"
         }
         if (activeDocument != null) {
-            return "$timeGreeting! نحن جاهزون للعمل على « ${activeDocument.title} ». اطرح أي سؤال أو اطلب شرحاً خطوة بخطوة!"
+            return "$timeGreeting! أنا جاهز لمساعدتك في « ${activeDocument.title} ». اطرح أي سؤال أو اطلب شرحاً مبسطاً!"
         }
-        return "$timeGreeting! في صف $gradeWithSeries، أي درس أو تمرين ترغب أن نراجعه معاً الآن؟"
+        return "$timeGreeting! كيف تسير مراجعتك اليوم؟ بماذا تحب أن نبدأ الآن؟"
     }
 
     if (languageCode.equals("de", ignoreCase = true)) {
@@ -4040,44 +4024,43 @@ private fun buildPersonalizedWelcomeMessage(
             in 12..17 -> "Guten Tag $userName"
             else -> "Guten Abend $userName"
         }
-        return "$timeGreeting! Welches Thema oder welche Übung für $gradeWithSeries möchtest du jetzt angehen?"
+        return "$timeGreeting! Wie läuft dein Lernen heute? Wobei darf ich dir helfen?"
     }
 
-    // French (default) — varies by time of day, student profile, and study habits
+    // French (default) — warm, natural, human greetings without repeating grade, level, or series
     val timeGreeting = when (hour) {
         in 5..8 -> listOf(
-            "Bonjour $userName ! Début de journée parfait pour prendre de l'avance.",
-            "Bon réveil $userName ! Rien de tel qu'une bonne révision matinale."
+            "Bonjour $userName ! Comment tu vas ce matin ?",
+            "Bonjour $userName ! Bien réveillé pour attaquer la journée ?"
         )[seed % 2]
         in 9..11 -> listOf(
-            "Bonjour $userName ! Comment avancent tes cours ce matin ?",
-            "Salut $userName ! Prêt pour une session productive ce matin ?"
+            "Bonjour $userName ! Comment avancent tes révisions ce matin ?",
+            "Salut $userName ! Tout se passe bien de ton côté ?"
         )[seed % 2]
         in 12..17 -> listOf(
-            "Bon après-midi $userName !",
-            "Salut $userName ! Bon courage pour tes révisions de cet après-midi."
+            "Salut $userName ! Comment se passe ta journée ?",
+            "Bon après-midi $userName ! Qu'est-ce qu'on fait avancer aujourd'hui ?"
         )[seed % 2]
         in 18..21 -> listOf(
-            "Bonsoir $userName ! C'est le moment idéal pour consolider la journée.",
-            "Bonsoir $userName ! Prêt pour faire le point sur tes devoirs de ce soir ?"
+            "Bonsoir $userName ! Comment s'est passée ta journée ?",
+            "Bonsoir $userName ! Tu veux faire un petit point tranquille ce soir ?"
         )[seed % 2]
         else -> listOf(
-            "Encore au travail à cette heure, $userName ? Beau sérieux !",
-            "Session nocturne, $userName ! On garde les idées claires et efficaces."
+            "Bonsoir $userName ! Encore debout pour travailler ?",
+            "Salut $userName ! On garde les idées claires, qu'est-ce qui te bloque ?"
         )[seed % 2]
     }
 
     if (activeDocument != null) {
         val prompts = listOf(
-            "On travaille ensemble sur « ${activeDocument.title} » (${activeDocument.subject}). Tu veux un résumé, une explication d'un passage ou qu'on résolve un exercice ?",
-            "J'ai bien le cours « ${activeDocument.title} » sous les yeux. Pose-moi directement ce qui te bloque !"
+            "J'ai « ${activeDocument.title} » juste avec moi. Tu veux un résumé, une explication simple ou qu'on avance sur un exercice ?",
+            "On regarde « ${activeDocument.title} » ensemble ? Dis-moi directement ce que tu veux comprendre."
         )
         return "$timeGreeting\n\n${prompts[seed % prompts.size]}"
     }
 
     val readsCount = userStats?.documentsReadCount ?: 0
     val streakDays = maxOf(userStats?.activeStreakDays ?: 0, studyStats?.studyStreakDays ?: 0)
-    val pagesCount = userStats?.pagesReadCount ?: 0
     val quizzesDone = studyStats?.quizzesCompleted ?: 0
     val favSubject = if (preferredList.isNotEmpty()) preferredList[seed % preferredList.size] else null
 
@@ -4085,35 +4068,34 @@ private fun buildPersonalizedWelcomeMessage(
 
     if (lastReadDoc != null) {
         habitOptions.add(
-            "Tu as récemment consulté « ${lastReadDoc.title} » en ${lastReadDoc.subject}. Veux-tu qu'on approfondisse un point de ce cours ou qu'on passe à un exercice ?"
+            "Tu étais sur « ${lastReadDoc.title} » récemment. Tu veux continuer dessus ou passer à tout autre chose ?"
         )
     }
     if (streakDays >= 2) {
-        val subjectFocus = favSubject ?: "tes matières de $gradeWithSeries"
         habitOptions.add(
-            "Bravo pour ta régularité ($streakDays jours d'étude d'affilée) ! Sur quoi veux-tu avancer aujourd'hui en $subjectFocus ?"
+            "Belle régularité, ça fait $streakDays jours que tu avances ! De quoi as-tu besoin aujourd'hui ?"
         )
     }
-    if (pagesCount >= 10 || readsCount >= 2) {
+    if (readsCount >= 2) {
         habitOptions.add(
-            "Avec déjà $readsCount document(s) étudié(s) et $pagesCount pages lues, tu gardes un bon rythme ! Quelle notion ou quel devoir veut-on attaquer ?"
+            "Tu tiens un bon rythme ! Un exercice qui résiste, une notion floue ou un document à trouver ?"
         )
     }
     if (quizzesDone >= 1) {
         habitOptions.add(
-            "Tu as déjà bouclé $quizzesDone quiz de révision ! Souhaites-tu t'entraîner encore en ${favSubject ?: gradeWithSeries} ou revoir une leçon précise ?"
+            "Envie de t'entraîner encore un peu ou de revoir une leçon tranquillement ?"
         )
     }
     if (favSubject != null) {
         habitOptions.add(
-            "En $gradeWithSeries, on travaille souvent sur $favSubject. Tu as un exercice à débloquer, un TP à préparer ou une question de cours ?"
+            "On peut revoir du $favSubject ou n'importe quel autre sujet. Dis-moi ce qui t'arrangerait là !"
         )
     }
 
     val genericVaried = listOf(
-        "En $gradeWithSeries, sur quelle matière ou quel devoir veux-tu que je t'aide maintenant ?",
-        "Pose ta question directement, envoie la photo d'un exercice ou demande-moi un document de $gradeWithSeries !",
-        "Tu prépares un devoir, un TP ou un examen ? Dis-moi le sujet et on avance étape par étape."
+        "Comment puis-je t'aider aujourd'hui ? Pose ta question comme tu veux.",
+        "Tu prépares un devoir ou un examen, ou tu as juste une question rapide ? Dis-moi tout.",
+        "Envoie ta question, la photo d'un exercice ou le sujet que tu cherches, on regarde ça ensemble."
     )
 
     val combined = if (habitOptions.isNotEmpty()) habitOptions + genericVaried else genericVaried

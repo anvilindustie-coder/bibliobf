@@ -25,6 +25,11 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
 
+class PdfPermanentlyUnavailableException(
+    val httpCode: Int,
+    override val message: String
+) : Exception(message)
+
 object PdfStorageManager {
     private const val TAG = "PdfStorageManager"
 
@@ -312,6 +317,7 @@ object PdfStorageManager {
             // 2. Try direct remote download URLs (Firebase Storage download URLs or external URLs)
             val candidateUrls = buildCandidateUrls(doc)
             var downloadSucceeded = false
+            var lastPermanentHttpCode = 0
 
             if (candidateUrls.isNotEmpty()) {
                 for (candidateUrl in candidateUrls) {
@@ -322,7 +328,12 @@ object PdfStorageManager {
                             targetFile = tempFile,
                             userAgent = "BiblioBF-Android-Client",
                             maxBytes = 50L * 1024L * 1024L,
-                            onProgress = onProgress
+                            onProgress = onProgress,
+                            onPermanentHttpError = { code ->
+                                if (code == 404 || code == 410 || lastPermanentHttpCode == 0) {
+                                    lastPermanentHttpCode = code
+                                }
+                            }
                         )
                         if (ok && tempFile.exists() && tempFile.length() > 50 && isPdfValid(tempFile)) {
                             if (targetFile.exists()) targetFile.delete()
@@ -382,6 +393,17 @@ object PdfStorageManager {
                 } catch (_: Exception) {}
                 onProgress(1.0f)
                 return@withContext Result.success(targetFile)
+            }
+
+            // If the remote file is permanently missing (HTTP 404/410) and Firestore chunks lack it too,
+            // surface the permanent error so the reader can report it to Admin and hide the dead document.
+            if (lastPermanentHttpCode == 404 || lastPermanentHttpCode == 410) {
+                return@withContext Result.failure(
+                    PdfPermanentlyUnavailableException(
+                        httpCode = lastPermanentHttpCode,
+                        message = "Fichier PDF introuvable sur le serveur (HTTP $lastPermanentHttpCode)."
+                    )
+                )
             }
 
             // 3. Guaranteed Native Vector PDF Fallback in isolated cache folder (never in downloads/)

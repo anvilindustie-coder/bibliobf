@@ -466,14 +466,26 @@ object SchoolDirectory {
         return customMatch ?: raw
     }
 
-    fun getBuiltInSchoolsForCity(city: String?): List<String> {
+    fun getBuiltInSchoolsForCity(
+        city: String?,
+        hiddenMap: Map<String, List<String>> = RemoteSchoolsManager.getHiddenBuiltInSnapshot()
+    ): List<String> {
         val normCity = normalizePlain(city.orEmpty())
         if (normCity.isBlank()) return emptyList()
         val matchedKey = BUILT_IN_SCHOOLS_BY_CITY.keys.firstOrNull { key ->
             val nk = normalizePlain(key)
             nk == normCity || nk.contains(normCity) || normCity.contains(nk)
         } ?: return emptyList()
+        val hiddenSet = hiddenMap.entries
+            .filter { (k, _) ->
+                val nk = normalizePlain(k)
+                nk == normCity || nk.contains(normCity) || normCity.contains(nk)
+            }
+            .flatMap { it.value }
+            .map { normalizeForComparison(it) }
+            .toSet()
         return BUILT_IN_SCHOOLS_BY_CITY[matchedKey].orEmpty()
+            .filterNot { hiddenSet.isNotEmpty() && normalizeForComparison(it) in hiddenSet }
     }
 
     /**
@@ -484,14 +496,15 @@ object SchoolDirectory {
     fun getSchoolsForCity(
         city: String?,
         strictCity: Boolean = false,
-        customMap: Map<String, List<String>> = RemoteSchoolsManager.getCustomSchoolsSnapshot()
+        customMap: Map<String, List<String>> = RemoteSchoolsManager.getCustomSchoolsSnapshot(),
+        hiddenMap: Map<String, List<String>> = RemoteSchoolsManager.getHiddenBuiltInSnapshot()
     ): List<String> {
         val normTarget = normalizePlain(city.orEmpty())
         if (normTarget.isBlank() || normTarget == "autre ville") {
             return if (strictCity) emptyList() else ALL_SCHOOLS
         }
 
-        val builtIn = getBuiltInSchoolsForCity(city)
+        val builtIn = getBuiltInSchoolsForCity(city, hiddenMap = hiddenMap)
         val customForCity = customMap.entries
             .filter { (k, _) ->
                 val nk = normalizePlain(k)
@@ -544,10 +557,16 @@ object SchoolDirectory {
         query: String,
         city: String? = null,
         strictCity: Boolean = true,
-        customMap: Map<String, List<String>> = RemoteSchoolsManager.getCustomSchoolsSnapshot()
+        customMap: Map<String, List<String>> = RemoteSchoolsManager.getCustomSchoolsSnapshot(),
+        hiddenMap: Map<String, List<String>> = RemoteSchoolsManager.getHiddenBuiltInSnapshot()
     ): List<String> {
         val cleanQuery = query.trim()
-        val baseList = getSchoolsForCity(city, strictCity = strictCity, customMap = customMap)
+        val baseList = getSchoolsForCity(
+            city = city,
+            strictCity = strictCity,
+            customMap = customMap,
+            hiddenMap = hiddenMap
+        )
         if (cleanQuery.isBlank()) {
             return if (strictCity) baseList else baseList
         }

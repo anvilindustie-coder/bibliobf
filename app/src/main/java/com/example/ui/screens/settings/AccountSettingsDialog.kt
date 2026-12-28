@@ -134,6 +134,7 @@ fun AccountAndSecurityDialog(
         RemoteSchoolsManager.prefetchAndListen(context)
     }
     val customSchools by RemoteSchoolsManager.customSchoolsFlow.collectAsStateWithLifecycle()
+    val hiddenBuiltInSchools by RemoteSchoolsManager.hiddenBuiltInFlow.collectAsStateWithLifecycle()
     val cities = remember(customSchools) { SchoolDirectory.getAllCities(customSchools) }
     val seriesOptions = remember(activeGrade) {
         (EducationTaxonomy.getSeriesOptionsForGrade(activeGrade) + EducationTaxonomy.ALL_SERIES_OPTIONS).distinct()
@@ -153,12 +154,13 @@ fun AccountAndSecurityDialog(
     var isCityExpanded by remember { mutableStateOf(false) }
     var isSchoolExpanded by remember { mutableStateOf(false) }
     var isSeriesExpanded by remember { mutableStateOf(false) }
-    val filteredSchools = remember(editSchoolName, editCity, customSchools) {
+    val filteredSchools = remember(editSchoolName, editCity, customSchools, hiddenBuiltInSchools) {
         SchoolDirectory.searchSchools(
             query = editSchoolName,
             city = editCity,
             strictCity = true,
-            customMap = customSchools
+            customMap = customSchools,
+            hiddenMap = hiddenBuiltInSchools
         )
     }
 

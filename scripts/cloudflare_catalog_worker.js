@@ -100,7 +100,7 @@ function timingSafeEqualStr(a, b) {
 function isAuthorizedAdminWrite(request, env) {
   if (!isAuthorizedClient(request)) return false;
   const required = String(env.ADMIN_SYNC_KEY || "").trim();
-  if (!required) return true;
+  if (!required) return false;
   const provided = String(request.headers.get("X-Admin-Key") || "").trim();
   return provided.length > 0 && timingSafeEqualStr(provided, required);
 }

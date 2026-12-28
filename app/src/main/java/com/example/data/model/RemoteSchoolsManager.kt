@@ -41,6 +41,7 @@ object RemoteSchoolsManager {
     private const val TAG = "RemoteSchoolsMgr"
     private const val PREFS_NAME = "bibliobf_remote_schools"
     private const val KEY_CUSTOM_SCHOOLS_JSON = "custom_schools_json"
+    private const val KEY_HIDDEN_BUILT_IN_JSON = "hidden_built_in_json"
     private const val KEY_LAST_SYNC_MS = "last_schools_sync_ms"
 
     private const val COLLECTION_META = "bibliobf_meta"
@@ -56,6 +57,9 @@ object RemoteSchoolsManager {
     private var memoryCustomSchools: Map<String, List<String>>? = null
 
     @Volatile
+    private var memoryHiddenBuiltIn: Map<String, List<String>>? = null
+
+    @Volatile
     private var realtimeListener: ListenerRegistration? = null
 
     @Volatile
@@ -63,6 +67,9 @@ object RemoteSchoolsManager {
 
     private val _customSchoolsFlow = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val customSchoolsFlow: StateFlow<Map<String, List<String>>> = _customSchoolsFlow.asStateFlow()
+
+    private val _hiddenBuiltInFlow = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val hiddenBuiltInFlow: StateFlow<Map<String, List<String>>> = _hiddenBuiltInFlow.asStateFlow()
 
     private val httpClient: OkHttpClient by lazy {
         NetworkHelper.vpnResilientHttp11Client.newBuilder()
@@ -118,24 +125,49 @@ object RemoteSchoolsManager {
         synchronized(cacheLock) {
             memoryCustomSchools?.let { return it }
             val appCtx = context.applicationContext ?: context
-            val raw = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_CUSTOM_SCHOOLS_JSON, "")
-                .orEmpty()
-            val parsed = parseCustomSchoolsJson(raw)
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val parsed = parseCustomSchoolsJson(prefs.getString(KEY_CUSTOM_SCHOOLS_JSON, "").orEmpty())
+            val hidden = parseCustomSchoolsJson(prefs.getString(KEY_HIDDEN_BUILT_IN_JSON, "").orEmpty())
             memoryCustomSchools = parsed
+            memoryHiddenBuiltIn = hidden
             _customSchoolsFlow.value = parsed
+            _hiddenBuiltInFlow.value = hidden
             return parsed
         }
     }
 
-    private fun persistCustomSchoolsLocally(context: Context, map: Map<String, List<String>>) {
-        val appCtx = context.applicationContext ?: context
-        val json = serializeCustomSchoolsJson(map)
+    fun getHiddenBuiltInSnapshot(context: Context? = null): Map<String, List<String>> {
+        memoryHiddenBuiltIn?.let { return it }
+        if (context == null) return emptyMap()
         synchronized(cacheLock) {
-            memoryCustomSchools = map
-            _customSchoolsFlow.value = map
+            memoryHiddenBuiltIn?.let { return it }
+            val appCtx = context.applicationContext ?: context
+            val raw = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_HIDDEN_BUILT_IN_JSON, "")
+                .orEmpty()
+            val parsed = parseCustomSchoolsJson(raw)
+            memoryHiddenBuiltIn = parsed
+            _hiddenBuiltInFlow.value = parsed
+            return parsed
+        }
+    }
+
+    private fun persistSchoolsConfigLocally(
+        context: Context,
+        customMap: Map<String, List<String>>,
+        hiddenMap: Map<String, List<String>> = memoryHiddenBuiltIn ?: getHiddenBuiltInSnapshot(context)
+    ) {
+        val appCtx = context.applicationContext ?: context
+        val customJson = serializeCustomSchoolsJson(customMap)
+        val hiddenJson = serializeCustomSchoolsJson(hiddenMap)
+        synchronized(cacheLock) {
+            memoryCustomSchools = customMap
+            memoryHiddenBuiltIn = hiddenMap
+            _customSchoolsFlow.value = customMap
+            _hiddenBuiltInFlow.value = hiddenMap
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .putString(KEY_CUSTOM_SCHOOLS_JSON, json)
+                .putString(KEY_CUSTOM_SCHOOLS_JSON, customJson)
+                .putString(KEY_HIDDEN_BUILT_IN_JSON, hiddenJson)
                 .putLong(KEY_LAST_SYNC_MS, System.currentTimeMillis())
                 .apply()
         }
@@ -186,8 +218,10 @@ object RemoteSchoolsManager {
                     }
                     if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
                     val jsonStr = snapshot.getString("customSchoolsJson").orEmpty()
+                    val hiddenStr = snapshot.getString("hiddenBuiltInJson").orEmpty()
                     val parsed = parseCustomSchoolsJson(jsonStr)
-                    persistCustomSchoolsLocally(appCtx, parsed)
+                    val hidden = parseCustomSchoolsJson(hiddenStr)
+                    persistSchoolsConfigLocally(appCtx, parsed, hidden)
                 }
         }.onFailure { e ->
             Log.d(TAG, "Realtime schools listener deferred: ${e.message}")
@@ -228,15 +262,16 @@ object RemoteSchoolsManager {
                     return@withLock getCustomSchoolsSnapshot(context)
                 }
                 val parsed = parseCustomSchoolsJson(d1Meta.data.optString("customSchoolsJson", ""))
-                persistCustomSchoolsLocally(context, parsed)
+                val hidden = parseCustomSchoolsJson(d1Meta.data.optString("hiddenBuiltInJson", ""))
+                persistSchoolsConfigLocally(context, parsed, hidden)
                 return@withLock parsed
             }
 
             // 2. Fallback: Firestore REST (while D1 Worker isn't deployed yet)
             val restParsed = fetchViaFirestoreRest(context)
             if (restParsed != null) {
-                persistCustomSchoolsLocally(context, restParsed)
-                return@withLock restParsed
+                persistSchoolsConfigLocally(context, restParsed.first, restParsed.second)
+                return@withLock restParsed.first
             }
 
             // 3. Fallback: Firestore SDK
@@ -253,13 +288,14 @@ object RemoteSchoolsManager {
                         .get().await()
                 }
                 if (snap != null && snap.exists()) {
-                    parseCustomSchoolsJson(snap.getString("customSchoolsJson"))
+                    parseCustomSchoolsJson(snap.getString("customSchoolsJson")) to
+                        parseCustomSchoolsJson(snap.getString("hiddenBuiltInJson"))
                 } else null
             }.getOrNull()
 
             if (sdkParsed != null) {
-                persistCustomSchoolsLocally(context, sdkParsed)
-                return@withLock sdkParsed
+                persistSchoolsConfigLocally(context, sdkParsed.first, sdkParsed.second)
+                return@withLock sdkParsed.first
             }
 
             getCustomSchoolsSnapshot(context)
@@ -284,7 +320,8 @@ object RemoteSchoolsManager {
         val appCtx = context.applicationContext ?: context
         // Pull latest cloud state first so we don't overwrite another admin addition
         val currentMap = refreshFromCloudInternal(appCtx, force = true).toMutableMap()
-        val existingBuiltIn = SchoolDirectory.getBuiltInSchoolsForCity(cleanCity)
+        val currentHidden = getHiddenBuiltInSnapshot(appCtx).toMutableMap()
+        val existingBuiltIn = SchoolDirectory.getBuiltInSchoolsForCity(cleanCity, hiddenMap = currentHidden)
         val existingCustom = currentMap[cleanCity].orEmpty()
         val combined = existingBuiltIn + existingCustom
 
@@ -296,12 +333,143 @@ object RemoteSchoolsManager {
         }
 
         currentMap[cleanCity] = (existingCustom + displaySchool).distinct()
-        val synced = pushCustomSchoolsMap(appCtx, currentMap)
+        // If this exact name was previously hidden as built-in, unhide it instead of duplicating
+        val normNew = SchoolDirectory.normalizeForComparison(displaySchool)
+        val hiddenForCity = currentHidden[cleanCity].orEmpty()
+            .filterNot { SchoolDirectory.normalizeForComparison(it) == normNew }
+        if (hiddenForCity.isEmpty()) currentHidden.remove(cleanCity) else currentHidden[cleanCity] = hiddenForCity
+
+        val synced = pushSchoolsConfigMaps(appCtx, currentMap, currentHidden)
         if (synced) {
             Result.success(displaySchool)
         } else {
-            Result.failure(Exception("Ajouté localement, mais échec de synchronisation Cloud (vérifiez la connexion ou les règles Firestore)."))
+            Result.failure(Exception("Ajouté localement, en attente de synchronisation Cloud."))
         }
+    }
+
+    suspend fun updateCustomEstablishmentAndSync(
+        context: Context,
+        oldCity: String,
+        oldDisplay: String,
+        newCity: String,
+        newName: String,
+        newSigle: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanOldCity = SchoolDirectory.canonicalizeCityName(oldCity)
+        val cleanNewCity = SchoolDirectory.canonicalizeCityName(newCity)
+        val newDisplay = formatEstablishmentDisplay(newName, newSigle)
+        if (cleanNewCity.isBlank() || cleanNewCity.equals("Autre ville", ignoreCase = true)) {
+            return@withContext Result.failure(Exception("Veuillez choisir ou saisir une ville valide."))
+        }
+        if (newDisplay.isBlank()) {
+            return@withContext Result.failure(Exception("Veuillez saisir le nom de l'établissement."))
+        }
+
+        val appCtx = context.applicationContext ?: context
+        val currentMap = refreshFromCloudInternal(appCtx, force = true).toMutableMap()
+        val currentHidden = getHiddenBuiltInSnapshot(appCtx)
+
+        val oldNorm = SchoolDirectory.normalizeForComparison(oldDisplay)
+        val newNorm = SchoolDirectory.normalizeForComparison(newDisplay)
+
+        // Check duplicate in target city (excluding the old entry itself if same city)
+        val targetBuiltIn = SchoolDirectory.getBuiltInSchoolsForCity(cleanNewCity, hiddenMap = currentHidden)
+        val targetCustom = currentMap[cleanNewCity].orEmpty()
+        val duplicateInTarget = (targetBuiltIn + targetCustom).any { existing ->
+            val eNorm = SchoolDirectory.normalizeForComparison(existing)
+            eNorm == newNorm && !(cleanOldCity.equals(cleanNewCity, ignoreCase = true) && eNorm == oldNorm)
+        }
+        if (duplicateInTarget) {
+            return@withContext Result.failure(Exception("Un établissement portant ce nom existe déjà dans $cleanNewCity."))
+        }
+
+        // Remove from old city
+        val remainingOld = currentMap[cleanOldCity].orEmpty().filterNot {
+            SchoolDirectory.normalizeForComparison(it) == oldNorm
+        }
+        if (remainingOld.isEmpty()) currentMap.remove(cleanOldCity) else currentMap[cleanOldCity] = remainingOld
+
+        // Add to new city
+        val updatedNewCityList = (currentMap[cleanNewCity].orEmpty()
+            .filterNot { SchoolDirectory.normalizeForComparison(it) == newNorm } + newDisplay).distinct()
+        currentMap[cleanNewCity] = updatedNewCityList
+
+        val synced = pushSchoolsConfigMaps(appCtx, currentMap, currentHidden)
+        if (synced) Result.success(newDisplay)
+        else Result.failure(Exception("Modification enregistrée localement, en attente de synchronisation Cloud."))
+    }
+
+    suspend fun replaceBuiltInEstablishmentAndSync(
+        context: Context,
+        oldCity: String,
+        oldDisplay: String,
+        newCity: String,
+        newName: String,
+        newSigle: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanOldCity = SchoolDirectory.canonicalizeCityName(oldCity)
+        val cleanNewCity = SchoolDirectory.canonicalizeCityName(newCity)
+        val newDisplay = formatEstablishmentDisplay(newName, newSigle)
+        if (cleanNewCity.isBlank() || cleanNewCity.equals("Autre ville", ignoreCase = true)) {
+            return@withContext Result.failure(Exception("Veuillez choisir ou saisir une ville valide."))
+        }
+        if (newDisplay.isBlank()) {
+            return@withContext Result.failure(Exception("Veuillez saisir le nom de l'établissement."))
+        }
+
+        val appCtx = context.applicationContext ?: context
+        val currentMap = refreshFromCloudInternal(appCtx, force = true).toMutableMap()
+        val currentHidden = getHiddenBuiltInSnapshot(appCtx).toMutableMap()
+
+        val oldNorm = SchoolDirectory.normalizeForComparison(oldDisplay)
+        val newNorm = SchoolDirectory.normalizeForComparison(newDisplay)
+
+        // Hide old built-in entry
+        val oldHiddenList = (currentHidden[cleanOldCity].orEmpty() + oldDisplay).distinctBy {
+            SchoolDirectory.normalizeForComparison(it)
+        }
+        currentHidden[cleanOldCity] = oldHiddenList
+
+        // If user restored/renamed back to the same exact entry in the same city, simply unhide it
+        if (cleanOldCity.equals(cleanNewCity, ignoreCase = true) && oldNorm == newNorm) {
+            return@withContext Result.success(newDisplay)
+        }
+
+        // Remove if same name was hidden in target city
+        val cleanedTargetHidden = currentHidden[cleanNewCity].orEmpty().filterNot {
+            SchoolDirectory.normalizeForComparison(it) == newNorm
+        }
+        if (cleanedTargetHidden.isEmpty()) currentHidden.remove(cleanNewCity) else currentHidden[cleanNewCity] = cleanedTargetHidden
+
+        // Check duplicate in target city
+        val targetBuiltIn = SchoolDirectory.getBuiltInSchoolsForCity(cleanNewCity, hiddenMap = currentHidden)
+        val targetCustom = currentMap[cleanNewCity].orEmpty()
+        if ((targetBuiltIn + targetCustom).any { SchoolDirectory.normalizeForComparison(it) == newNorm }) {
+            return@withContext Result.failure(Exception("Un établissement portant ce nom existe déjà dans $cleanNewCity."))
+        }
+
+        currentMap[cleanNewCity] = (targetCustom + newDisplay).distinct()
+        val synced = pushSchoolsConfigMaps(appCtx, currentMap, currentHidden)
+        if (synced) Result.success(newDisplay)
+        else Result.failure(Exception("Modification enregistrée localement, en attente de synchronisation Cloud."))
+    }
+
+    suspend fun hideBuiltInEstablishmentAndSync(
+        context: Context,
+        city: String,
+        establishmentDisplay: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanCity = SchoolDirectory.canonicalizeCityName(city)
+        val appCtx = context.applicationContext ?: context
+        val currentMap = refreshFromCloudInternal(appCtx, force = true)
+        val currentHidden = getHiddenBuiltInSnapshot(appCtx).toMutableMap()
+        val updated = (currentHidden[cleanCity].orEmpty() + establishmentDisplay).distinctBy {
+            SchoolDirectory.normalizeForComparison(it)
+        }
+        currentHidden[cleanCity] = updated
+        val synced = pushSchoolsConfigMaps(appCtx, currentMap, currentHidden)
+        if (synced) Result.success(Unit)
+        else Result.failure(Exception("Masqué localement, en attente de synchronisation Cloud."))
     }
 
     suspend fun removeCustomEstablishmentAndSync(
@@ -312,6 +480,7 @@ object RemoteSchoolsManager {
         val cleanCity = SchoolDirectory.canonicalizeCityName(city)
         val appCtx = context.applicationContext ?: context
         val currentMap = refreshFromCloudInternal(appCtx, force = true).toMutableMap()
+        val currentHidden = getHiddenBuiltInSnapshot(appCtx)
         val list = currentMap[cleanCity].orEmpty().filterNot {
             it.equals(establishmentDisplay, ignoreCase = true)
         }
@@ -320,26 +489,30 @@ object RemoteSchoolsManager {
         } else {
             currentMap[cleanCity] = list
         }
-        val synced = pushCustomSchoolsMap(appCtx, currentMap)
+        val synced = pushSchoolsConfigMaps(appCtx, currentMap, currentHidden)
         if (synced) Result.success(Unit)
         else Result.failure(Exception("Suppression enregistrée localement, en attente de synchronisation Cloud."))
     }
 
-    private suspend fun pushCustomSchoolsMap(
+    private suspend fun pushSchoolsConfigMaps(
         appCtx: Context,
-        updatedMap: Map<String, List<String>>
+        updatedCustomMap: Map<String, List<String>>,
+        updatedHiddenMap: Map<String, List<String>>
     ): Boolean {
-        persistCustomSchoolsLocally(appCtx, updatedMap)
-        val jsonStr = serializeCustomSchoolsJson(updatedMap)
+        persistSchoolsConfigLocally(appCtx, updatedCustomMap, updatedHiddenMap)
+        val customJsonStr = serializeCustomSchoolsJson(updatedCustomMap)
+        val hiddenJsonStr = serializeCustomSchoolsJson(updatedHiddenMap)
         val now = System.currentTimeMillis()
         val payload = mapOf(
-            "customSchoolsJson" to jsonStr,
+            "customSchoolsJson" to customJsonStr,
+            "hiddenBuiltInJson" to hiddenJsonStr,
             "updatedAt" to now
         )
 
         // 1. Primary: Cloudflare D1 (/meta/schools_config)
         val d1Payload = JSONObject()
-            .put("customSchoolsJson", jsonStr)
+            .put("customSchoolsJson", customJsonStr)
+            .put("hiddenBuiltInJson", hiddenJsonStr)
             .put("updatedAt", now)
         val d1Ok = runCatching {
             com.example.data.remote.CloudflareD1AuthClient.publishAppMeta(DOC_SCHOOLS_CONFIG, d1Payload).isSuccess
@@ -384,11 +557,12 @@ object RemoteSchoolsManager {
             Log.w(TAG, "Firestore SDK schools_config write failed: ${e.message}")
         }
 
-        // 2. REST Fallback
+        // 3. REST Fallback
         val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(appCtx) ?: return false
         val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_SCHOOLS_CONFIG?key=$apiKey"
         val fields = JSONObject()
-            .put("customSchoolsJson", JSONObject().put("stringValue", jsonStr))
+            .put("customSchoolsJson", JSONObject().put("stringValue", customJsonStr))
+            .put("hiddenBuiltInJson", JSONObject().put("stringValue", hiddenJsonStr))
             .put("updatedAt", JSONObject().put("integerValue", now.toString()))
         val body = JSONObject().put("fields", fields).toString()
 
@@ -438,7 +612,7 @@ object RemoteSchoolsManager {
         }
     }
 
-    private fun fetchViaFirestoreRest(context: Context): Map<String, List<String>>? {
+    private fun fetchViaFirestoreRest(context: Context): Pair<Map<String, List<String>>, Map<String, List<String>>>? {
         val (projectId, apiKey, dbId) = resolveFirestoreRestConfig(context) ?: return null
         val endpoint = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_META/$DOC_SCHOOLS_CONFIG?key=$apiKey"
         return try {
@@ -453,7 +627,8 @@ object RemoteSchoolsManager {
                 val raw = resp.body?.string().orEmpty()
                 val fields = JSONObject(raw).optJSONObject("fields") ?: return null
                 val jsonStr = fields.optJSONObject("customSchoolsJson")?.optString("stringValue", "").orEmpty()
-                parseCustomSchoolsJson(jsonStr)
+                val hiddenStr = fields.optJSONObject("hiddenBuiltInJson")?.optString("stringValue", "").orEmpty()
+                parseCustomSchoolsJson(jsonStr) to parseCustomSchoolsJson(hiddenStr)
             }
         } catch (_: Throwable) {
             null
@@ -462,6 +637,8 @@ object RemoteSchoolsManager {
 
     internal fun clearCacheForTests() {
         memoryCustomSchools = null
+        memoryHiddenBuiltIn = null
         _customSchoolsFlow.value = emptyMap()
+        _hiddenBuiltInFlow.value = emptyMap()
     }
 }

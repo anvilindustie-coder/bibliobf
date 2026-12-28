@@ -234,6 +234,7 @@ fun PdfReaderScreen(
         withContext(Dispatchers.IO) {
             try {
                 var file = PdfStorageManager.getLocalFile(context, doc.id)
+                var downloadResult: Result<File>? = null
                 if (file == null || !file.exists() || !PdfStorageManager.isPdfValid(file)) {
                     withContext(Dispatchers.Main) {
                         readerState = PdfReaderUiState.Loading("Téléchargement du document...", 0.1f)
@@ -256,22 +257,40 @@ fun PdfReaderScreen(
                             }
                         }
                     }
+                    downloadResult = result
                     file = result.getOrNull()
                 }
 
                 if (file == null || !file.exists()) {
-                    com.example.util.AppErrorReporter.reportNonFatal(
-                        context = context,
-                        category = "DOCUMENT",
-                        title = "Fichier PDF introuvable ou téléchargement échoué",
-                        details = "pdfUrl=${doc.pdfUrl ?: "null"}",
-                        docId = doc.id,
-                        docTitle = doc.title,
-                        screen = "PdfReader",
-                        userGrade = doc.gradeLevel
-                    )
-                    withContext(Dispatchers.Main) {
-                        readerState = PdfReaderUiState.Error("Le fichier PDF n'est pas disponible pour le moment.")
+                    val failureEx = downloadResult?.exceptionOrNull()
+                    if (failureEx is com.example.util.PdfPermanentlyUnavailableException) {
+                        repository.reportAndAutoHideBrokenDocument(
+                            doc = doc,
+                            reason = "Fichier PDF supprimé ou introuvable",
+                            httpCode = failureEx.httpCode,
+                            userId = userId,
+                            screen = "PdfReader"
+                        )
+                        withContext(Dispatchers.Main) {
+                            readerState = PdfReaderUiState.Error(
+                                "Ce document n'est plus disponible. Il a été signalé à l'équipe et masqué de votre bibliothèque."
+                            )
+                        }
+                    } else {
+                        com.example.util.AppErrorReporter.reportNonFatal(
+                            context = context,
+                            category = "DOCUMENT",
+                            title = "Fichier PDF introuvable ou téléchargement échoué",
+                            details = "pdfUrl=${doc.pdfUrl ?: "null"}",
+                            docId = doc.id,
+                            docTitle = doc.title,
+                            screen = "PdfReader",
+                            userId = userId.orEmpty(),
+                            userGrade = doc.gradeLevel
+                        )
+                        withContext(Dispatchers.Main) {
+                            readerState = PdfReaderUiState.Error("Le fichier PDF n'est pas disponible pour le moment.")
+                        }
                     }
                     return@withContext
                 }
@@ -304,24 +323,22 @@ fun PdfReaderScreen(
                     }
                 } else {
                     renderer.close()
-                    com.example.util.AppErrorReporter.reportNonFatal(
-                        context = context,
-                        category = "DOCUMENT",
-                        title = "PDF illisible (0 page rendue)",
-                        details = "fileSize=${file.length()} pdfUrl=${doc.pdfUrl ?: "null"}",
-                        docId = doc.id,
-                        docTitle = doc.title,
-                        screen = "PdfReader",
-                        userGrade = doc.gradeLevel
+                    repository.reportAndAutoHideBrokenDocument(
+                        doc = doc,
+                        reason = "PDF illisible (0 page rendue, taille=${file.length()} o)",
+                        userId = userId,
+                        screen = "PdfReader"
                     )
                     withContext(Dispatchers.Main) {
                         localFile = file
                         readerState = PdfReaderUiState.Error(
-                            message = "Impossible d'afficher ce PDF dans le lecteur interne.",
+                            message = "Ce document est corrompu. Il a été signalé à l'équipe et masqué de votre bibliothèque.",
                             file = file
                         )
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 com.example.util.AppErrorReporter.reportNonFatal(
                     context = context,
@@ -331,6 +348,7 @@ fun PdfReaderScreen(
                     docId = doc.id,
                     docTitle = doc.title,
                     screen = "PdfReader",
+                    userId = userId.orEmpty(),
                     userGrade = doc.gradeLevel
                 )
                 withContext(Dispatchers.Main) {

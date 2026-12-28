@@ -39,7 +39,7 @@ class CloudSyncWorker(
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.UPDATE,
+                    ExistingPeriodicWorkPolicy.KEEP,
                     syncRequest
                 )
             } catch (e: Throwable) {
@@ -81,6 +81,9 @@ class CloudSyncWorker(
             }
             val activeUser = if (!activeStoredId.isNullOrBlank()) db.userDao().getUserDirect(activeStoredId) else null
             repo.syncBroadcastNotifications(applicationContext, activeUser)
+            if (activeUser?.role.equals("ADMIN", ignoreCase = true)) {
+                AdminAlertMonitor.checkAndNotifyIfNeeded(applicationContext)
+            }
             Log.d(TAG, "Synchronisation terminée avec succès : $syncedCount documents et notifications vérifiées.")
             Result.success()
         } catch (e: Exception) {

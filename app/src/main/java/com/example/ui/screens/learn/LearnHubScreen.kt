@@ -168,6 +168,7 @@ fun LearnHubScreen(
     if (showNotificationsModal) {
         NotificationsTrayModal(
             notifications = notifications,
+            isAdmin = currentUser?.role.equals("ADMIN", ignoreCase = true),
             onDismiss = { showNotificationsModal = false },
             onMarkAllAsRead = {
                 coroutineScope.launch {

@@ -77,23 +77,43 @@ object RealtimeNotificationSyncManager {
         val userId = currentUser?.id
 
         var delivered = 0
-        val staticResult = GitHubNotificationsClient.fetchGlobalNotifications(
-            context = appContext,
-            userGrade = userGrade,
-            userId = userId
-        )
-
         val mergedById = LinkedHashMap<String, JSONObject>()
-        if (staticResult.succeeded && !staticResult.notModified) {
+
+        // 1) Primary: Cloudflare D1 (/notifications-db) — instant admin broadcasts & USER targeting, 0 Firestore quota
+        val d1Notifs = try {
+            com.example.data.remote.CloudflareD1AuthClient.fetchNotifications(
+                userGrade = userGrade,
+                userId = userId
+            )
+        } catch (_: Throwable) {
+            null
+        }
+        val d1Succeeded = d1Notifs != null
+        d1Notifs?.forEach { item ->
+            val id = item.optString("id").trim()
+            if (id.isNotBlank()) mergedById[id] = item
+        }
+
+        // 2) Secondary: static GitHub / Cloudflare notifications.json (if D1 unreachable or empty)
+        val staticResult = if (!d1Succeeded || mergedById.isEmpty()) {
+            GitHubNotificationsClient.fetchGlobalNotifications(
+                context = appContext,
+                userGrade = userGrade,
+                userId = userId
+            )
+        } else {
+            null
+        }
+        if (staticResult != null && staticResult.succeeded && !staticResult.notModified) {
             staticResult.items.forEach { item ->
                 val id = item.optString("id").trim()
-                if (id.isNotBlank()) mergedById[id] = item
+                if (id.isNotBlank() && !mergedById.containsKey(id)) mergedById[id] = item
             }
         }
 
-        // Only hit Firestore if static JSON failed OR once every 30 min for personal USER messages
+        // 3) Rare fallback to Firestore only if D1 failed (avoid quota burn)
         val nowMs = System.currentTimeMillis()
-        val needsFirestoreFallback = (!staticResult.succeeded || !userId.isNullOrBlank()) &&
+        val needsFirestoreFallback = !d1Succeeded &&
             (nowMs - lastFirestoreFallbackAtMs) >= FIRESTORE_FALLBACK_INTERVAL_MS &&
             !FirebaseService.isNotificationsQuotaBackedOff(nowMs)
         if (needsFirestoreFallback) {
@@ -101,7 +121,7 @@ object RealtimeNotificationSyncManager {
             val firebase = FirebaseService(appContext)
             firebase.fetchBroadcastNotifications(userGrade = userGrade, userId = userId).forEach { item ->
                 val id = item.optString("id").trim()
-                if (id.isNotBlank()) mergedById[id] = item
+                if (id.isNotBlank() && !mergedById.containsKey(id)) mergedById[id] = item
             }
         }
 
@@ -223,6 +243,12 @@ object RealtimeNotificationSyncManager {
                     }
                 }
             } catch (_: Exception) {}
+        }
+
+        if (currentUser?.role.equals("ADMIN", ignoreCase = true)) {
+            try {
+                delivered += AdminAlertMonitor.checkAndNotifyIfNeeded(appContext)
+            } catch (_: Throwable) {}
         }
 
         return delivered

@@ -190,14 +190,23 @@ fun SearchScreen(
             val userSchool = currentUser?.schoolName?.trim()
             val activeTargetGrade = selectedGrade ?: userGrade
             val normTargetGrade = GradeMatcher.normalizeGrade(activeTargetGrade)
+            val parsedQuery = com.example.util.SmartDocumentSearch.parseQuery(searchQuery)
+            val hasActiveQuery = parsedQuery.normalized.isNotBlank()
 
             data class ScoredSearchItem(
                 val doc: DocumentEntity,
+                val matchedContent: Int,
+                val queryScore: Int,
                 val tier: Int,
                 val relevance: Int
             )
 
             tabFiltered.map { doc ->
+                val match = if (hasActiveQuery) {
+                    com.example.util.SmartDocumentSearch.scoreDocument(doc, parsedQuery, selectedGrade)
+                } else {
+                    null
+                }
                 val tier = if (activeTargetGrade.isBlank()) {
                     0
                 } else {
@@ -210,18 +219,39 @@ fun SearchScreen(
                 }
                 val relevance = GradeMatcher.calculateRelevanceScore(doc, activeTargetGrade, userSeries, preferredSubs) +
                     (if (!userSchool.isNullOrBlank() && doc.title.contains(userSchool, ignoreCase = true)) 40 else 0)
-                ScoredSearchItem(doc, tier, relevance)
+                ScoredSearchItem(
+                    doc = doc,
+                    matchedContent = match?.matchedContentCount ?: 0,
+                    queryScore = match?.score ?: 0,
+                    tier = tier,
+                    relevance = relevance
+                )
             }.sortedWith(
-                compareByDescending<ScoredSearchItem> { it.tier }
-                    .thenByDescending { it.relevance }
-                    .thenByDescending {
-                        when (sortBy) {
-                            SortOption.POPULAR -> (it.doc.readCount + it.doc.downloadCount * 3).toLong()
-                            SortOption.TOP_RATED -> (it.doc.rating * 100).toLong()
-                            SortOption.RECENT -> it.doc.publicationDateMillis
-                            else -> it.doc.publicationDateMillis
+                if (hasActiveQuery) {
+                    compareByDescending<ScoredSearchItem> { it.matchedContent }
+                        .thenByDescending { it.queryScore }
+                        .thenByDescending { it.tier }
+                        .thenByDescending { it.relevance }
+                        .thenByDescending {
+                            when (sortBy) {
+                                SortOption.POPULAR -> (it.doc.readCount + it.doc.downloadCount * 3).toLong()
+                                SortOption.TOP_RATED -> (it.doc.rating * 100).toLong()
+                                SortOption.RECENT -> it.doc.publicationDateMillis
+                                else -> it.doc.publicationDateMillis
+                            }
                         }
-                    }
+                } else {
+                    compareByDescending<ScoredSearchItem> { it.tier }
+                        .thenByDescending { it.relevance }
+                        .thenByDescending {
+                            when (sortBy) {
+                                SortOption.POPULAR -> (it.doc.readCount + it.doc.downloadCount * 3).toLong()
+                                SortOption.TOP_RATED -> (it.doc.rating * 100).toLong()
+                                SortOption.RECENT -> it.doc.publicationDateMillis
+                                else -> it.doc.publicationDateMillis
+                            }
+                        }
+                }
             ).map { it.doc }
         }
         value = resolved to false

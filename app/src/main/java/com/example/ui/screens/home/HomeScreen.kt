@@ -1085,7 +1085,7 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     SuggestionCategoryPill(
-                                        label = "Pour toi ($userGrade)",
+                                        label = "Pour toi",
                                         icon = Icons.Filled.School,
                                         isSelected = selectedSuggestionCategory == "POUR_TOI",
                                         onClick = { selectedSuggestionCategory = "POUR_TOI" }
@@ -1421,6 +1421,7 @@ fun HomeScreen(
                 val studentRequests by repository.getStudentDocumentRequests(modalUserId).collectAsStateWithLifecycle(initialValue = emptyList())
                 NotificationsTrayModal(
                     notifications = notifsList,
+                    isAdmin = currentUser?.role.equals("ADMIN", ignoreCase = true),
                     onDismiss = { showNotificationsTrayModal = false },
                     onMarkAllAsRead = {
                         scope.launch {

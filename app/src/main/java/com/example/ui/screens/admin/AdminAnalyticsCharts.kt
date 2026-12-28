@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
@@ -14,7 +15,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Timeline
@@ -50,13 +53,17 @@ private enum class DailyChartMode {
     BOTH, OPENS, NEW_OPENS, CONSULTATIONS
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminDailyMetricsChartCard(
     opens14Days: List<AppAnalyticsManager.DailyPoint>,
     consultations14Days: List<AppAnalyticsManager.DailyPoint>,
     isDark: Boolean,
     modifier: Modifier = Modifier,
-    newOpens14Days: List<AppAnalyticsManager.DailyPoint> = emptyList()
+    newOpens14Days: List<AppAnalyticsManager.DailyPoint> = emptyList(),
+    isLoading: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    onDayPeopleClick: ((dayKey: String, shortLabel: String) -> Unit)? = null
 ) {
     var mode by remember { mutableStateOf(DailyChartMode.BOTH) }
     val pointCount = maxOf(opens14Days.size, newOpens14Days.size, consultations14Days.size).coerceAtLeast(1)
@@ -120,6 +127,30 @@ fun AdminDailyMetricsChartCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+                if (onRefresh != null) {
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isLoading,
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("btn_refresh_daily_chart")
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = ElectricBlueGlow
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = "Actualiser les statistiques",
+                                tint = ElectricBlueGlow,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -189,37 +220,77 @@ fun AdminDailyMetricsChartCard(
                     DailyChartMode.CONSULTATIONS -> consultations14Days.maxOfOrNull { it.count } ?: 0L
                     DailyChartMode.BOTH -> maxOf(
                         opens14Days.maxOfOrNull { it.count } ?: 0L,
+                        newOpens14Days.maxOfOrNull { it.count } ?: 0L,
                         consultations14Days.maxOfOrNull { it.count } ?: 0L
                     )
                 }
                 rawMax.coerceAtLeast(4L)
             }
 
-            // Selected day pill readout
+            // Selected day pill readout (FlowRow avoids overflow on compact widths; clickable to view people)
             val safeIdx = selectedIdx.coerceIn(0, (pointCount - 1).coerceAtLeast(0))
             val selOpen = opens14Days.getOrNull(safeIdx)
             val selNewOpen = newOpens14Days.getOrNull(safeIdx)
             val selConsult = consultations14Days.getOrNull(safeIdx)
             val selLabel = selOpen?.shortLabel ?: selConsult?.shortLabel ?: selNewOpen?.shortLabel ?: "--/--"
+            val selDayKey = selOpen?.dayKey ?: selConsult?.dayKey ?: selNewOpen?.dayKey ?: ""
+            val canOpenDayPeople = onDayPeopleClick != null && selDayKey.isNotBlank()
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (isDark) Color(0x330F172A) else Color(0xFFF1F5F9),
-                border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(
+                    0.8.dp,
+                    if (canOpenDayPeople) ElectricBluePrimary.copy(alpha = 0.35f)
+                    else if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { base ->
+                        if (canOpenDayPeople) {
+                            base
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onDayPeopleClick?.invoke(selDayKey, selLabel) }
+                                .testTag("btn_chart_day_people")
+                        } else base
+                    }
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Jour : $selLabel",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = textPrimary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Jour : $selLabel",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textPrimary
+                        )
+                        if (canOpenDayPeople) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Voir les personnes",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ElectricBlueGlow
+                                )
+                                Icon(
+                                    Icons.Filled.ChevronRight,
+                                    contentDescription = null,
+                                    tint = ElectricBlueGlow,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
@@ -269,35 +340,73 @@ fun AdminDailyMetricsChartCard(
                 }
             }
 
-            // Interactive Canvas bar + trend chart
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
+            val allZero = totalOpens14 == 0L && totalNewOpens14 == 0L && totalConsults14 == 0L
+            if (isLoading && allZero) {
+                Box(
                     modifier = Modifier
-                        .height(150.dp)
-                        .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.End
+                        .fillMaxWidth()
+                        .height(150.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("$maxVal", fontSize = 9.5.sp, color = textSecondary)
-                    Text("${maxVal / 2}", fontSize = 9.5.sp, color = textSecondary)
-                    Text("0", fontSize = 9.5.sp, color = textSecondary)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.4.dp,
+                            color = ElectricBlueGlow
+                        )
+                        Text(
+                            text = "Chargement du graphique...",
+                            fontSize = 12.sp,
+                            color = textSecondary
+                        )
+                    }
                 }
-
-                Canvas(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(150.dp)
-                        .pointerInput(pointCount) {
-                            detectTapGestures { offset ->
-                                val slotW = size.width.toFloat() / pointCount.toFloat()
-                                val tapped = (offset.x / slotW).toInt().coerceIn(0, pointCount - 1)
-                                selectedIdx = tapped
-                            }
-                        }
+            } else {
+                // Interactive Canvas bar + trend chart
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .height(150.dp)
+                            .padding(end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text("$maxVal", fontSize = 9.5.sp, color = textSecondary, maxLines = 1)
+                        Text("${maxVal / 2}", fontSize = 9.5.sp, color = textSecondary, maxLines = 1)
+                        Text("0", fontSize = 9.5.sp, color = textSecondary, maxLines = 1)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(150.dp)
+                    ) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(pointCount) {
+                                    detectTapGestures { offset ->
+                                        val slotW = size.width.toFloat() / pointCount.toFloat()
+                                        val tapped = (offset.x / slotW).toInt().coerceIn(0, pointCount - 1)
+                                        selectedIdx = tapped
+                                    }
+                                }
+                                .pointerInput(pointCount) {
+                                    detectHorizontalDragGestures { change, _ ->
+                                        change.consume()
+                                        val slotW = size.width.toFloat() / pointCount.toFloat()
+                                        val dragged = (change.position.x / slotW).toInt().coerceIn(0, pointCount - 1)
+                                        selectedIdx = dragged
+                                    }
+                                }
+                        ) {
                     val w = size.width
                     val h = size.height
                     val topPad = 10.dp.toPx()
@@ -346,22 +455,32 @@ fun AdminDailyMetricsChartCard(
 
                         when (mode) {
                             DailyChartMode.BOTH -> {
-                                val barW = (slotW * 0.30f).coerceIn(4f, 11.dp.toPx())
-                                val gap = 2.dp.toPx()
+                                val barW = (slotW * 0.23f).coerceIn(3f, 8.dp.toPx())
+                                val gap = 1.5.dp.toPx()
+                                val totalGroupW = barW * 3f + gap * 2f
+                                val startX = centerX - totalGroupW / 2f
                                 if (openH > 0f) {
                                     drawRoundRect(
                                         color = if (i == safeIdx) openColor else openColor.copy(alpha = 0.72f),
-                                        topLeft = Offset(centerX - barW - gap / 2f, topPad + chartH - openH),
+                                        topLeft = Offset(startX, topPad + chartH - openH),
                                         size = Size(barW, openH),
-                                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                                    )
+                                }
+                                if (newOpenH > 0f) {
+                                    drawRoundRect(
+                                        color = if (i == safeIdx) newOpenColor else newOpenColor.copy(alpha = 0.76f),
+                                        topLeft = Offset(startX + barW + gap, topPad + chartH - newOpenH),
+                                        size = Size(barW, newOpenH),
+                                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                                     )
                                 }
                                 if (consultH > 0f) {
                                     drawRoundRect(
                                         color = if (i == safeIdx) consultColor else consultColor.copy(alpha = 0.78f),
-                                        topLeft = Offset(centerX + gap / 2f, topPad + chartH - consultH),
+                                        topLeft = Offset(startX + (barW + gap) * 2f, topPad + chartH - consultH),
                                         size = Size(barW, consultH),
-                                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                                     )
                                 }
                             }
@@ -447,6 +566,30 @@ fun AdminDailyMetricsChartCard(
                         drawCircle(color = activeColor, radius = 4.5.dp.toPx(), center = pt)
                         drawCircle(color = Color.White, radius = 2.dp.toPx(), center = pt)
                     }
+                        }
+                        if (allZero) {
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Aucune donnée sur les 14 derniers jours",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = textSecondary
+                                )
+                                if (onRefresh != null) {
+                                    TextButton(
+                                        onClick = onRefresh,
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) {
+                                        Text("Actualiser", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ElectricBlueGlow)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -458,7 +601,7 @@ fun AdminDailyMetricsChartCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 24.dp),
+                    .padding(start = 30.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 tickIndices.forEach { idx ->
@@ -481,7 +624,8 @@ fun AdminDailyMetricsChartCard(
 fun AdminRetentionCard(
     retention: AppAnalyticsManager.RetentionReport,
     isDark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCohortClick: ((cohort: String) -> Unit)? = null
 ) {
     val textPrimary = if (isDark) DarkTextPrimary else LightTextPrimary
     val textSecondary = if (isDark) DarkTextSecondary else LightTextSecondary
@@ -548,7 +692,8 @@ fun AdminRetentionCard(
                     detail = "${retention.retainedD1Count}/${retention.eligibleD1Count}",
                     accent = ElectricBluePrimary,
                     isDark = isDark,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    onClick = onCohortClick?.let { cb -> { cb("D1") } }
                 )
                 RetentionKpiPill(
                     label = "Rétention J+7",
@@ -556,7 +701,8 @@ fun AdminRetentionCard(
                     detail = "${retention.retainedD7Count}/${retention.eligibleD7Count}",
                     accent = BibliobfPurple,
                     isDark = isDark,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    onClick = onCohortClick?.let { cb -> { cb("D7") } }
                 )
                 RetentionKpiPill(
                     label = "Actifs (7j)",
@@ -564,7 +710,8 @@ fun AdminRetentionCard(
                     detail = "${retention.active7dCount}/${retention.totalUsers}",
                     accent = BibliobfGreen,
                     isDark = isDark,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    onClick = onCohortClick?.let { cb -> { cb("WAU") } }
                 )
             }
 
@@ -671,10 +818,16 @@ private fun RetentionKpiPill(
     detail: String,
     accent: Color,
     isDark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .let { base ->
+                if (onClick != null) base.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+                else base
+            },
         shape = RoundedCornerShape(12.dp),
         color = accent.copy(alpha = if (isDark) 0.14f else 0.10f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
@@ -712,7 +865,8 @@ private fun RetentionKpiPill(
 fun AdminCityActivityCard(
     cities: List<AppAnalyticsManager.CityActivityItem>,
     isDark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCityClick: ((cityName: String) -> Unit)? = null
 ) {
     var showAllCities by remember { mutableStateOf(false) }
     val textPrimary = if (isDark) DarkTextPrimary else LightTextPrimary
@@ -803,7 +957,15 @@ fun AdminCityActivityCard(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isDark) Color(0x331E293B) else Color(0xFFF8FAFC),
                             border = BorderStroke(0.8.dp, if (isDark) DarkGlassBorder else Color(0xFFE2E8F0)),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .let { base ->
+                                    if (onCityClick != null) {
+                                        base
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onCityClick(city.cityName) }
+                                    } else base
+                                }
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -842,12 +1004,22 @@ fun AdminCityActivityCard(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Text(
-                                        text = "${city.studentsCount} élève(s)",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = barColor
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "${city.studentsCount} élève(s)",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = barColor
+                                        )
+                                        if (onCityClick != null) {
+                                            Icon(
+                                                Icons.Filled.ChevronRight,
+                                                contentDescription = null,
+                                                tint = barColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                 }
 
                                 // Proportional horizontal progress bar

@@ -48,6 +48,11 @@ object BackgroundNotificationSyncHelper {
                 RealtimeNotificationSyncManager.checkAndDeliverNotifications(appContext)
             } catch (_: Throwable) {}
 
+            // Strictly Admin-only error, quota, and outage alert check
+            try {
+                AdminAlertMonitor.checkAndNotifyIfNeeded(appContext)
+            } catch (_: Throwable) {}
+
             // Evaluate personalized smart notification
             val result = SmartNotificationManager.evaluateAndSendSmartNotification(appContext)
             Log.d(TAG, "Background evaluation complete: sent=${result.sent}, reason='${result.reason}'")

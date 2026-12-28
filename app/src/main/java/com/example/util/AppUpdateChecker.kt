@@ -173,6 +173,19 @@ object AppUpdateChecker {
         }
     }
 
+    private fun sanitizePlayStoreUrl(rawUrl: String?, packageName: String): String {
+        val defaultUrl = "https://play.google.com/store/apps/details?id=$packageName"
+        val clean = rawUrl?.trim().orEmpty()
+        if (clean.isBlank() || !clean.startsWith("https://play.google.com/")) {
+            return defaultUrl
+        }
+        val idMatch = Regex("""[?&]id=([^&]+)""").find(clean)?.groupValues?.getOrNull(1)
+        if (idMatch.isNullOrBlank() || (idMatch.contains("bibliobf", ignoreCase = true) && idMatch != packageName)) {
+            return defaultUrl
+        }
+        return clean
+    }
+
     private fun fetchViaD1(context: Context, forceIgnoreEtag: Boolean = false): AppUpdateInfo? {
         val meta = runCatching {
             com.example.data.remote.CloudflareD1AuthClient.fetchAppMeta(
@@ -202,8 +215,7 @@ object AppUpdateChecker {
             .takeIf { it.isNotBlank() } ?: "1.0.$remoteCode"
         val notes = data.optString("releaseNotes").trim()
             .takeIf { it.isNotBlank() } ?: "Nouvelles améliorations et corrections."
-        val url = data.optString("playStoreUrl").trim()
-            .takeIf { it.isNotBlank() } ?: "https://play.google.com/store/apps/details?id=${context.packageName}"
+        val url = sanitizePlayStoreUrl(data.optString("playStoreUrl"), context.packageName)
         val updatedAt = data.optLong("updatedAt", meta.updatedAt)
 
         return AppUpdateInfo(
@@ -232,8 +244,10 @@ object AppUpdateChecker {
                 ?.takeIf { it.isNotBlank() } ?: "1.0.$remoteCode"
             val notes = fields.optJSONObject("releaseNotes")?.optString("stringValue")
                 ?.takeIf { it.isNotBlank() } ?: "Nouvelles améliorations et corrections."
-            val url = fields.optJSONObject("playStoreUrl")?.optString("stringValue")
-                ?.takeIf { it.isNotBlank() } ?: "https://play.google.com/store/apps/details?id=${context.packageName}"
+            val url = sanitizePlayStoreUrl(
+                fields.optJSONObject("playStoreUrl")?.optString("stringValue"),
+                context.packageName
+            )
             val updatedAt = fields.optJSONObject("updatedAt")?.optString("integerValue")?.toLongOrNull()
                 ?: fields.optJSONObject("updatedAt")?.optLong("integerValue", 0L)
                 ?: 0L
@@ -268,8 +282,7 @@ object AppUpdateChecker {
                     ?: "1.0.$remoteCode"
                 val notes = snapshot.getString("releaseNotes")?.takeIf { it.isNotBlank() }
                     ?: "Nouvelles améliorations et corrections."
-                val url = snapshot.getString("playStoreUrl")?.takeIf { it.isNotBlank() }
-                    ?: defaultUrl
+                val url = sanitizePlayStoreUrl(snapshot.getString("playStoreUrl"), context.packageName)
                 val updatedAt = (snapshot.get("updatedAt") as? Number)?.toLong() ?: 0L
 
                 AppUpdateInfo(
@@ -348,8 +361,7 @@ object AppUpdateChecker {
                         ?: "1.0.$remoteCode"
                     val notes = snapshot.getString("releaseNotes")?.takeIf { it.isNotBlank() }
                         ?: "Nouvelles améliorations et corrections."
-                    val url = snapshot.getString("playStoreUrl")?.takeIf { it.isNotBlank() }
-                        ?: defaultUrl
+                    val url = sanitizePlayStoreUrl(snapshot.getString("playStoreUrl"), appCtx.packageName)
                     val updatedAt = (snapshot.get("updatedAt") as? Number)?.toLong() ?: 0L
 
                     val resolved = AppUpdateInfo(

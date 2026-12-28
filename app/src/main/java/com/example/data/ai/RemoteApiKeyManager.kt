@@ -1014,21 +1014,18 @@ object RemoteApiKeyManager {
         val cachedRoute = getWorkingRouteForKey(appCtx, cleanKey)
         val baseCandidates = buildList {
             cachedRoute?.first?.let { add(it) }
+            add(ENDPOINT_GEMINI_V1BETA)
+            add(ENDPOINT_VERTEX_V1)
             if (cleanKey.startsWith("AQ.")) {
-                add(ENDPOINT_VERTEX_V1)
                 add(ENDPOINT_VERTEX_V1BETA1)
-                add(ENDPOINT_GEMINI_V1BETA)
-            } else {
-                add(ENDPOINT_GEMINI_V1BETA)
-                add(ENDPOINT_VERTEX_V1)
             }
         }.distinct()
 
         val modelCandidates = buildList {
             cachedRoute?.second?.let { add(it) }
+            add("gemini-flash-lite-latest")
             add("gemini-2.5-flash-lite")
             add("gemini-2.5-flash")
-            add("gemini-flash-lite-latest")
             add("gemini-2.0-flash")
         }.distinct()
 
@@ -1554,13 +1551,19 @@ object RemoteApiKeyManager {
     ): Result<Int> {
         val clean = rawKey.trim()
         val remoteKeys = readCachedRemoteKeys(context).toMutableList()
-        val removedFromRemote = remoteKeys.removeAll { it == clean }
+        remoteKeys.removeAll { it == clean }
         val currentDisabled = readDisabledKeys(context).toMutableSet()
-        if (removedFromRemote) {
-            currentDisabled.remove(clean)
-        } else {
+        val builtInKey = try {
+            com.example.BuildConfig.GEMINI_API_KEY.trim()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (builtInKey.isNotBlank() && clean == builtInKey) {
             // Clé intégrée dans BuildConfig : on la désactive côté Cloud pour bloquer son utilisation
             currentDisabled.add(clean)
+        } else {
+            // Clé distante ou déjà désactivée : suppression complète de la liste active et désactivée
+            currentDisabled.remove(clean)
         }
         rejectedSessionKeys.remove(clean)
         rateLimitedUntilMs.remove(clean)

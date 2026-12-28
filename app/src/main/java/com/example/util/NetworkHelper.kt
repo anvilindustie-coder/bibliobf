@@ -179,7 +179,8 @@ object NetworkHelper {
         targetFile: File,
         userAgent: String = "BiblioBF-Android-Client",
         maxBytes: Long = 35L * 1024L * 1024L,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        onPermanentHttpError: ((Int) -> Unit)? = null
     ): Boolean {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) return false
@@ -195,6 +196,7 @@ object NetworkHelper {
             try {
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                        onPermanentHttpError?.invoke(resp.code)
                         return false
                     }
                     val body = resp.body

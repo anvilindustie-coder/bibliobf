@@ -266,6 +266,9 @@ interface DocumentDao {
     """)
     suspend fun deleteTestAndJunkDocuments()
 
+    @Query("DELETE FROM documents WHERE id LIKE 'starter_%'")
+    suspend fun deleteStarterPlaceholderDocuments()
+
     @Query("SELECT * FROM documents WHERE LOWER(title) = LOWER(:title) LIMIT 1")
     suspend fun findDuplicateByTitle(title: String): DocumentEntity?
 }

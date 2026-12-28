@@ -235,6 +235,28 @@ object AppErrorReporter {
         return true
     }
 
+    internal fun isCancellationOrNoise(throwable: Throwable?, title: String, details: String): Boolean {
+        if (throwable != null) {
+            var cur: Throwable? = throwable
+            var depth = 0
+            while (cur != null && depth < 6) {
+                if (cur is kotlinx.coroutines.CancellationException &&
+                    cur !is kotlinx.coroutines.TimeoutCancellationException
+                ) {
+                    return true
+                }
+                cur = cur.cause
+                depth++
+            }
+        }
+        val combined = "$title\n$details\n${throwable?.message.orEmpty()}".lowercase()
+        return combined.contains("left the composition") ||
+            combined.contains("job was cancelled") ||
+            combined.contains("standalonecoroutine was cancelled") ||
+            combined.contains("coroutine scope left") ||
+            combined.contains("cancellationexception") && !combined.contains("timeoutcancellationexception")
+    }
+
     fun reportNonFatal(
         context: Context? = null,
         category: String,
@@ -248,6 +270,7 @@ object AppErrorReporter {
         userId: String = "",
         userName: String = ""
     ) {
+        if (isCancellationOrNoise(throwable, title, details)) return
         val effectiveCtx = (context ?: appContext)?.let { it.applicationContext ?: it } ?: return
         val normCategory = category.trim().uppercase().let { if (it in ALLOWED_CATEGORIES) it else "NETWORK" }
         val safeTitle = sanitizeSensitiveText(title).ifBlank { "Anomalie $normCategory" }.take(240)

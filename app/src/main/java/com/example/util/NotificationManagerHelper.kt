@@ -19,10 +19,13 @@ object NotificationManagerHelper {
 
     const val CHANNEL_ID = "bibliobf_reminders"
     const val CHANNEL_URGENT_ID = "bibliobf_urgent_alerts"
+    const val CHANNEL_ADMIN_ID = "bibliobf_admin_alerts"
     private const val CHANNEL_NAME = "Rappels & Révisions BiblioBF"
     private const val CHANNEL_URGENT_NAME = "Alertes Examens & Directives Urgentes"
+    private const val CHANNEL_ADMIN_NAME = "Alertes Admin & Technique BiblioBF"
     private const val CHANNEL_DESC = "Notifications d'encouragement aux révisions et annales d'examens"
     private const val CHANNEL_URGENT_DESC = "Alertes officielles d'examens et messages urgents"
+    private const val CHANNEL_ADMIN_DESC = "Alertes réservées à l'administrateur (erreurs, quotas IA, pannes)"
 
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -43,8 +46,16 @@ object NotificationManagerHelper {
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 vibrationPattern = longArrayOf(0, 600, 200, 600)
             }
+            val adminChannel = NotificationChannel(CHANNEL_ADMIN_ID, CHANNEL_ADMIN_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                description = CHANNEL_ADMIN_DESC
+                enableLights(true)
+                enableVibration(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                vibrationPattern = longArrayOf(0, 350, 150, 350)
+            }
             notificationManager.createNotificationChannel(standardChannel)
             notificationManager.createNotificationChannel(urgentChannel)
+            notificationManager.createNotificationChannel(adminChannel)
         }
     }
 
@@ -103,7 +114,12 @@ object NotificationManagerHelper {
         } catch (_: Exception) {}
 
         val isUrgent = category == "URGENT" || category == "EXAM_ALERT"
-        val activeChannelId = if (isUrgent) CHANNEL_URGENT_ID else CHANNEL_ID
+        val isAdminAlert = category == "ADMIN_ALERT"
+        val activeChannelId = when {
+            isAdminAlert -> CHANNEL_ADMIN_ID
+            isUrgent -> CHANNEL_URGENT_ID
+            else -> CHANNEL_ID
+        }
         val finalNotificationId = if (!uniqueId.isNullOrBlank()) {
             kotlin.math.abs(uniqueId.hashCode()) % 100000
         } else {
@@ -130,8 +146,14 @@ object NotificationManagerHelper {
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(if (isUrgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(if (isAdminAlert) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(
+                when {
+                    isAdminAlert -> NotificationCompat.CATEGORY_ERROR
+                    isUrgent -> NotificationCompat.CATEGORY_ALARM
+                    else -> NotificationCompat.CATEGORY_MESSAGE
+                }
+            )
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
@@ -229,7 +251,7 @@ object NotificationManagerHelper {
             return
         }
 
-        if (!forceSystem && AppForegroundTracker.isInForeground) {
+        if (!forceSystem && AppForegroundTracker.canShowInAppPopup) {
             InAppNotificationPopupManager.enqueueBanner(
                 InAppNotificationBanner(
                     id = uniqueId.ifBlank { "inapp_${System.currentTimeMillis()}" },
@@ -251,6 +273,50 @@ object NotificationManagerHelper {
                 category = category,
                 targetDocId = targetDocId
             )
+        }
+    }
+
+    /**
+     * Strictly Admin-only notification helper for errors, quota limits, or outages.
+     * Never emits anything when [isAdmin] is false.
+     */
+    fun sendAdminAlertNotification(
+        context: Context,
+        isAdmin: Boolean,
+        uniqueId: String,
+        title: String,
+        message: String
+    ) {
+        if (!isAdmin) return
+        deliverNotification(
+            context = context,
+            uniqueId = uniqueId,
+            title = title,
+            message = message,
+            category = "ADMIN_ALERT",
+            targetDocId = null,
+            forceSystem = !AppForegroundTracker.canShowInAppPopup
+        )
+    }
+
+    /**
+     * Clears any queued in-app banners and cancels active Admin system notifications
+     * so Admin details can never appear to another user signing in on the same device.
+     */
+    fun clearAdminNotifications(context: Context) {
+        InAppNotificationPopupManager.clearAll()
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.activeNotifications?.forEach { sbn ->
+                    if (sbn.notification.channelId == CHANNEL_ADMIN_ID) {
+                        manager.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            } else {
+                manager.cancelAll()
+            }
+        } catch (_: Throwable) {
         }
     }
 

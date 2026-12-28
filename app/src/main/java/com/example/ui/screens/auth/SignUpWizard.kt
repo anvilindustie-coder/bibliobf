@@ -187,6 +187,7 @@ fun SignUpWizard(
     val coroutineScope = rememberCoroutineScope()
 
     val customSchools by RemoteSchoolsManager.customSchoolsFlow.collectAsStateWithLifecycle()
+    val hiddenBuiltInSchools by RemoteSchoolsManager.hiddenBuiltInFlow.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         RemoteSchoolsManager.prefetchAndListen(context)
@@ -659,6 +660,7 @@ fun SignUpWizard(
                         city = selectedCity,
                         schoolInput = schoolNameInput,
                         customSchools = customSchools,
+                        hiddenBuiltInSchools = hiddenBuiltInSchools,
                         isDark = isDark,
                         errorMessage = errorMessage,
                         onSchoolInputChanged = {
@@ -1335,6 +1337,7 @@ private fun StepSchoolSlide(
     city: String,
     schoolInput: String,
     customSchools: Map<String, List<String>>,
+    hiddenBuiltInSchools: Map<String, List<String>>,
     isDark: Boolean,
     errorMessage: String?,
     onSchoolInputChanged: (String) -> Unit,
@@ -1349,11 +1352,17 @@ private fun StepSchoolSlide(
 
     // Strict filtering strictly to establishments in the chosen city!
     // Suggestions are only computed and displayed when user starts typing
-    val suggestions = remember(schoolInput, city, customSchools) {
+    val suggestions = remember(schoolInput, city, customSchools, hiddenBuiltInSchools) {
         if (schoolInput.trim().isBlank()) {
             emptyList()
         } else {
-            SchoolDirectory.searchSchools(schoolInput, city = city, strictCity = true, customMap = customSchools)
+            SchoolDirectory.searchSchools(
+                query = schoolInput,
+                city = city,
+                strictCity = true,
+                customMap = customSchools,
+                hiddenMap = hiddenBuiltInSchools
+            )
         }
     }
 

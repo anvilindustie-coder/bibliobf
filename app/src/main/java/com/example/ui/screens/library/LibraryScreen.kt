@@ -66,17 +66,7 @@ private fun normalizeLibText(input: String): String {
 }
 
 private fun matchesLibQuery(doc: com.example.data.model.DocumentEntity, query: String): Boolean {
-    if (query.isBlank()) return true
-    val haystack = normalizeLibText(
-        "${doc.title} ${doc.subject} ${doc.gradeLevel} ${doc.docType} ${doc.category} ${doc.authorName} ${doc.contentKeywords} ${doc.description} ${doc.year}"
-    )
-    val tokens = query.split(" ").filter { it.isNotBlank() }
-    return tokens.all { tok ->
-        haystack.contains(tok) ||
-            (tok in listOf("math", "maths") && haystack.contains("mathematique")) ||
-            (tok == "pc" && (haystack.contains("physique") || haystack.contains("chimie"))) ||
-            (tok == "philo" && haystack.contains("philosophie"))
-    }
+    return com.example.util.SmartDocumentSearch.matches(doc, query)
 }
 
 @Composable
@@ -295,18 +285,29 @@ fun LibraryScreen(
             }.sortedByDescending { it.second }.map { it.first }
 
             val finalDocs = if (query.isNotBlank()) {
-                val scopedMatches = scoredList.filter { matchesLibQuery(it, query) }
+                val parsedLib = com.example.util.SmartDocumentSearch.parseQuery(searchQuery)
+                val scopedMatches = scoredList.mapNotNull { doc ->
+                    val m = com.example.util.SmartDocumentSearch.scoreDocument(doc, parsedLib)
+                        ?: return@mapNotNull null
+                    Triple(doc, m.matchedContentCount, m.score)
+                }.sortedWith(
+                    compareByDescending<Triple<com.example.data.model.DocumentEntity, Int, Int>> { it.second }
+                        .thenByDescending { it.third }
+                ).map { it.first }
+
                 val normUserG = GradeMatcher.normalizeGrade(userGrade)
-                val allMatches = baseDocs.filter { matchesLibQuery(it, query) }.map { doc ->
+                val allMatches = baseDocs.mapNotNull { doc ->
+                    val m = com.example.util.SmartDocumentSearch.scoreDocument(doc, parsedLib)
+                        ?: return@mapNotNull null
                     val tier = when {
                         userGrade.isNotBlank() && normUserG.isNotBlank() && GradeMatcher.normalizeGrade(doc.gradeLevel).contains(normUserG) -> 2
                         userGrade.isNotBlank() && GradeMatcher.isSameCycleOrGrade(doc, userGrade, userSeries) -> 1
                         else -> 0
                     }
-                    doc to tier
+                    Triple(doc, m.matchedContentCount, m.score + tier * 25)
                 }.sortedWith(
-                    compareByDescending<Pair<com.example.data.model.DocumentEntity, Int>> { it.second }
-                        .thenByDescending { it.first.publicationDateMillis }
+                    compareByDescending<Triple<com.example.data.model.DocumentEntity, Int, Int>> { it.second }
+                        .thenByDescending { it.third }
                 ).map { it.first }
 
                 if (scopedMatches.isNotEmpty()) {

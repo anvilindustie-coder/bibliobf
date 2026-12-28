@@ -837,6 +837,7 @@ fun BibliobfNavGraph(
 
             com.example.ui.components.InAppNotificationBannerOverlay(
                 visibleOnCurrentRoute = !isAuthOrOnboardingRoute && !isHomePopupActive && sharedUris.isEmpty(),
+                isAdminUser = currentUser?.role.equals("ADMIN", ignoreCase = true),
                 onOpenNotification = { banner ->
                     val docId = banner.targetDocId
                     if (!docId.isNullOrBlank()) {

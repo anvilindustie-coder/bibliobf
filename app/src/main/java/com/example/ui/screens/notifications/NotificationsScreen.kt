@@ -37,6 +37,7 @@ fun NotificationsScreen(
     ) {
         NotificationsTrayModal(
             notifications = notifications,
+            isAdmin = currentUser?.role.equals("ADMIN", ignoreCase = true),
             onDismiss = onNavigateBack,
             onMarkAllAsRead = {
                 coroutineScope.launch {

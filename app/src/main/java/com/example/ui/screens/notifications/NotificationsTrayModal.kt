@@ -98,13 +98,17 @@ fun NotificationsTrayModal(
     onMarkNotificationAsRead: (String) -> Unit = {},
     documentRequests: List<DocumentRequestEntity> = emptyList(),
     onOpenFulfilledDocument: (DocumentRequestEntity) -> Unit = {},
-    onDeleteDocumentRequest: (String) -> Unit = {}
+    onDeleteDocumentRequest: (String) -> Unit = {},
+    isAdmin: Boolean = false
 ) {
+    val visibleNotifications = remember(notifications, isAdmin) {
+        if (isAdmin) notifications else notifications.filter { it.type != "ADMIN_ALERT" }
+    }
     val isDark = ThemeState.isDarkMode
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Alertes, 1 = Mes demandes
     var selectedNotification by remember { mutableStateOf<NotificationEntity?>(null) }
     val fulfilledCount = remember(documentRequests) { documentRequests.count { it.status == "FULFILLED" } }
-    val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
+    val unreadCount = remember(visibleNotifications) { visibleNotifications.count { !it.isRead } }
 
     BackHandler(enabled = selectedNotification != null) {
         selectedNotification = null
@@ -306,7 +310,7 @@ fun NotificationsTrayModal(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = "Alertes (${notifications.size})",
+                                                text = "Alertes (${visibleNotifications.size})",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (tab0Selected) Color(0xFF6D28D9) else Color.White,
@@ -381,7 +385,7 @@ fun NotificationsTrayModal(
                                 onOpenLinkedTarget = { onNotificationClick(activeNotif) }
                             )
                         } else if (selectedTab == 0) {
-                            if (notifications.isEmpty()) {
+                            if (visibleNotifications.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -416,7 +420,7 @@ fun NotificationsTrayModal(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(vertical = 4.dp)
                                 ) {
-                                    items(notifications, key = { it.id }) { notif ->
+                                    items(visibleNotifications, key = { it.id }) { notif ->
                                         NotificationRowItem(
                                             notif = notif,
                                             isDark = isDark,
@@ -505,7 +509,7 @@ fun NotificationsTrayModal(
                             ) {
                                 Text(
                                     text = if (selectedTab == 0) {
-                                        "${notifications.size} alerte${if (notifications.size > 1) "s" else ""}"
+                                        "${visibleNotifications.size} alerte${if (visibleNotifications.size > 1) "s" else ""}"
                                     } else {
                                         "${documentRequests.size} demande${if (documentRequests.size > 1) "s" else ""}"
                                     },
@@ -514,7 +518,7 @@ fun NotificationsTrayModal(
                                     color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
                                 )
 
-                                if (selectedTab == 0 && notifications.isNotEmpty()) {
+                                if (selectedTab == 0 && visibleNotifications.isNotEmpty()) {
                                     IconButton(
                                         onClick = onClearAll,
                                         modifier = Modifier.size(40.dp)

@@ -38,7 +38,7 @@ class SmartNotificationWorker(
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.UPDATE,
+                    ExistingPeriodicWorkPolicy.KEEP,
                     workRequest
                 )
                 NotificationAlarmScheduler.scheduleNextAlarm(context)

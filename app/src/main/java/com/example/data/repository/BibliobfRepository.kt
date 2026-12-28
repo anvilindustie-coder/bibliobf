@@ -618,6 +618,7 @@ class BibliobfRepository(
                         )
                     }
                     documentDao.insertDocuments(mergedDocs)
+                    documentDao.deleteStarterPlaceholderDocuments()
                     reconcilePendingRequestsWithDocuments(mergedDocs)
                     Log.d(TAG, "Successfully synced ${mergedDocs.size} documents (delta=$usedDelta) to Room cache.")
                 } else {
@@ -666,75 +667,10 @@ class BibliobfRepository(
         sortBy: SortOption = SortOption.RECENT
     ): Flow<List<DocumentEntity>> {
         val cleanRaw = rawQuery.trim()
+        val parsed = com.example.util.SmartDocumentSearch.parseQuery(cleanRaw)
 
-        fun normalizeSearchText(input: String): String {
-            return java.text.Normalizer.normalize(input.lowercase(), java.text.Normalizer.Form.NFD)
-                .replace(SEARCH_DIACRITICS_REGEX, "")
-                .replace(SEARCH_NON_ALNUM_REGEX, " ")
-                .replace(SEARCH_WS_REGEX, " ")
-                .trim()
-        }
-
-        val normQuery = normalizeSearchText(cleanRaw)
-        val stopWords = setOf(
-            "le", "la", "les", "de", "du", "des", "un", "une", "et", "ou", "a", "au", "aux",
-            "pour", "sur", "avec", "sans", "dans", "par", "en", "ce", "cet", "cette", "ces",
-            "mon", "ma", "mes", "ton", "ta", "tes", "utile", "utiles"
-        )
-        val gradeKeywords = setOf(
-            "6e", "6eme", "sixieme", "5e", "5eme", "cinquieme", "4e", "4eme", "quatrieme",
-            "3e", "3eme", "troisieme", "bepc", "2nde", "2nd", "seconde",
-            "1ere", "1e", "premiere", "tle", "terminale", "term",
-            "bep", "bep1", "bep2", "bep3", "cap", "pro", "bacpro", "bac", "general",
-            "technique", "cep", "cm2", "classe", "1", "2", "3"
-        )
-
-        val queryTokens = normQuery.split(" ")
-            .filter { it.isNotBlank() && it !in stopWords && (it.length >= 2 || it in setOf("1", "2", "3", "a", "c", "d")) }
-            .distinct()
-
-        val deducedQueryGrade: String? = when {
-            normQuery.contains("bac pro") || normQuery.contains("bacpro") -> "Bac Pro"
-            normQuery.contains("bac general") -> "BAC Général"
-            normQuery.contains("bep 3") || normQuery.contains("bep3") -> "BEP 3"
-            normQuery.contains("bep 2") || normQuery.contains("bep2") -> "BEP 2"
-            normQuery.contains("bep 1") || normQuery.contains("bep1") || (normQuery.contains("bep") && !normQuery.contains("bepc")) -> "BEP 1"
-            normQuery.contains("cap") -> "CAP"
-            normQuery.contains("troisieme") || normQuery.contains(" 3e") || normQuery.startsWith("3e") || normQuery.contains("bepc") -> "3e"
-            normQuery.contains("terminale") || normQuery.contains(" tle") || normQuery.startsWith("tle") -> "Terminale"
-            normQuery.contains("premiere") || normQuery.contains(" 1ere") || normQuery.startsWith("1ere") -> "1ère"
-            normQuery.contains("seconde") || normQuery.contains(" 2nde") || normQuery.startsWith("2nde") -> "2nde"
-            normQuery.contains("quatrieme") || normQuery.contains(" 4e") || normQuery.startsWith("4e") -> "4e"
-            normQuery.contains("cinquieme") || normQuery.contains(" 5e") || normQuery.startsWith("5e") -> "5e"
-            normQuery.contains("sixieme") || normQuery.contains(" 6e") || normQuery.startsWith("6e") -> "6e"
-            normQuery.contains("bac") -> "BAC Général"
-            normQuery.contains("cep") || normQuery.contains("cm2") -> "CM2"
-            else -> null
-        }
-
-        val contentTokens = queryTokens.filter { it !in gradeKeywords }
-        val gradeTokens = queryTokens.filter { it in gradeKeywords }
-
-        fun tokenMatchesText(token: String, haystack: String): Boolean {
-            if (haystack.contains(token)) return true
-            return when (token) {
-                "math", "maths" -> haystack.contains("mathematique")
-                "pc" -> haystack.contains("physique") || haystack.contains("chimie")
-                "hg" -> haystack.contains("histoire") || haystack.contains("geographie")
-                "philo" -> haystack.contains("philosophie")
-                "compo" -> haystack.contains("composition")
-                "exo", "exos" -> haystack.contains("exercice")
-                "corrige", "corriges", "solution" -> haystack.contains("corrige")
-                "roman", "romans" -> haystack.contains("roman") || haystack.contains("livre") || haystack.contains("litterature")
-                "bepc" -> haystack.contains("bepc") || haystack.contains("3e")
-                "cep" -> haystack.contains("cep") || haystack.contains("cm2")
-                "bac" -> haystack.contains("bac") || haystack.contains("terminale")
-                else -> false
-            }
-        }
-
-        // Requête large vers Room : le filtrage intelligent multi-mots, par cycle (BEP 1/2/3, Bac Pro 1/2, BAC Général)
-        // et inter-classes est appliqué ci-dessous pour éviter de bloquer des documents existants dans d'autres classes.
+        // Requête large vers Room : le filtrage intelligent (synonymes, fautes de frappe,
+        // mots vides, années, cycles) est appliqué ci-dessous pour ne jamais masquer un bon résultat.
         return documentDao.searchDocuments(
             query = "",
             gradeLevel = null,
@@ -754,66 +690,22 @@ class BibliobfRepository(
                 allDocs
             }
 
-            if (cleanRaw.isBlank()) {
+            if (parsed.normalized.isBlank()) {
                 return@map afterGradeFilter
             }
 
             data class ScoredSearchDoc(val doc: DocumentEntity, val score: Int, val matchedContentCount: Int)
 
             val scored = afterGradeFilter.mapNotNull { doc ->
-                val titleNorm = normalizeSearchText(doc.title)
-                val subjectNorm = normalizeSearchText(doc.subject)
-                val gradeNorm = normalizeSearchText(doc.gradeLevel)
-                val typeNorm = normalizeSearchText(doc.docType)
-                val categoryNorm = normalizeSearchText(doc.category)
-                val descNorm = normalizeSearchText(doc.description)
-                val kwNorm = normalizeSearchText(doc.contentKeywords)
-                val authorNorm = normalizeSearchText(doc.authorName)
-                val fullText = "$titleNorm $subjectNorm $gradeNorm $typeNorm $categoryNorm $descNorm $kwNorm $authorNorm ${doc.year}"
-
-                val matchedContent = contentTokens.count { tokenMatchesText(it, fullText) }
-                val matchedGrade = gradeTokens.count { tokenMatchesText(it, fullText) }
-                val matchesDeducedCycle = deducedQueryGrade != null && GradeMatcher.isSameCycleOrGrade(doc, deducedQueryGrade, null)
-
-                val isCandidate = if (contentTokens.isNotEmpty()) {
-                    matchedContent > 0
-                } else {
-                    matchedGrade > 0 || matchesDeducedCycle || fullText.contains(normQuery)
-                }
-
-                if (!isCandidate) return@mapNotNull null
-
-                var score = 0
-                if (normQuery.isNotBlank() && titleNorm.contains(normQuery)) score += 120
-                for (t in contentTokens) {
-                    if (tokenMatchesText(t, titleNorm)) score += 45
-                    if (tokenMatchesText(t, subjectNorm)) score += 35
-                    if (tokenMatchesText(t, typeNorm) || tokenMatchesText(t, categoryNorm)) score += 25
-                    if (tokenMatchesText(t, kwNorm) || tokenMatchesText(t, descNorm) || tokenMatchesText(t, authorNorm)) score += 15
-                }
-                for (t in gradeTokens) {
-                    if (tokenMatchesText(t, gradeNorm) || tokenMatchesText(t, titleNorm)) score += 30
-                }
-                if (deducedQueryGrade != null) {
-                    val docNormGrade = normalizeSearchText(doc.gradeLevel)
-                    val targetNorm = normalizeSearchText(deducedQueryGrade)
-                    if (docNormGrade.contains(targetNorm) || targetNorm.contains(docNormGrade)) {
-                        score += 55
-                    } else if (matchesDeducedCycle) {
-                        score += 35
-                    }
-                }
-                if (!selectedGrade.isNullOrBlank()) {
-                    val selNorm = normalizeSearchText(selectedGrade)
-                    if (gradeNorm.contains(selNorm)) score += 50
-                    else if (GradeMatcher.isSameCycleOrGrade(doc, selectedGrade, null)) score += 30
-                }
-
-                ScoredSearchDoc(doc, score, matchedContent)
+                val result = com.example.util.SmartDocumentSearch.scoreDocument(
+                    doc = doc,
+                    parsed = parsed,
+                    selectedGrade = selectedGrade
+                ) ?: return@mapNotNull null
+                ScoredSearchDoc(doc, result.score, result.matchedContentCount)
             }
 
-            // Si certains documents correspondent à TOUS les mots de contenu, les prioriser avant les correspondances partielles
-            val sorted = scored.sortedWith(
+            scored.sortedWith(
                 compareByDescending<ScoredSearchDoc> { it.matchedContentCount }
                     .thenByDescending { it.score }
                     .thenByDescending {
@@ -823,8 +715,7 @@ class BibliobfRepository(
                             else -> it.doc.publicationDateMillis
                         }
                     }
-            )
-            sorted.map { it.doc }
+            ).map { it.doc }
         }.flowOn(Dispatchers.Default)
     }
 
@@ -870,12 +761,15 @@ class BibliobfRepository(
             )
         }
 
-        val activeUserCity = runCatching { userDao.getUserById(userId).firstOrNull()?.city }.getOrNull()
+        val activeUser = runCatching { userDao.getUserById(userId).firstOrNull() }.getOrNull()
         com.example.util.AppAnalyticsManager.recordDocumentConsultation(
             context = context,
             userId = userId,
-            city = activeUserCity,
-            docId = docId
+            city = activeUser?.city,
+            docId = docId,
+            displayName = activeUser?.fullName,
+            gradeLevel = activeUser?.gradeLevel,
+            schoolName = activeUser?.schoolName
         )
 
         recordDailyStudyActivity(
@@ -2441,16 +2335,41 @@ class BibliobfRepository(
         try {
             val userGrade = user?.gradeLevel
             val userId = user?.id
-            val staticResult = com.example.data.remote.GitHubNotificationsClient.fetchGlobalNotifications(
-                context = context,
-                userGrade = userGrade,
-                userId = userId
-            )
-            val cloudNotifs = when {
-                staticResult.succeeded && staticResult.notModified -> emptyList()
-                staticResult.succeeded -> staticResult.items
-                else -> resolvedFirebaseService?.fetchBroadcastNotifications(userGrade, userId) ?: emptyList()
+            val mergedById = LinkedHashMap<String, org.json.JSONObject>()
+
+            // 1) Primary: Cloudflare D1 (/notifications-db) — instant admin broadcasts & USER targeting
+            val d1Notifs = runCatching {
+                com.example.data.remote.CloudflareD1AuthClient.fetchNotifications(userGrade, userId)
+            }.getOrNull()
+            d1Notifs?.forEach { item ->
+                val id = item.optString("id").trim()
+                if (id.isNotBlank()) mergedById[id] = item
             }
+
+            // 2) Secondary: static GitHub / Cloudflare notifications.json (if D1 unreachable or empty)
+            if (d1Notifs == null || mergedById.isEmpty()) {
+                val staticResult = com.example.data.remote.GitHubNotificationsClient.fetchGlobalNotifications(
+                    context = context,
+                    userGrade = userGrade,
+                    userId = userId
+                )
+                if (staticResult.succeeded && !staticResult.notModified) {
+                    staticResult.items.forEach { item ->
+                        val id = item.optString("id").trim()
+                        if (id.isNotBlank() && !mergedById.containsKey(id)) mergedById[id] = item
+                    }
+                }
+            }
+
+            // 3) Fallback only if D1 failed completely
+            if (d1Notifs == null && mergedById.isEmpty()) {
+                resolvedFirebaseService?.fetchBroadcastNotifications(userGrade, userId)?.forEach { item ->
+                    val id = item.optString("id").trim()
+                    if (id.isNotBlank() && !mergedById.containsKey(id)) mergedById[id] = item
+                }
+            }
+
+            val cloudNotifs = mergedById.values.toList()
             var newCount = 0
 
             for (item in cloudNotifs) {
@@ -2568,6 +2487,52 @@ class BibliobfRepository(
         if (doc != null) {
             val hiddenDoc = doc.copy(isHidden = hide)
             resolvedFirebaseService?.syncDocumentToFirestore(hiddenDoc)
+        }
+    }
+
+    /**
+     * Reports a permanently inaccessible/corrupt document to Admin (/app-errors),
+     * hides it locally so the student stops seeing a broken card, and propagates
+     * the hide globally when executed by an ADMIN account.
+     */
+    suspend fun reportAndAutoHideBrokenDocument(
+        doc: DocumentEntity,
+        reason: String,
+        httpCode: Int = 0,
+        userId: String? = null,
+        screen: String = "PdfReader"
+    ) = withContext(Dispatchers.IO) {
+        if (doc.id.isBlank()) return@withContext
+        val appCtx = context?.applicationContext
+        val user = if (!userId.isNullOrBlank()) userDao.getUserDirect(userId) else null
+        val isAdminUser = user?.role.equals("ADMIN", ignoreCase = true)
+
+        // Hide immediately locally so the broken card disappears for this user
+        runCatching { documentDao.toggleHideDocument(doc.id, true) }
+
+        // If an admin opens a dead document, hide it globally across all devices
+        if (isAdminUser) {
+            runCatching {
+                val hiddenDoc = doc.copy(isHidden = true)
+                resolvedFirebaseService?.syncDocumentToFirestore(hiddenDoc)
+            }
+        }
+
+        if (appCtx != null) {
+            val codeTag = if (httpCode > 0) " (HTTP $httpCode)" else ""
+            val autoHideNote = if (isAdminUser) "Masqué automatiquement (local + global admin)." else "Masqué localement sur l'appareil."
+            com.example.util.AppErrorReporter.reportNonFatal(
+                context = appCtx,
+                category = "DOCUMENT",
+                title = "Document inaccessible$codeTag : ${reason.take(120)}",
+                details = "docId=${doc.id}\npdfUrl=${doc.pdfUrl ?: "null"}\n$autoHideNote",
+                docId = doc.id,
+                docTitle = doc.title,
+                screen = screen,
+                userId = user?.id.orEmpty(),
+                userName = user?.fullName.orEmpty(),
+                userGrade = user?.gradeLevel.orEmpty().ifBlank { doc.gradeLevel }
+            )
         }
     }
 

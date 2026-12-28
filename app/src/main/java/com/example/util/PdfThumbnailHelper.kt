@@ -334,6 +334,7 @@ object PdfThumbnailHelper {
                                 )
                             }
                         } catch (e: Throwable) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                             Log.d(TAG, "Téléchargement direct coverUrl non disponible: ${e.message}")
                             if (deadCoverReported.add(docId)) {
                                 AppErrorReporter.reportNonFatal(

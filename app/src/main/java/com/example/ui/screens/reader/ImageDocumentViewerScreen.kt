@@ -901,16 +901,19 @@ fun ZoomablePageImage(
                     contentDescription = "Page du sujet scanné",
                     contentScale = ContentScale.Fit,
                     onError = { state ->
-                        com.example.util.AppErrorReporter.reportNonFatal(
-                            context = pageContext,
-                            category = "DOCUMENT",
-                            title = "Image scannée non chargée",
-                            details = "path=${imagePath.take(160)} err=${state.result.throwable.message ?: ""}",
-                            docId = docId,
-                            docTitle = docTitle,
-                            screen = "ImageDocumentViewer",
-                            userGrade = userGrade
-                        )
+                        val t = state.result.throwable
+                        if (t !is kotlinx.coroutines.CancellationException) {
+                            com.example.util.AppErrorReporter.reportNonFatal(
+                                context = pageContext,
+                                category = "DOCUMENT",
+                                title = "Image scannée non chargée",
+                                details = "path=${imagePath.take(160)} err=${t.message ?: ""}",
+                                docId = docId,
+                                docTitle = docTitle,
+                                screen = "ImageDocumentViewer",
+                                userGrade = userGrade
+                            )
+                        }
                     },
                     modifier = Modifier
                         .fillMaxSize()

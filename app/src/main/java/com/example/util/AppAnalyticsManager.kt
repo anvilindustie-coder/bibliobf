@@ -58,6 +58,7 @@ object AppAnalyticsManager {
     private const val MAX_RETAINED_CITIES = 60
     private const val MAX_RETAINED_QUERIES = 40
     private const val MAX_RETAINED_DOC_READS = 50
+    private const val MAX_RETAINED_USER_ACTIVITY = 120
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -92,6 +93,22 @@ object AppAnalyticsManager {
         val zeroResultCount: Long = 0L
     )
 
+    data class UserActivityRecord(
+        val userId: String,
+        val displayName: String = "",
+        val gradeLevel: String = "",
+        val city: String = "",
+        val schoolName: String = "",
+        val firstOpenAt: Long = 0L,
+        val lastOpenAt: Long = 0L,
+        val openCount: Long = 0L,
+        val lastConsultAt: Long = 0L,
+        val consultCount: Long = 0L,
+        val newOpenDayKey: String = "",
+        val lastOpenDayKey: String = "",
+        val lastConsultDayKey: String = ""
+    )
+
     data class AnalyticsSnapshot(
         val totalOpens: Long = 0L,
         val totalNewOpens: Long = 0L,
@@ -102,6 +119,7 @@ object AppAnalyticsManager {
         val cityStats: Map<String, CityCounter> = emptyMap(),
         val searchQueries: Map<String, SearchQueryStat> = emptyMap(),
         val docReads: Map<String, Long> = emptyMap(),
+        val userActivity: Map<String, UserActivityRecord> = emptyMap(),
         val updatedAt: Long = 0L,
         val isCloudMerged: Boolean = false
     )
@@ -157,6 +175,7 @@ object AppAnalyticsManager {
         val cityLeaderboard: List<CityActivityItem>,
         val topSearchQueries: List<SearchQueryStat>,
         val docReadsOverlay: Map<String, Long>,
+        val userActivityMap: Map<String, UserActivityRecord> = emptyMap(),
         val updatedAt: Long,
         val isCloudSynced: Boolean
     )
@@ -206,10 +225,62 @@ object AppAnalyticsManager {
         context: Context?,
         userId: String? = null,
         city: String? = null,
+        displayName: String? = null,
+        gradeLevel: String? = null,
+        schoolName: String? = null,
         nowMillis: Long = System.currentTimeMillis()
     ) {
         val appCtx = context?.applicationContext ?: context ?: return
+        val hasProfileDetails = !userId.isNullOrBlank()
         if (lastOpenRecordedAtMs > 0L && (nowMillis - lastOpenRecordedAtMs) < OPEN_SESSION_COOLDOWN_MS) {
+            // If we just got a real signed-in user within cooldown, still attach their profile timestamp once without inflating totals
+            if (!hasProfileDetails) return
+            val existingRecord = getCurrentSnapshot(appCtx).userActivity[userId!!.trim()]
+            if (existingRecord != null && existingRecord.lastOpenAt > 0L && (nowMillis - existingRecord.lastOpenAt) < OPEN_SESSION_COOLDOWN_MS) {
+                return
+            }
+            val dayKey = formatDayKey(nowMillis)
+            val normalizedCity = normalizeCityName(city)
+            synchronized(stateLock) {
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val local = parseSnapshotJson(prefs.getString(KEY_LOCAL_SNAPSHOT, "").orEmpty(), false)
+                val unsynced = parseSnapshotJson(prefs.getString(KEY_UNSYNCED_DELTAS, "").orEmpty(), false)
+                val nextLocal = incrementSnapshot(
+                    base = local,
+                    dayKey = dayKey,
+                    city = normalizedCity,
+                    openDelta = 0L,
+                    newOpenDelta = 0L,
+                    consultDelta = 0L,
+                    docId = null,
+                    nowMillis = nowMillis,
+                    userId = userId,
+                    displayName = displayName,
+                    gradeLevel = gradeLevel,
+                    schoolName = schoolName,
+                    touchOpenUser = true
+                )
+                val nextUnsynced = incrementSnapshot(
+                    base = unsynced,
+                    dayKey = dayKey,
+                    city = normalizedCity,
+                    openDelta = 0L,
+                    newOpenDelta = 0L,
+                    consultDelta = 0L,
+                    docId = null,
+                    nowMillis = nowMillis,
+                    userId = userId,
+                    displayName = displayName,
+                    gradeLevel = gradeLevel,
+                    schoolName = schoolName,
+                    touchOpenUser = true
+                )
+                prefs.edit()
+                    .putString(KEY_LOCAL_SNAPSHOT, serializeSnapshot(nextLocal).toString())
+                    .putString(KEY_UNSYNCED_DELTAS, serializeSnapshot(nextUnsynced).toString())
+                    .apply()
+            }
+            scheduleBackgroundSync(appCtx, nowMillis)
             return
         }
         lastOpenRecordedAtMs = nowMillis
@@ -231,7 +302,13 @@ object AppAnalyticsManager {
                 newOpenDelta = newOpenDelta,
                 consultDelta = 0L,
                 docId = null,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                userId = userId,
+                displayName = displayName,
+                gradeLevel = gradeLevel,
+                schoolName = schoolName,
+                touchOpenUser = true,
+                isNewOpenUser = isNewOpen
             )
             val nextUnsynced = incrementSnapshot(
                 base = unsynced,
@@ -241,7 +318,13 @@ object AppAnalyticsManager {
                 newOpenDelta = newOpenDelta,
                 consultDelta = 0L,
                 docId = null,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                userId = userId,
+                displayName = displayName,
+                gradeLevel = gradeLevel,
+                schoolName = schoolName,
+                touchOpenUser = true,
+                isNewOpenUser = isNewOpen
             )
 
             prefs.edit()
@@ -259,6 +342,9 @@ object AppAnalyticsManager {
         userId: String?,
         city: String?,
         docId: String,
+        displayName: String? = null,
+        gradeLevel: String? = null,
+        schoolName: String? = null,
         nowMillis: Long = System.currentTimeMillis()
     ) {
         val appCtx = context?.applicationContext ?: context ?: return
@@ -287,7 +373,12 @@ object AppAnalyticsManager {
                 newOpenDelta = 0L,
                 consultDelta = 1L,
                 docId = cleanDocId,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                userId = userId,
+                displayName = displayName,
+                gradeLevel = gradeLevel,
+                schoolName = schoolName,
+                touchConsultUser = true
             )
             val nextUnsynced = incrementSnapshot(
                 base = unsynced,
@@ -297,7 +388,12 @@ object AppAnalyticsManager {
                 newOpenDelta = 0L,
                 consultDelta = 1L,
                 docId = cleanDocId,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                userId = userId,
+                displayName = displayName,
+                gradeLevel = gradeLevel,
+                schoolName = schoolName,
+                touchConsultUser = true
             )
 
             prefs.edit()
@@ -385,7 +481,8 @@ object AppAnalyticsManager {
             snapshot.totalNewOpens > 0L ||
             snapshot.totalConsultations > 0L ||
             snapshot.searchQueries.isNotEmpty() ||
-            snapshot.docReads.isNotEmpty()
+            snapshot.docReads.isNotEmpty() ||
+            snapshot.userActivity.isNotEmpty()
     }
 
     private suspend fun syncCloudAnalyticsInternal(context: Context) {
@@ -409,6 +506,7 @@ object AppAnalyticsManager {
                         cityStats = parseCityMapJson(d.optString("cityStatsJson", "{}")),
                         searchQueries = parseSearchQueriesJson(d.optString("searchQueriesJson", "{}")),
                         docReads = parseLongMapJson(d.optString("docReadsJson", "{}")),
+                        userActivity = parseUserActivityJson(d.optString("userActivityJson", "{}")),
                         updatedAt = d.optLong("updatedAt", meta.updatedAt),
                         isCloudMerged = true
                     )
@@ -442,6 +540,7 @@ object AppAnalyticsManager {
                     val cityStatsJson = fields.optJSONObject("cityStatsJson")?.optString("stringValue").orEmpty()
                     val searchQueriesJson = fields.optJSONObject("searchQueriesJson")?.optString("stringValue").orEmpty()
                     val docReadsJson = fields.optJSONObject("docReadsJson")?.optString("stringValue").orEmpty()
+                    val userActivityJson = fields.optJSONObject("userActivityJson")?.optString("stringValue").orEmpty()
                     AnalyticsSnapshot(
                         totalOpens = totalOpens,
                         totalNewOpens = totalNewOpens,
@@ -452,6 +551,7 @@ object AppAnalyticsManager {
                         cityStats = parseCityMapJson(cityStatsJson),
                         searchQueries = parseSearchQueriesJson(searchQueriesJson),
                         docReads = parseLongMapJson(docReadsJson),
+                        userActivity = parseUserActivityJson(userActivityJson),
                         updatedAt = updatedAt,
                         isCloudMerged = true
                     )
@@ -484,6 +584,7 @@ object AppAnalyticsManager {
             val cityStatsStr = serializeCityMap(trimmed.cityStats).toString().take(24_000)
             val searchQueriesStr = serializeSearchQueries(trimmed.searchQueries).toString().take(24_000)
             val docReadsStr = serializeLongMap(trimmed.docReads).toString().take(24_000)
+            val userActivityStr = serializeUserActivity(trimmed.userActivity).toString()
 
             // Primary write: Cloudflare D1
             val d1Data = JSONObject()
@@ -496,6 +597,7 @@ object AppAnalyticsManager {
                 .put("cityStatsJson", cityStatsStr)
                 .put("searchQueriesJson", searchQueriesStr)
                 .put("docReadsJson", docReadsStr)
+                .put("userActivityJson", userActivityStr)
                 .put("updatedAt", now)
             var pushed = runCatching {
                 com.example.data.remote.CloudflareD1AuthClient
@@ -519,6 +621,7 @@ object AppAnalyticsManager {
                         .put("cityStatsJson", JSONObject().put("stringValue", cityStatsStr))
                         .put("searchQueriesJson", JSONObject().put("stringValue", searchQueriesStr))
                         .put("docReadsJson", JSONObject().put("stringValue", docReadsStr))
+                        .put("userActivityJson", JSONObject().put("stringValue", userActivityStr))
                         .put("updatedAt", JSONObject().put("integerValue", now.toString()))
                     val body = JSONObject().put("fields", restFields).toString()
 
@@ -546,6 +649,7 @@ object AppAnalyticsManager {
                                             "cityStatsJson" to cityStatsStr,
                                             "searchQueriesJson" to searchQueriesStr,
                                             "docReadsJson" to docReadsStr,
+                                            "userActivityJson" to userActivityStr,
                                             "updatedAt" to now
                                         ),
                                         SetOptions.merge()
@@ -576,7 +680,14 @@ object AppAnalyticsManager {
         newOpenDelta: Long = 0L,
         consultDelta: Long,
         docId: String? = null,
-        nowMillis: Long
+        nowMillis: Long,
+        userId: String? = null,
+        displayName: String? = null,
+        gradeLevel: String? = null,
+        schoolName: String? = null,
+        touchOpenUser: Boolean = false,
+        isNewOpenUser: Boolean = false,
+        touchConsultUser: Boolean = false
     ): AnalyticsSnapshot {
         val nextOpens = base.dailyOpens.toMutableMap()
         if (openDelta != 0L) {
@@ -602,6 +713,38 @@ object AppAnalyticsManager {
         if (!docId.isNullOrBlank() && consultDelta > 0L) {
             nextDocReads[docId] = (nextDocReads[docId] ?: 0L) + consultDelta
         }
+        val nextUserActivity = base.userActivity.toMutableMap()
+        val cleanUid = userId?.trim().orEmpty()
+        if (cleanUid.isNotBlank() && (touchOpenUser || touchConsultUser)) {
+            val prev = nextUserActivity[cleanUid] ?: UserActivityRecord(userId = cleanUid)
+            val safeName = displayName?.trim()?.take(48).orEmpty().ifBlank { prev.displayName }
+            val safeGrade = gradeLevel?.trim()?.take(24).orEmpty().ifBlank { prev.gradeLevel }
+            val safeCity = city.takeIf { it.isNotBlank() && it != "Non renseignée" } ?: prev.city
+            val safeSchool = schoolName?.trim()?.take(60).orEmpty().ifBlank { prev.schoolName }
+            val updated = prev.copy(
+                displayName = safeName,
+                gradeLevel = safeGrade,
+                city = safeCity,
+                schoolName = safeSchool,
+                firstOpenAt = when {
+                    prev.firstOpenAt > 0L -> minOf(prev.firstOpenAt, nowMillis)
+                    touchOpenUser || touchConsultUser -> nowMillis
+                    else -> 0L
+                },
+                lastOpenAt = if (touchOpenUser) maxOf(prev.lastOpenAt, nowMillis) else prev.lastOpenAt,
+                openCount = if (touchOpenUser && openDelta > 0L) prev.openCount + openDelta else if (touchOpenUser && prev.openCount == 0L) 1L else prev.openCount,
+                lastConsultAt = if (touchConsultUser) maxOf(prev.lastConsultAt, nowMillis) else prev.lastConsultAt,
+                consultCount = if (touchConsultUser) prev.consultCount + consultDelta.coerceAtLeast(1L) else prev.consultCount,
+                newOpenDayKey = when {
+                    prev.newOpenDayKey.isNotBlank() -> prev.newOpenDayKey
+                    isNewOpenUser || touchOpenUser -> dayKey
+                    else -> ""
+                },
+                lastOpenDayKey = if (touchOpenUser) dayKey else prev.lastOpenDayKey,
+                lastConsultDayKey = if (touchConsultUser) dayKey else prev.lastConsultDayKey
+            )
+            nextUserActivity[cleanUid] = updated
+        }
         return pruneSnapshot(
             base.copy(
                 totalOpens = base.totalOpens + openDelta,
@@ -612,6 +755,7 @@ object AppAnalyticsManager {
                 dailyConsultations = nextConsults,
                 cityStats = nextCities,
                 docReads = nextDocReads,
+                userActivity = nextUserActivity,
                 updatedAt = nowMillis
             )
         )
@@ -668,6 +812,38 @@ object AppAnalyticsManager {
         val mergedDocReads = base.docReads.toMutableMap()
         delta.docReads.forEach { (k, v) -> mergedDocReads[k] = (mergedDocReads[k] ?: 0L) + v }
 
+        val mergedUserActivity = base.userActivity.toMutableMap()
+        delta.userActivity.forEach { (uid, incoming) ->
+            val prev = mergedUserActivity[uid]
+            mergedUserActivity[uid] = if (prev == null) {
+                incoming
+            } else {
+                val firstOpen = when {
+                    prev.firstOpenAt > 0L && incoming.firstOpenAt > 0L -> minOf(prev.firstOpenAt, incoming.firstOpenAt)
+                    else -> maxOf(prev.firstOpenAt, incoming.firstOpenAt)
+                }
+                UserActivityRecord(
+                    userId = uid,
+                    displayName = incoming.displayName.ifBlank { prev.displayName },
+                    gradeLevel = incoming.gradeLevel.ifBlank { prev.gradeLevel },
+                    city = incoming.city.ifBlank { prev.city },
+                    schoolName = incoming.schoolName.ifBlank { prev.schoolName },
+                    firstOpenAt = firstOpen,
+                    lastOpenAt = maxOf(prev.lastOpenAt, incoming.lastOpenAt),
+                    openCount = prev.openCount + incoming.openCount,
+                    lastConsultAt = maxOf(prev.lastConsultAt, incoming.lastConsultAt),
+                    consultCount = prev.consultCount + incoming.consultCount,
+                    newOpenDayKey = when {
+                        prev.newOpenDayKey.isNotBlank() && incoming.newOpenDayKey.isNotBlank() ->
+                            minOf(prev.newOpenDayKey, incoming.newOpenDayKey)
+                        else -> prev.newOpenDayKey.ifBlank { incoming.newOpenDayKey }
+                    },
+                    lastOpenDayKey = maxOf(prev.lastOpenDayKey, incoming.lastOpenDayKey),
+                    lastConsultDayKey = maxOf(prev.lastConsultDayKey, incoming.lastConsultDayKey)
+                )
+            }
+        }
+
         return pruneSnapshot(
             AnalyticsSnapshot(
                 totalOpens = base.totalOpens + delta.totalOpens,
@@ -679,6 +855,7 @@ object AppAnalyticsManager {
                 cityStats = mergedCities,
                 searchQueries = mergedQueries,
                 docReads = mergedDocReads,
+                userActivity = mergedUserActivity,
                 updatedAt = maxOf(base.updatedAt, delta.updatedAt),
                 isCloudMerged = base.isCloudMerged || delta.isCloudMerged
             )
@@ -701,13 +878,18 @@ object AppAnalyticsManager {
             .sortedByDescending { it.value }
             .take(MAX_RETAINED_DOC_READS)
             .associate { it.key to it.value }
+        val recentUsers = snapshot.userActivity.entries
+            .sortedByDescending { maxOf(it.value.lastOpenAt, it.value.lastConsultAt, it.value.firstOpenAt) }
+            .take(MAX_RETAINED_USER_ACTIVITY)
+            .associate { it.key to it.value }
         return snapshot.copy(
             dailyOpens = snapshot.dailyOpens.filterKeys { it in sortedOpenKeys },
             dailyNewOpens = snapshot.dailyNewOpens.filterKeys { it in sortedNewOpenKeys },
             dailyConsultations = snapshot.dailyConsultations.filterKeys { it in sortedConsultKeys },
             cityStats = topCities,
             searchQueries = topQueries,
-            docReads = topDocReads
+            docReads = topDocReads,
+            userActivity = recentUsers
         )
     }
 
@@ -765,7 +947,8 @@ object AppAnalyticsManager {
         val retention = computeRetentionReport(
             userSummaries = userSummaries,
             nowMillis = nowMillis,
-            dailyActivityByUser = resolvedDailyByUser
+            dailyActivityByUser = resolvedDailyByUser,
+            userActivityByUser = snapshot.userActivity
         )
 
         // Classement par ville : fusionne élèves inscrits + sessions réelles + ouvertures/consultations live
@@ -819,6 +1002,7 @@ object AppAnalyticsManager {
             cityLeaderboard = cityLeaderboard,
             topSearchQueries = topQueries,
             docReadsOverlay = snapshot.docReads,
+            userActivityMap = snapshot.userActivity,
             updatedAt = snapshot.updatedAt,
             isCloudSynced = snapshot.isCloudMerged
         )
@@ -827,7 +1011,8 @@ object AppAnalyticsManager {
     internal fun computeRetentionReport(
         userSummaries: List<AdminUserSummary>,
         nowMillis: Long = System.currentTimeMillis(),
-        dailyActivityByUser: Map<String, Map<String, Int>> = emptyMap()
+        dailyActivityByUser: Map<String, Map<String, Int>> = emptyMap(),
+        userActivityByUser: Map<String, UserActivityRecord> = emptyMap()
     ): RetentionReport {
         val total = userSummaries.size
         if (total == 0) {
@@ -851,6 +1036,7 @@ object AppAnalyticsManager {
 
         for (summary in userSummaries) {
             val u = summary.user
+            val liveAct = userActivityByUser[u.id]
             val createdMs = if (u.createdAt > 0L) u.createdAt else nowMillis
             val regEpochDay = parseDayKeyToEpochDay(formatDayKey(createdMs)) ?: (createdMs / 86_400_000L)
             val ageDays = (todayEpochDay - regEpochDay).coerceAtLeast(0L)
@@ -862,12 +1048,19 @@ object AppAnalyticsManager {
                 .mapNotNull(::parseDayKeyToEpochDay)
                 .toMutableSet()
 
-            if (summary.lastActiveTimestamp > 0L) {
-                parseDayKeyToEpochDay(formatDayKey(summary.lastActiveTimestamp))?.let { activeEpochDays.add(it) }
+            val effectiveLastActive = maxOf(
+                summary.lastActiveTimestamp,
+                liveAct?.lastOpenAt ?: 0L,
+                liveAct?.lastConsultAt ?: 0L
+            )
+            if (effectiveLastActive > 0L) {
+                parseDayKeyToEpochDay(formatDayKey(effectiveLastActive))?.let { activeEpochDays.add(it) }
             }
+            liveAct?.lastOpenDayKey?.takeIf { it.isNotBlank() }?.let { parseDayKeyToEpochDay(it)?.let(activeEpochDays::add) }
+            liveAct?.lastConsultDayKey?.takeIf { it.isNotBlank() }?.let { parseDayKeyToEpochDay(it)?.let(activeEpochDays::add) }
 
             if (activeEpochDays.any { (todayEpochDay - it) in 0L..6L } ||
-                (summary.lastActiveTimestamp > 0L && (nowMillis - summary.lastActiveTimestamp) in 0L..(7L * 86_400_000L))
+                (effectiveLastActive > 0L && (nowMillis - effectiveLastActive) in 0L..(7L * 86_400_000L))
             ) {
                 activeLast7d += 1
             }
@@ -1007,6 +1200,60 @@ object AppAnalyticsManager {
         }
     }
 
+    private fun parseUserActivityJson(raw: String): Map<String, UserActivityRecord> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = LinkedHashMap<String, UserActivityRecord>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val uid = keys.next().trim()
+                if (uid.isBlank()) continue
+                val uObj = obj.optJSONObject(uid) ?: continue
+                map[uid] = UserActivityRecord(
+                    userId = uid,
+                    displayName = uObj.optString("n", "").trim(),
+                    gradeLevel = uObj.optString("g", "").trim(),
+                    city = uObj.optString("c", "").trim(),
+                    schoolName = uObj.optString("s", "").trim(),
+                    firstOpenAt = uObj.optLong("fo", 0L),
+                    lastOpenAt = uObj.optLong("lo", 0L),
+                    openCount = uObj.optLong("oc", 0L),
+                    lastConsultAt = uObj.optLong("lc", 0L),
+                    consultCount = uObj.optLong("cc", 0L),
+                    newOpenDayKey = uObj.optString("nd", "").trim(),
+                    lastOpenDayKey = uObj.optString("od", "").trim(),
+                    lastConsultDayKey = uObj.optString("cd", "").trim()
+                )
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun serializeUserActivity(map: Map<String, UserActivityRecord>): JSONObject {
+        return JSONObject().apply {
+            map.forEach { (uid, rec) ->
+                if (uid.isBlank()) return@forEach
+                put(
+                    uid,
+                    JSONObject()
+                        .put("n", rec.displayName)
+                        .put("g", rec.gradeLevel)
+                        .put("c", rec.city)
+                        .put("s", rec.schoolName)
+                        .put("fo", rec.firstOpenAt)
+                        .put("lo", rec.lastOpenAt)
+                        .put("oc", rec.openCount)
+                        .put("lc", rec.lastConsultAt)
+                        .put("cc", rec.consultCount)
+                        .put("nd", rec.newOpenDayKey)
+                        .put("od", rec.lastOpenDayKey)
+                        .put("cd", rec.lastConsultDayKey)
+                )
+            }
+        }
+    }
+
     internal fun parseSnapshotJson(raw: String, isCloudMerged: Boolean): AnalyticsSnapshot {
         if (raw.isBlank()) return AnalyticsSnapshot(isCloudMerged = isCloudMerged)
         return runCatching {
@@ -1021,6 +1268,7 @@ object AppAnalyticsManager {
                 cityStats = parseCityMapJson(obj.optString("cityStatsJson", "")),
                 searchQueries = parseSearchQueriesJson(obj.optString("searchQueriesJson", "")),
                 docReads = parseLongMapJson(obj.optString("docReadsJson", "")),
+                userActivity = parseUserActivityJson(obj.optString("userActivityJson", "")),
                 updatedAt = obj.optLong("updatedAt", 0L),
                 isCloudMerged = isCloudMerged
             )
@@ -1038,6 +1286,7 @@ object AppAnalyticsManager {
             put("cityStatsJson", serializeCityMap(snapshot.cityStats).toString())
             put("searchQueriesJson", serializeSearchQueries(snapshot.searchQueries).toString())
             put("docReadsJson", serializeLongMap(snapshot.docReads).toString())
+            put("userActivityJson", serializeUserActivity(snapshot.userActivity).toString())
             put("updatedAt", snapshot.updatedAt)
         }
     }
