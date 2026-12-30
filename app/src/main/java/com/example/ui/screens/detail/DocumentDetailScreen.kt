@@ -365,13 +365,22 @@ fun DocumentDetailScreen(
             }
         } else {
             val doc = document ?: return@Scaffold
+            val detailScrollState = rememberScrollState()
+            LaunchedEffect(detailScrollState) {
+                androidx.compose.runtime.snapshotFlow { detailScrollState.value / 180 }
+                    .collect { bucket ->
+                        if (bucket > 0 && detailScrollState.isScrollInProgress) {
+                            com.example.ui.components.FloatingAiBubbleState.notifyScrollActivity("detail")
+                        }
+                    }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
                     .padding(paddingValues)
                     .imePadding()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(detailScrollState)
                     .testTag("screen_document_detail")
             ) {
                 // 1. HERO HEADER CARD (Cover + Title + Key Badges)
@@ -836,7 +845,7 @@ fun DocumentDetailScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                    } else if (com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(doc)) {
+                    } else if (com.example.util.AiCorrectionPromptHelper.isSubjectOrHomeworkDoc(doc)) {
                         FilledTonalButton(
                             onClick = {
                                 onNavigateToAiAssistant(
@@ -947,7 +956,7 @@ fun DocumentDetailScreen(
                             onClick = {
                                 onNavigateToAiAssistant(
                                     doc.id,
-                                    "Explique-moi le contenu réel et les notions essentielles de ce document de façon claire et structurée."
+                                    com.example.util.AiCorrectionPromptHelper.buildExplainPrompt(doc)
                                 )
                             },
                             modifier = Modifier
@@ -980,7 +989,7 @@ fun DocumentDetailScreen(
                             onClick = {
                                 onNavigateToAiAssistant(
                                     doc.id,
-                                    "Fais-moi un résumé clair et structuré de ce document à partir de son contenu réel : idées clés, définitions ou formules importantes et points à retenir pour l'examen."
+                                    com.example.util.AiCorrectionPromptHelper.buildSummaryPrompt(doc)
                                 )
                             },
                             modifier = Modifier

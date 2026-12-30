@@ -1813,55 +1813,82 @@ class BibliobfRepository(
             } catch (_: Exception) {}
         }
 
-        // Synchronise les vrais profils d'élèves enregistrés sur Firestore
-        try {
-            val cloudProfiles = resolvedFirebaseService?.fetchAllUsersFromFirestore() ?: emptyList()
-            if (cloudProfiles.isNotEmpty()) {
-                val realCloudProfiles = cloudProfiles.filter { !fakeIds.contains(it.id) }
-                userDao.insertUsers(realCloudProfiles)
-            }
+        // Récupère les entrées publiques (nom, photo, classe, établissement, ville, XP réel) depuis Firestore
+        val publicCloudEntries = try {
+            resolvedFirebaseService?.fetchPublicLeaderboardEntriesFromFirestore() ?: emptyList()
         } catch (e: Exception) {
-            Log.w(TAG, "Sync profiles error: ${e.message}")
+            Log.w(TAG, "Sync leaderboard entries error: ${e.message}")
+            emptyList()
         }
 
-        val isAdminUser: (UserEntity) -> Boolean = { user ->
-            user.role.equals("ADMIN", ignoreCase = true) ||
-            user.id == "admin_master_sissaogo" ||
-            user.id.contains("admin", ignoreCase = true) ||
-            user.email.contains("admin", ignoreCase = true)
+        val isAdminIdOrRole: (String, String) -> Boolean = { id, role ->
+            role.equals("ADMIN", ignoreCase = true) ||
+                id == "admin_master_sissaogo" ||
+                id.contains("admin", ignoreCase = true)
         }
 
-        // Récupère uniquement les élèves réels enregistrés (exclut les admins et faux profils)
-        var allUsers = userDao.getAllUsersDirect().filter { !fakeIds.contains(it.id) && !isAdminUser(it) }
+        val playerById = linkedMapOf<String, LeaguePlayerSummary>()
 
-        // S'assure que l'utilisateur connecté est présent s'il s'agit d'un élève (pas d'un admin)
-        if (currentUser != null && !isAdminUser(currentUser) && allUsers.none { it.id == currentUser.id }) {
-            allUsers = allUsers + currentUser
+        // 1. Vrais élèves depuis Firestore avec leur vrai totalXp distant
+        publicCloudEntries
+            .filter { !fakeIds.contains(it.userId) && !isAdminIdOrRole(it.userId, it.role) }
+            .forEach { entry ->
+                playerById[entry.userId] = LeaguePlayerSummary(
+                    rank = 0,
+                    userId = entry.userId,
+                    fullName = entry.fullName.ifBlank { "Élève du Faso" },
+                    gradeLevel = entry.gradeLevel,
+                    seriesOrOption = entry.seriesOrOption,
+                    schoolName = entry.schoolName,
+                    city = entry.city,
+                    xp = entry.totalXp.coerceAtLeast(0),
+                    profilePhotoUri = entry.profilePhotoUri,
+                    isCurrentUser = (entry.userId == currentUserId)
+                )
+            }
+
+        // 2. Fallback/complément local pour l'utilisateur courant (et mode hors-ligne)
+        val localUsers = userDao.getAllUsersDirect().filter {
+            !fakeIds.contains(it.id) &&
+                !isAdminIdOrRole(it.id, it.role) &&
+                !it.email.contains("admin", ignoreCase = true)
+        }
+        val combinedLocal = if (currentUser != null &&
+            !isAdminIdOrRole(currentUser.id, currentUser.role) &&
+            !currentUser.email.contains("admin", ignoreCase = true) &&
+            localUsers.none { it.id == currentUser.id }
+        ) {
+            localUsers + currentUser
+        } else {
+            localUsers
         }
 
-        // Calcul du XP réel pour chaque élève selon la formule exacte + snapshot cloud synchronisé
-        val summaries = allUsers.map { user ->
+        combinedLocal.forEach { user ->
             val readingTimeSec = readingDao.getTotalReadingTime(user.id).firstOrNull() ?: 0
             val downloads = interactionDao.getDownloadCount(user.id).firstOrNull() ?: 0
             val published = documentDao.getDocumentsByAuthor(user.id).firstOrNull()?.size ?: 0
             val readingMinutes = readingTimeSec / 60
             val localXp = ((readingMinutes / 10) * 10) + (downloads * 15) + (published * 50)
-            val cloudXp = UserStatsCloudPersistence.getSnapshot(context, user.id).totalXp
-            val xp = maxOf(localXp, cloudXp)
+            val localCloudXp = UserStatsCloudPersistence.getSnapshot(context, user.id).totalXp
+            val existingCloud = playerById[user.id]
+            val xp = maxOf(localXp, localCloudXp, existingCloud?.xp ?: 0)
 
-            LeaguePlayerSummary(
+            playerById[user.id] = LeaguePlayerSummary(
                 rank = 0,
                 userId = user.id,
-                fullName = user.fullName.ifBlank { "Élève du Faso" },
-                gradeLevel = user.gradeLevel,
-                seriesOrOption = user.seriesOrOption,
-                schoolName = user.schoolName,
-                city = user.city,
+                fullName = user.fullName.ifBlank { existingCloud?.fullName ?: "Élève du Faso" },
+                gradeLevel = user.gradeLevel.ifBlank { existingCloud?.gradeLevel.orEmpty() },
+                seriesOrOption = user.seriesOrOption.ifBlank { existingCloud?.seriesOrOption.orEmpty() },
+                schoolName = user.schoolName.ifBlank { existingCloud?.schoolName.orEmpty() },
+                city = user.city.ifBlank { existingCloud?.city.orEmpty() },
                 xp = xp,
-                profilePhotoUri = user.profilePhotoUri,
+                profilePhotoUri = user.profilePhotoUri?.takeIf { it.isNotBlank() } ?: existingCloud?.profilePhotoUri,
                 isCurrentUser = (user.id == currentUserId)
             )
-        }.sortedWith(compareByDescending<LeaguePlayerSummary> { it.xp }.thenBy { it.fullName })
+        }
+
+        val summaries = playerById.values
+            .sortedWith(compareByDescending<LeaguePlayerSummary> { it.xp }.thenBy { it.fullName })
 
         val rankedSummaries = summaries.mapIndexed { index, player ->
             val rank = index + 1
@@ -2917,18 +2944,19 @@ class BibliobfRepository(
         )
         chatMessageDao.insertMessage(msg)
 
-        // Update or create the session
+        // Update or create the session with readable title/preview (never leak action markers)
+        val readableText = com.example.util.AiCorrectionPromptHelper.formatReadableText(text)
         val titleClean = if (!sessionTitle.isNullOrBlank()) {
-            sessionTitle.take(60)
+            com.example.util.AiCorrectionPromptHelper.formatReadableText(sessionTitle).take(60)
         } else {
-            text.take(60).replace("\n", " ").trim()
+            readableText.take(60).replace("\n", " ").trim()
         }
 
         val session = ChatSessionEntity(
             id = sessionId,
             userId = userId,
             title = titleClean,
-            previewText = text.take(120).replace("\n", " ").trim(),
+            previewText = readableText.take(120).replace("\n", " ").trim(),
             updatedAt = now,
             messageCount = 1
         )

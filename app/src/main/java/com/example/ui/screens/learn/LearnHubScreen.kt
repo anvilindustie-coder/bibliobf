@@ -237,6 +237,14 @@ private fun LearnHubMainContent(
     onOpenVideos: () -> Unit
 ) {
     val scrollState = rememberScrollState()
+    LaunchedEffect(scrollState) {
+        androidx.compose.runtime.snapshotFlow { scrollState.value / 160 }
+            .collect { bucket ->
+                if (bucket > 0 && scrollState.isScrollInProgress) {
+                    com.example.ui.components.FloatingAiBubbleState.notifyScrollActivity("learn")
+                }
+            }
+    }
     val isDark = com.example.ui.theme.ThemeState.isDarkMode
     val bgColor = if (isDark) Color(0xFF090E1D) else Color(0xFFF8FAFC)
     val titleColor = if (isDark) Color.White else Color(0xFF0F172A)

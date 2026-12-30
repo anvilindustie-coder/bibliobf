@@ -2372,6 +2372,127 @@ class FirebaseService(private val context: Context) {
         }
     }
 
+    /**
+     * Lightweight public projection for rankings/leagues.
+     * Requests ONLY public display & grouping fields (NO email, password, or secret answers)
+     * and reads real totalXp directly from each student's Firestore document.
+     */
+    data class PublicLeaderboardEntry(
+        val userId: String,
+        val fullName: String,
+        val profilePhotoUri: String? = null,
+        val gradeLevel: String = "",
+        val seriesOrOption: String = "",
+        val schoolName: String = "",
+        val city: String = "",
+        val role: String = "USER",
+        val totalXp: Int = 0
+    )
+
+    suspend fun fetchPublicLeaderboardEntriesFromFirestore(limit: Int = 500): List<PublicLeaderboardEntry> = withContext(Dispatchers.IO) {
+        val cfg = resolveFirestoreRestConfig()
+        if (cfg != null) {
+            val (projectId, apiKey, dbId) = cfg
+            try {
+                val fields = listOf(
+                    "id", "fullName", "photoUrl", "gradeLevel",
+                    "seriesOrOption", "schoolName", "city", "role", "totalXp"
+                )
+                val maskQuery = fields.joinToString("&") { "mask.fieldPaths=${URLEncoder.encode(it, "UTF-8")}" }
+                val entries = mutableListOf<PublicLeaderboardEntry>()
+                var pageToken: String? = null
+                var pagesFetched = 0
+                val maxPages = ((limit.coerceAtLeast(300) + 299) / 300).coerceIn(1, 10)
+                var sawSuccess = false
+
+                do {
+                    val pageSize = minOf(300, (limit - entries.size).coerceAtLeast(1))
+                    val urlSb = StringBuilder(
+                        "https://firestore.googleapis.com/v1/projects/$projectId/databases/$dbId/documents/$COLLECTION_USERS?key=$apiKey&pageSize=$pageSize&$maskQuery"
+                    )
+                    if (!pageToken.isNullOrBlank()) {
+                        urlSb.append("&pageToken=").append(URLEncoder.encode(pageToken, "UTF-8"))
+                    }
+                    val resp = executeRestRequest("GET", urlSb.toString()) ?: break
+                    if (resp.code !in 200..299) break
+                    sawSuccess = true
+                    val raw = resp.body.trim()
+                    if (raw.isBlank() || !raw.startsWith("{")) break
+                    val pageObj = JSONObject(raw)
+                    val docsArr = pageObj.optJSONArray("documents")
+                    if (docsArr != null) {
+                        for (i in 0 until docsArr.length()) {
+                            val docObj = docsArr.optJSONObject(i) ?: continue
+                            val docFields = docObj.optJSONObject("fields") ?: continue
+                            fun str(k: String): String =
+                                docFields.optJSONObject(k)?.optString("stringValue")?.trim().orEmpty()
+                            fun intVal(k: String): Int {
+                                val f = docFields.optJSONObject(k) ?: return 0
+                                return f.optString("integerValue").toIntOrNull()
+                                    ?: if (f.has("doubleValue")) f.optDouble("doubleValue", 0.0).toInt() else 0
+                            }
+                            val fallbackId = docObj.optString("name", "").substringAfterLast("/").trim()
+                            val uid = str("id").ifBlank { fallbackId }
+                            if (uid.isBlank()) continue
+                            entries.add(
+                                PublicLeaderboardEntry(
+                                    userId = uid,
+                                    fullName = str("fullName").ifBlank { "Élève du Faso" },
+                                    profilePhotoUri = str("photoUrl").takeIf { it.isNotBlank() },
+                                    gradeLevel = str("gradeLevel"),
+                                    seriesOrOption = str("seriesOrOption"),
+                                    schoolName = str("schoolName"),
+                                    city = str("city"),
+                                    role = str("role").ifBlank { "USER" },
+                                    totalXp = intVal("totalXp").coerceAtLeast(0)
+                                )
+                            )
+                        }
+                    }
+                    pageToken = pageObj.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+                    pagesFetched++
+                } while (!pageToken.isNullOrBlank() && pagesFetched < maxPages && entries.size < limit)
+
+                if (sawSuccess && entries.isNotEmpty()) {
+                    return@withContext entries
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "REST leaderboard fetch error: ${e.message}")
+            }
+        }
+
+        // Firestore SDK fallback
+        val db = firestore ?: return@withContext emptyList()
+        try {
+            val snapshot = withTimeoutOrNull(12_000L) {
+                db.collection(COLLECTION_USERS).get().await()
+            } ?: return@withContext emptyList()
+
+            snapshot.documents.mapNotNull { doc ->
+                try {
+                    if (!doc.exists()) return@mapNotNull null
+                    val uid = doc.getString("id")?.takeIf { it.isNotBlank() } ?: doc.id
+                    PublicLeaderboardEntry(
+                        userId = uid,
+                        fullName = doc.getString("fullName")?.takeIf { it.isNotBlank() } ?: "Élève du Faso",
+                        profilePhotoUri = doc.getString("photoUrl")?.takeIf { it.isNotBlank() },
+                        gradeLevel = doc.getString("gradeLevel").orEmpty(),
+                        seriesOrOption = doc.getString("seriesOrOption").orEmpty(),
+                        schoolName = doc.getString("schoolName").orEmpty(),
+                        city = doc.getString("city").orEmpty(),
+                        role = doc.getString("role")?.takeIf { it.isNotBlank() } ?: "USER",
+                        totalXp = ((doc.get("totalXp") as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SDK leaderboard fetch error: ${e.message}")
+            emptyList()
+        }
+    }
+
     suspend fun deleteUserFromFirestore(userId: String): Boolean = withContext(Dispatchers.IO) {
         val cleanUserId = sanitizeFirestoreId(userId)
         val cfg = resolveFirestoreRestConfig()

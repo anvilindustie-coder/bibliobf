@@ -685,6 +685,15 @@ fun LibraryScreen(
                 }
             }
 
+            LaunchedEffect(allGridState) {
+                androidx.compose.runtime.snapshotFlow { allGridState.firstVisibleItemIndex }
+                    .collect { idx ->
+                        if (idx > 0 && allGridState.isScrollInProgress) {
+                            com.example.ui.components.FloatingAiBubbleState.notifyScrollActivity("library")
+                        }
+                    }
+            }
+
             LaunchedEffect(selectedGradeFilter, selectedSubjectFilter, selectedTypeFilter, query) {
                 if (allGridState.firstVisibleItemIndex > 0 || allGridState.firstVisibleItemScrollOffset > 0) {
                     allGridState.scrollToItem(0)

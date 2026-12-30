@@ -1147,7 +1147,7 @@ fun PdfReaderScreen(
                             },
                             modifier = Modifier.padding(end = 4.dp)
                         )
-                    } else if (document != null && com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(document!!)) {
+                    } else if (document != null && com.example.util.AiCorrectionPromptHelper.isSubjectOrHomeworkDoc(document!!)) {
                         val docRef = document!!
                         ReaderAiCorrectionButton(
                             onClick = {

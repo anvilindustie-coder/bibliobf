@@ -523,7 +523,7 @@ fun AiAssistantScreen(
             try {
                 // Capture page 1 image for scanned docs OR practice/exam docs that may contain schemas
                 val shouldKeepImage = extractedText.length < 150 ||
-                    com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(targetDoc)
+                    com.example.util.AiCorrectionPromptHelper.isSubjectOrHomeworkDoc(targetDoc)
                 if (shouldKeepImage) {
                     val bmp = bitmaps.first()
                     if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
@@ -574,9 +574,34 @@ fun AiAssistantScreen(
     LaunchedEffect(initialQuestion, docId) {
         if (!initialQuestion.isNullOrBlank() && !initialQuestionDispatched) {
             initialQuestionDispatched = true
+
+            // 1. Floating bubble suggestion: THE AI asks the question as an assistant bubble; student replies!
+            val aiOpenerText = com.example.util.AiCorrectionPromptHelper.parseAiOpener(initialQuestion)
+            if (aiOpenerText != null) {
+                if (messages.none { !it.isUser && it.text == aiOpenerText }) {
+                    val resolvedUser = effectiveUser ?: withContext(Dispatchers.IO) { authRepository.getCurrentUserSync() }
+                    val resolvedUserId = resolvedUser?.id?.takeIf { it.isNotBlank() } ?: userId
+                    withContext(Dispatchers.IO) {
+                        repository.saveChatMessageInSession(
+                            userId = resolvedUserId,
+                            sessionId = currentSessionId,
+                            text = aiOpenerText,
+                            isUser = false,
+                            sessionTitle = "Aide BiblioBF"
+                        )
+                    }
+                }
+                return@LaunchedEffect
+            }
+
+            // 2. Clean document action (Corrigé / Résumé / Explication): hide raw prompt from user bubble
+            val docAction = com.example.util.AiCorrectionPromptHelper.parseDocAction(initialQuestion)
             if (messages.none { it.text == initialQuestion && it.isUser }) {
                 isLoading = true
-                streamingResponse = ""
+                val initialStatus = docAction?.let {
+                    com.example.util.AiCorrectionPromptHelper.statusLabelForAction(it.kind)
+                }
+                streamingResponse = initialStatus ?: ""
                 activeGenerationJob = coroutineScope.launch {
                     val resolvedUser = effectiveUser ?: withContext(Dispatchers.IO) { authRepository.getCurrentUserSync() }
                     val resolvedUserId = resolvedUser?.id?.takeIf { it.isNotBlank() } ?: userId
@@ -584,21 +609,43 @@ fun AiAssistantScreen(
                     val resolvedName = resolvedUser?.firstName?.takeIf { it.isNotBlank() }
                         ?: (resolvedUser?.fullName?.split(" ")?.firstOrNull { it.isNotBlank() } ?: userName)
 
+                    val resolvedDocId = docId?.takeIf { it.isNotBlank() } ?: docAction?.docId
+                    val targetDoc = activeDocument ?: if (!resolvedDocId.isNullOrBlank()) {
+                        runCatching { repository.ensureDocumentHydrated(resolvedDocId) }.getOrNull()
+                            ?: repository.getDocumentByIdDirect(resolvedDocId)
+                    } else null
+
+                    val readableTitle = targetDoc?.let {
+                        com.example.util.PdfStorageManager.formatDisplayTitle(it).ifBlank { it.title }
+                    } ?: docAction?.docTitle.orEmpty()
+
+                    val promptForLlm = if (docAction != null) {
+                        com.example.util.AiCorrectionPromptHelper.buildInternalPrompt(docAction.kind, readableTitle)
+                    } else {
+                        initialQuestion
+                    }
+
+                    val sessionTitleToSave = if (docAction != null) {
+                        val actionLabel = com.example.util.AiCorrectionPromptHelper.displayLabelForAction(docAction.kind)
+                        if (readableTitle.isNotBlank()) "$actionLabel • $readableTitle" else actionLabel
+                    } else {
+                        com.example.util.AiCorrectionPromptHelper.formatReadableText(initialQuestion)
+                    }
+
                     val saveUserMsgJob = launch(Dispatchers.IO) {
                         repository.saveChatMessageInSession(
                             userId = resolvedUserId,
                             sessionId = currentSessionId,
                             text = initialQuestion,
                             isUser = true,
-                            sessionTitle = initialQuestion
+                            sessionTitle = sessionTitleToSave
                         )
                     }
-                    val targetDoc = activeDocument ?: if (!docId.isNullOrBlank()) {
-                        runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
-                            ?: repository.getDocumentByIdDirect(docId)
-                    } else null
+
                     val isFullCorrection = targetDoc != null &&
-                        com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(initialQuestion)
+                        (docAction?.kind == com.example.util.AiCorrectionPromptHelper.DocActionKind.CORRIGE ||
+                            com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(initialQuestion))
+
                     val (transcription, docPageImages, totalDocPages) = resolveRealDocumentContext(
                         targetDoc = targetDoc,
                         fullCorrectionMode = isFullCorrection
@@ -607,15 +654,15 @@ fun AiAssistantScreen(
                             it.startsWith("Lecture") || it.startsWith("Téléchargement") || it.startsWith("Analyse")
                         } == true
                     ) {
-                        streamingResponse = ""
+                        streamingResponse = initialStatus ?: ""
                     }
 
-                    val needsLibraryCatalog = !isFullCorrection && shouldQueryLibraryCatalogForAi(initialQuestion)
-                    val needsAstucesCatalog = !isFullCorrection && shouldQueryAstucesCatalogForAi(initialQuestion)
+                    val needsLibraryCatalog = !isFullCorrection && docAction == null && shouldQueryLibraryCatalogForAi(promptForLlm)
+                    val needsAstucesCatalog = !isFullCorrection && docAction == null && shouldQueryAstucesCatalogForAi(promptForLlm)
                     val catalogContext = if (needsLibraryCatalog) {
                         runCatching {
                             repository.buildAiLibraryCatalogContext(
-                                query = initialQuestion,
+                                query = promptForLlm,
                                 userGrade = resolvedGrade
                             ).first
                         }.getOrNull()
@@ -623,7 +670,7 @@ fun AiAssistantScreen(
                     val astucesContext = if (needsAstucesCatalog) {
                         runCatching {
                             repository.buildAiAstucesCatalogContext(
-                                query = initialQuestion,
+                                query = promptForLlm,
                                 userGrade = resolvedGrade
                             ).first
                         }.getOrNull()
@@ -633,7 +680,7 @@ fun AiAssistantScreen(
                     var lastScrollMs = 0L
                     try {
                         aiTutor.askTutorStream(
-                            question = initialQuestion,
+                            question = promptForLlm,
                             userGrade = resolvedGrade,
                             userName = resolvedName,
                             chatHistory = messages,
@@ -2494,7 +2541,9 @@ private fun PastSessionCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = session.title.ifBlank { "Discussion sans titre" },
+                        text = com.example.util.AiCorrectionPromptHelper.formatReadableText(
+                            session.title.ifBlank { "Discussion sans titre" }
+                        ),
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isDark) DarkTextPrimary else LightTextPrimary,
@@ -2521,7 +2570,7 @@ private fun PastSessionCard(
                 if (session.previewText.isNotBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = session.previewText,
+                        text = com.example.util.AiCorrectionPromptHelper.formatReadableText(session.previewText),
                         fontSize = 11.5.sp,
                         color = if (isDark) DarkTextSecondary else LightTextSecondary,
                         maxLines = 1
@@ -2590,6 +2639,112 @@ private fun StructuredChatBubble(
     isExplicitImageRequest: Boolean = false,
     onContinueResponse: (() -> Unit)? = null
 ) {
+    val parsedDocAction = remember(message.isUser, message.text) {
+        if (message.isUser) com.example.util.AiCorrectionPromptHelper.parseDocAction(message.text) else null
+    }
+    if (parsedDocAction != null) {
+        val actionDoc = parsedDocAction.docId?.let { docsById[it] }
+        val actionLabel = com.example.util.AiCorrectionPromptHelper.displayLabelForAction(parsedDocAction.kind)
+        val displayTitle = actionDoc?.let {
+            com.example.util.PdfStorageManager.formatDisplayTitle(it).ifBlank { it.title }
+        } ?: parsedDocAction.docTitle.ifBlank { "Document sélectionné" }
+        val badgeColor = when (parsedDocAction.kind) {
+            com.example.util.AiCorrectionPromptHelper.DocActionKind.CORRIGE -> Color(0xFF0284C7)
+            com.example.util.AiCorrectionPromptHelper.DocActionKind.RESUME -> Color(0xFF7C3AED)
+            com.example.util.AiCorrectionPromptHelper.DocActionKind.EXPLAIN -> AcademicBluePrimary
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 200.dp, max = 320.dp)
+                    .clickable(enabled = actionDoc != null) {
+                        actionDoc?.let { onOpenDocument(it.id) }
+                    }
+                    .testTag("ai_doc_action_card"),
+                shape = RoundedCornerShape(16.dp),
+                color = if (isDark) Color(0xFF1E293B) else Color.White,
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.38f)),
+                shadowElevation = 2.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val thumbUrl = actionDoc?.coverUrl?.takeIf { it.isNotBlank() }
+                    if (thumbUrl != null) {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = displayTitle,
+                            modifier = Modifier
+                                .size(width = 46.dp, height = 58.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 44.dp, height = 54.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(badgeColor.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Description,
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                color = badgeColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = displayTitle,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) DarkTextPrimary else LightTextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val meta = listOfNotNull(
+                            actionDoc?.subject?.takeIf { it.isNotBlank() },
+                            actionDoc?.gradeLevel?.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                        if (meta.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = meta,
+                                fontSize = 11.sp,
+                                color = if (isDark) DarkTextSecondary else LightTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start
@@ -2685,7 +2840,7 @@ private fun StructuredChatBubble(
                 SelectionContainer {
                     if (message.isUser) {
                         Text(
-                            text = message.text,
+                            text = com.example.util.AiCorrectionPromptHelper.formatReadableText(message.text),
                             fontSize = 14.sp,
                             color = Color.White,
                             lineHeight = 21.sp,

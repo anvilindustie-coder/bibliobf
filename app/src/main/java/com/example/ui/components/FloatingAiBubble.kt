@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AcademicBluePrimary
 import com.example.ui.theme.SkyBlueLight
 import com.example.ui.theme.ThemeState
+import com.example.util.AiCorrectionPromptHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -68,14 +70,67 @@ private const val KEY_BUBBLE_RIGHT = "ai_bubble_on_right"
 private const val KEY_BUBBLE_Y_FRAC = "ai_bubble_y_frac"
 
 /**
+ * Shared process-wide state so the floating AI bubble preserves its exact position
+ * and asleep/dimmed state across screen transitions, and gently wakes up only when
+ * continuous scrolling suggests the student may be looking for help.
+ */
+object FloatingAiBubbleState {
+    var isIdleDimmed by mutableStateOf(false)
+    var isOnRightEdge by mutableStateOf(true)
+    var yFrac by mutableFloatStateOf(0.72f)
+    var positionLoadedFromPrefs by mutableStateOf(false)
+
+    var activeScrollPromptRoute by mutableStateOf<String?>(null)
+    var scrollSuggestionTick by mutableIntStateOf(0)
+
+    private val suggestedRoutesInSession = mutableSetOf<String>()
+    private var lastScrollRouteKey: String? = null
+    private var lastScrollEventMs: Long = 0L
+    private var scrollBurstCount: Int = 0
+
+    internal fun normalizeRouteKey(route: String?): String {
+        return route?.lowercase()?.substringBefore("/")?.substringBefore("?").orEmpty()
+    }
+
+    /**
+     * Call from scrollable screens (Library, Learn, Detail, etc.) when the user scrolls.
+     * After repeated continuous scrolling bursts on the same screen, triggers a single
+     * polite contextual suggestion pill (at most once per route per session).
+     */
+    fun notifyScrollActivity(route: String) {
+        val key = normalizeRouteKey(route)
+        if (key.isBlank() || key in suggestedRoutesInSession) return
+
+        val now = System.currentTimeMillis()
+        if (key != lastScrollRouteKey || (now - lastScrollEventMs) > 4000L) {
+            lastScrollRouteKey = key
+            scrollBurstCount = 1
+            lastScrollEventMs = now
+            return
+        }
+
+        // Ignore duplicate rapid ticks inside the same gesture window
+        if ((now - lastScrollEventMs) < 320L) return
+
+        lastScrollEventMs = now
+        scrollBurstCount++
+        if (scrollBurstCount >= 4) {
+            suggestedRoutesInSession.add(key)
+            activeScrollPromptRoute = key
+            scrollSuggestionTick++
+            scrollBurstCount = 0
+        }
+    }
+}
+
+/**
  * Floating, throwable AI Assistant bubble shown across non-reading, non-home screens.
- * - Tracks drag velocity so throwing the bubble flings it smoothly across the screen
- *   and bounces elastically against the left/right/top/bottom safe bounds.
- * - Plays a subtle squash-and-stretch impact bounce when settling on an edge.
- * - Remembers the user's preferred edge and vertical height across app restarts.
- * - Gently lowers opacity when idle so it never distracts.
- * - Temporarily expands into a sleek contextual pill with a short French prompt,
- *   then automatically collapses back into its compact bubble.
+ * - Preserves exact position and asleep/dimmed state across route transitions.
+ * - Does NOT pop a predefined message on every screen entry.
+ * - Gently expands once per route if continuous scrolling suggests the student is searching.
+ * - Tapping the circular bubble opens the assistant silently (no auto-sent message).
+ * - Tapping the expanded suggestion pill opens the assistant with that question posted
+ *   by the AI itself (assistant bubble), so the student simply replies.
  */
 @Composable
 fun FloatingAiBubbleOverlay(
@@ -87,43 +142,57 @@ fun FloatingAiBubbleOverlay(
     val prefs = remember(context) {
         context.applicationContext.getSharedPreferences(BUBBLE_PREFS_NAME, Context.MODE_PRIVATE)
     }
-    val promptForRoute = remember(currentRoute) { resolveContextualPrompt(currentRoute) }
+
+    // Hydrate saved edge/vertical position once per process
+    LaunchedEffect(Unit) {
+        if (!FloatingAiBubbleState.positionLoadedFromPrefs) {
+            FloatingAiBubbleState.isOnRightEdge = prefs.getBoolean(KEY_BUBBLE_RIGHT, true)
+            FloatingAiBubbleState.yFrac = prefs.getFloat(KEY_BUBBLE_Y_FRAC, 0.72f).coerceIn(0f, 1f)
+            FloatingAiBubbleState.positionLoadedFromPrefs = true
+        }
+    }
+
+    val routeKey = remember(currentRoute) { FloatingAiBubbleState.normalizeRouteKey(currentRoute) }
+    val promptForRoute = remember(routeKey) { resolveContextualPrompt(routeKey) }
     val isDark = ThemeState.isDarkMode
     val coroutineScope = rememberCoroutineScope()
 
     var isExpanded by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var isFlinging by remember { mutableStateOf(false) }
-    var isIdleDimmed by remember { mutableStateOf(false) }
     var interactionTick by remember { mutableIntStateOf(0) }
 
-    // Temporarily expand once per eligible route change, then collapse back into the bubble
-    LaunchedEffect(currentRoute) {
-        if (currentRoute == null || promptForRoute == null) {
-            isExpanded = false
-            return@LaunchedEffect
-        }
-        isIdleDimmed = false
+    // On route change, collapse any open pill WITHOUT waking up an already asleep/dimmed bubble
+    LaunchedEffect(routeKey) {
         isExpanded = false
-        delay(650L)
-        if (!isDragging && !isFlinging) {
-            isExpanded = true
-            delay(4200L)
-            isExpanded = false
-            interactionTick++
+    }
+
+    // Gently offer help ONLY when continuous scrolling triggers on this route
+    LaunchedEffect(FloatingAiBubbleState.scrollSuggestionTick) {
+        val tick = FloatingAiBubbleState.scrollSuggestionTick
+        val targetRoute = FloatingAiBubbleState.activeScrollPromptRoute
+        if (tick > 0 && targetRoute != null && targetRoute == routeKey && promptForRoute != null) {
+            if (!isDragging && !isFlinging) {
+                FloatingAiBubbleState.isIdleDimmed = false
+                isExpanded = true
+                delay(4800L)
+                isExpanded = false
+                interactionTick++
+            }
         }
     }
 
-    // Gently lower opacity when untouched and collapsed
+    // Gently lower opacity when untouched and collapsed; stays dimmed across route changes once asleep
     LaunchedEffect(interactionTick, isExpanded, isDragging, isFlinging) {
         if (isExpanded || isDragging || isFlinging) {
-            isIdleDimmed = false
-        } else {
+            FloatingAiBubbleState.isIdleDimmed = false
+        } else if (!FloatingAiBubbleState.isIdleDimmed) {
             delay(3800L)
-            isIdleDimmed = true
+            FloatingAiBubbleState.isIdleDimmed = true
         }
     }
 
+    val isIdleDimmed = FloatingAiBubbleState.isIdleDimmed
     val bubbleAlpha by animateFloatAsState(
         targetValue = when {
             isDragging || isFlinging || isExpanded -> 1f
@@ -159,22 +228,22 @@ fun FloatingAiBubbleOverlay(
         val yRange = (maxY - minY).coerceAtLeast(1f)
 
         var initialized by remember { mutableStateOf(false) }
-        var isOnRightEdge by remember { mutableStateOf(prefs.getBoolean(KEY_BUBBLE_RIGHT, true)) }
-        val savedYFrac = remember { prefs.getFloat(KEY_BUBBLE_Y_FRAC, 0.72f).coerceIn(0f, 1f) }
+        val isOnRightEdge = FloatingAiBubbleState.isOnRightEdge
+        val initialYFrac = FloatingAiBubbleState.yFrac.coerceIn(0f, 1f)
 
-        val animX = remember { Animatable(maxX) }
-        val animY = remember { Animatable((minY + yRange * savedYFrac).coerceIn(minY, maxY)) }
+        val animX = remember { Animatable(if (isOnRightEdge) maxX else minX) }
+        val animY = remember { Animatable((minY + yRange * initialYFrac).coerceIn(minY, maxY)) }
         val squashX = remember { Animatable(1f) }
         val squashY = remember { Animatable(1f) }
 
-        // Restore saved position and clamp cleanly on rotation / split-screen / tablet unfold
-        LaunchedEffect(maxX, maxY) {
-            val targetX = if (isOnRightEdge) maxX else minX
+        // Restore shared position and clamp cleanly on rotation / split-screen / tablet unfold
+        LaunchedEffect(maxX, maxY, isOnRightEdge) {
+            val targetX = if (FloatingAiBubbleState.isOnRightEdge) maxX else minX
             if (!initialized) {
                 animX.snapTo(targetX)
-                val initialY = (minY + yRange * prefs.getFloat(KEY_BUBBLE_Y_FRAC, 0.72f).coerceIn(0f, 1f))
+                val restoredY = (minY + yRange * FloatingAiBubbleState.yFrac.coerceIn(0f, 1f))
                     .coerceIn(minY, maxY)
-                animY.snapTo(initialY)
+                animY.snapTo(restoredY)
                 initialized = true
             } else if (!isDragging && !isFlinging) {
                 animX.snapTo(targetX)
@@ -186,6 +255,8 @@ fun FloatingAiBubbleOverlay(
 
         fun persistPosition(onRight: Boolean, targetY: Float) {
             val frac = ((targetY - minY) / yRange).coerceIn(0f, 1f)
+            FloatingAiBubbleState.isOnRightEdge = onRight
+            FloatingAiBubbleState.yFrac = frac
             prefs.edit()
                 .putBoolean(KEY_BUBBLE_RIGHT, onRight)
                 .putFloat(KEY_BUBBLE_Y_FRAC, frac)
@@ -194,7 +265,7 @@ fun FloatingAiBubbleOverlay(
 
         fun launchThrowAndBounce(velocityX: Float, velocityY: Float) {
             isFlinging = true
-            isIdleDimmed = false
+            FloatingAiBubbleState.isIdleDimmed = false
             val clampedVx = velocityX.coerceIn(-4600f, 4600f)
             val clampedVy = velocityY.coerceIn(-4200f, 4200f)
 
@@ -206,7 +277,6 @@ fun FloatingAiBubbleOverlay(
             val targetX = if (snapRight) maxX else minX
             val projectedY = (animY.value + clampedVy * 0.24f).coerceIn(minY, maxY)
 
-            isOnRightEdge = snapRight
             persistPosition(snapRight, projectedY)
 
             val throwStrength = ((abs(clampedVx) + abs(clampedVy)) / 3600f).coerceIn(0.25f, 1f)
@@ -258,7 +328,6 @@ fun FloatingAiBubbleOverlay(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // While idle & snapped to the right edge, anchor with TopEnd so the contextual pill expands cleanly left
             val anchoredRight = isOnRightEdge && !isDragging && !isFlinging
             val rowModifier = if (anchoredRight) {
                 Modifier
@@ -289,7 +358,7 @@ fun FloatingAiBubbleOverlay(
                         isDragging = true
                         isFlinging = false
                         isExpanded = false
-                        isIdleDimmed = false
+                        FloatingAiBubbleState.isIdleDimmed = false
                         coroutineScope.launch {
                             animX.stop()
                             animY.stop()
@@ -311,7 +380,6 @@ fun FloatingAiBubbleOverlay(
                         change.consume()
                         val rawNextX = animX.value + dragAmount.x
                         val rawNextY = animY.value + dragAmount.y
-                        // Allow slight elastic overscroll beyond bounds while dragging so it feels springy
                         val elasticX = when {
                             rawNextX < minX -> minX + (rawNextX - minX) * 0.28f
                             rawNextX > maxX -> maxX + (rawNextX - maxX) * 0.28f
@@ -353,12 +421,13 @@ fun FloatingAiBubbleOverlay(
                         onClick = {
                             isExpanded = false
                             interactionTick++
-                            onOpenAssistant(promptForRoute)
+                            val opener = promptForRoute?.let { AiCorrectionPromptHelper.encodeAiOpener(it) }
+                            onOpenAssistant(opener)
                         }
                     )
                 }
 
-                // Compact circular AI bubble with physics squash-and-stretch (>= 48dp touch target)
+                // Tapping the circular bubble opens the assistant silently (NO auto-sent user message!)
                 Surface(
                     shape = CircleShape,
                     color = containerColor,
@@ -371,10 +440,15 @@ fun FloatingAiBubbleOverlay(
                         }
                         .shadow(elevation = if (isDragging || isFlinging) 12.dp else 5.dp, shape = CircleShape)
                         .clickable {
+                            val wasExpanded = isExpanded && promptForRoute != null
                             isExpanded = false
-                            isIdleDimmed = false
+                            FloatingAiBubbleState.isIdleDimmed = false
                             interactionTick++
-                            onOpenAssistant(promptForRoute)
+                            if (wasExpanded) {
+                                onOpenAssistant(AiCorrectionPromptHelper.encodeAiOpener(promptForRoute!!))
+                            } else {
+                                onOpenAssistant(null)
+                            }
                         }
                         .testTag("floating_ai_bubble")
                 ) {
@@ -400,7 +474,8 @@ fun FloatingAiBubbleOverlay(
                         onClick = {
                             isExpanded = false
                             interactionTick++
-                            onOpenAssistant(promptForRoute)
+                            val opener = promptForRoute?.let { AiCorrectionPromptHelper.encodeAiOpener(it) }
+                            onOpenAssistant(opener)
                         }
                     )
                 }
@@ -459,17 +534,17 @@ private fun ExpandablePromptPill(
     }
 }
 
-private fun resolveContextualPrompt(route: String?): String? {
-    if (route.isNullOrBlank()) return null
-    val r = route.lowercase()
+private fun resolveContextualPrompt(routeKey: String?): String? {
+    if (routeKey.isNullOrBlank()) return null
+    val r = routeKey.lowercase()
     return when {
-        r.startsWith("library") -> "Besoin d'aide pour choisir un sujet ?"
-        r.startsWith("detail") || r.startsWith("document") -> "Tu veux un résumé ou des explications ?"
-        r.startsWith("search") -> "Dis-moi ce que tu cherches, je t'aide."
-        r.startsWith("learn") -> "Un point difficile à éclaircir ?"
-        r.startsWith("novels") -> "Besoin d'aide sur ce roman ?"
-        r.startsWith("upload") -> "Une question avant de partager ?"
-        r.startsWith("profile") -> "Je t'aide à organiser ta révision ?"
+        r.startsWith("library") -> "Tu cherches un sujet précis ? Dis-moi lequel."
+        r.startsWith("detail") || r.startsWith("document") -> "Tu veux qu'on voie ce document ensemble ?"
+        r.startsWith("search") -> "Que cherches-tu exactement ? Je peux t'aider."
+        r.startsWith("learn") -> "Quel chapitre veux-tu réviser aujourd'hui ?"
+        r.startsWith("novels") -> "Quel roman ou thème t'intéresse ?"
+        r.startsWith("upload") -> "Tu as besoin d'aide pour publier ce fichier ?"
+        r.startsWith("profile") -> "Veux-tu qu'on organise ta révision de la semaine ?"
         else -> null
     }
 }

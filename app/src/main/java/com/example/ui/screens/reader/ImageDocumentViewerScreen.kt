@@ -203,7 +203,7 @@ fun ImageDocumentViewerScreen(
                             },
                             modifier = Modifier.padding(end = 4.dp)
                         )
-                    } else if (com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(document)) {
+                    } else if (com.example.util.AiCorrectionPromptHelper.isSubjectOrHomeworkDoc(document)) {
                         ReaderAiCorrectionButton(
                             onClick = {
                                 onOpenAiAssistant(

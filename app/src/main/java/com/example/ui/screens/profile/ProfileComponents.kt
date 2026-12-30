@@ -621,112 +621,6 @@ fun ProfileStatsTab(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Two side-by-side cards: Coris & Rang National
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Coris Card
-            Card(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = 95.dp),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFEF3C7)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CowrieShellIcon(modifier = Modifier.size(22.dp))
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "CORIS",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = effectiveCoris.toString(),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            // Rang National Card
-            Card(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = 95.dp),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E1B4B)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.EmojiEvents,
-                            contentDescription = null,
-                            tint = Color(0xFFFBBF24),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "RANG",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = if (stats.userRankInLeague > 0) "#${stats.userRankInLeague}" else "Non classé",
-                            fontSize = if (stats.userRankInLeague > 0) 19.sp else 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
         // Animated Evolving Streak & Poussin Companion Card (3j, 7j, 14j, 30j, 60j+)
         EvolvingStreakCompanionCard(
             stats = stats,
@@ -1380,43 +1274,47 @@ fun ProfileLeagueTab(
     val mySchool = currentUser?.schoolName?.trim() ?: ""
     val myCity = currentUser?.city?.trim() ?: ""
 
+    val normKey: (String) -> String = { raw ->
+        java.text.Normalizer.normalize(raw.trim(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     val filteredPlayers = remember(leagueData.players, activeFilter, currentUser) {
-        // Exclude anyone with 0 XP per user request ("les gens qui ont 0 ne les met pas")
+        val normMyGrade = normKey(myGrade)
+        val normMySchool = normKey(mySchool)
+        val normMyCity = normKey(myCity)
+
+        // Exclude anyone with 0 XP per user preference; real Firestore XP is now loaded for all students
         val activePlayers = leagueData.players.filter { it.xp > 0 }
         val rawList = when (activeFilter) {
             LeagueRankFilter.CLASS -> {
-                if (myGrade.isNotBlank()) {
-                    activePlayers.filter { it.gradeLevel.equals(myGrade, ignoreCase = true) }
+                if (normMyGrade.isNotBlank()) {
+                    activePlayers.filter { normKey(it.gradeLevel) == normMyGrade }
                 } else activePlayers
             }
             LeagueRankFilter.SCHOOL -> {
-                if (mySchool.isNotBlank()) {
-                    activePlayers.filter { it.schoolName.isNotBlank() && it.schoolName.equals(mySchool, ignoreCase = true) }
+                if (normMySchool.isNotBlank()) {
+                    activePlayers.filter {
+                        val ns = normKey(it.schoolName)
+                        ns.isNotBlank() && (ns == normMySchool || ns.contains(normMySchool) || normMySchool.contains(ns))
+                    }
                 } else activePlayers
             }
             LeagueRankFilter.CITY -> {
-                if (myCity.isNotBlank()) {
-                    activePlayers.filter { it.city.isNotBlank() && it.city.equals(myCity, ignoreCase = true) }
+                if (normMyCity.isNotBlank()) {
+                    activePlayers.filter {
+                        val nc = normKey(it.city)
+                        nc.isNotBlank() && (nc == normMyCity || nc.contains(normMyCity) || normMyCity.contains(nc))
+                    }
                 } else activePlayers
             }
             LeagueRankFilter.GLOBAL -> activePlayers
         }
 
-        // S'assurer que le joueur connecté est inclus seulement s'il a > 0 XP
-        val withCurrentUser = if (currentUser != null && rawList.none { it.userId == currentUser.id }) {
-            val userSummary = leagueData.players.find { it.userId == currentUser.id }
-            if (userSummary != null && userSummary.xp > 0) {
-                val matches = when (activeFilter) {
-                    LeagueRankFilter.CLASS -> myGrade.isBlank() || userSummary.gradeLevel.equals(myGrade, ignoreCase = true)
-                    LeagueRankFilter.SCHOOL -> mySchool.isBlank() || userSummary.schoolName.equals(mySchool, ignoreCase = true)
-                    LeagueRankFilter.CITY -> myCity.isBlank() || userSummary.city.equals(myCity, ignoreCase = true)
-                    LeagueRankFilter.GLOBAL -> true
-                }
-                if (matches) rawList + userSummary else rawList
-            } else rawList
-        } else rawList
-
-        val sorted = withCurrentUser.sortedWith(compareByDescending<LeaguePlayerSummary> { it.xp }.thenBy { it.fullName })
+        val sorted = rawList.sortedWith(compareByDescending<LeaguePlayerSummary> { it.xp }.thenBy { it.fullName })
 
         sorted.mapIndexed { index, player ->
             val rank = index + 1
@@ -1887,17 +1785,6 @@ private fun PlayerLeaderboardRow(player: LeaguePlayerSummary) {
                         )
                     }
                 }
-            }
-
-            if (player.schoolName.isNotBlank() || player.city.isNotBlank()) {
-                val details = listOf(player.schoolName, player.city).filter { it.isNotBlank() }.joinToString(" • ")
-                Text(
-                    text = details,
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
 
