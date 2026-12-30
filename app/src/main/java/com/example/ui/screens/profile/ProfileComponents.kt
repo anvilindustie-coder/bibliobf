@@ -76,7 +76,9 @@ fun HeroProfileHeaderCard(
     user: UserEntity?,
     stats: UserStats,
     onNavigateToSettings: () -> Unit,
-    onChangePhoto: () -> Unit = {}
+    onChangePhoto: () -> Unit = {},
+    displayedCorisOverride: Int? = null,
+    onCorisSpent: (Int) -> Unit = {}
 ) {
     val fullName = user?.fullName?.ifBlank { "Adama Bikienga" } ?: "Adama Bikienga"
     val gradeLevel = user?.gradeLevel?.ifBlank { "BEPC" } ?: "BEPC"
@@ -275,6 +277,21 @@ fun HeroProfileHeaderCard(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // 4 Metric Counters Grid (Série | Coris | XP | Rang) - SVG / Vector Icons
+                // Compact Coris utility state (hoisted so MetricCounterBox updates immediately)
+                val shieldContext = androidx.compose.ui.platform.LocalContext.current
+                val shieldUserId = user?.id.orEmpty()
+                var shieldVersion by remember(shieldUserId) { mutableIntStateOf(0) }
+                var sessionCorisDelta by remember(shieldUserId, stats.corisBalance) { mutableIntStateOf(0) }
+                val freezeCharges = remember(shieldUserId, shieldVersion) {
+                    com.example.util.StreakFreezeManager.getFreezeCharges(shieldContext, shieldUserId)
+                }
+                val isShieldActiveToday = remember(shieldUserId, shieldVersion) {
+                    com.example.util.StreakFreezeManager.isFreezeActiveToday(shieldContext, shieldUserId)
+                }
+                val displayedCoris = (displayedCorisOverride ?: (stats.corisBalance - sessionCorisDelta)).coerceAtLeast(0)
+                val canAffordShield = displayedCoris >= com.example.util.StreakFreezeManager.STREAK_FREEZE_COST_CORIS
+                val shieldActive = freezeCharges > 0 || isShieldActiveToday
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -298,7 +315,7 @@ fun HeroProfileHeaderCard(
                         iconContent = {
                             CowrieShellIcon(modifier = Modifier.size(19.dp))
                         },
-                        count = stats.corisBalance.toString(),
+                        count = displayedCoris.toString(),
                         label = "CORIS"
                     )
 
@@ -332,6 +349,91 @@ fun HeroProfileHeaderCard(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
+
+                if (shieldUserId.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !shieldActive && canAffordShield) {
+                                val bought = com.example.util.StreakFreezeManager.purchaseStreakFreeze(
+                                    context = shieldContext,
+                                    userId = shieldUserId,
+                                    currentAvailableCoris = displayedCoris
+                                )
+                                if (bought) {
+                                    sessionCorisDelta += com.example.util.StreakFreezeManager.STREAK_FREEZE_COST_CORIS
+                                    onCorisSpent(com.example.util.StreakFreezeManager.STREAK_FREEZE_COST_CORIS)
+                                    shieldVersion++
+                                    android.widget.Toast.makeText(
+                                        shieldContext,
+                                        "Bouclier de série activé !",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                            .testTag("btn_buy_streak_shield"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (shieldActive) {
+                            Color(0xFF10B981).copy(alpha = 0.2f)
+                        } else {
+                            Color.White.copy(alpha = 0.08f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (shieldActive) Color(0xFF34D399).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "Bouclier de série",
+                                    tint = if (shieldActive) Color(0xFF34D399) else Color(0xFF93C5FD),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (shieldActive) {
+                                        "Bouclier de série actif"
+                                    } else {
+                                        "Protéger ma série"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (shieldActive) {
+                                    "Actif"
+                                } else {
+                                    "${com.example.util.StreakFreezeManager.STREAK_FREEZE_COST_CORIS} Coris"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    shieldActive -> Color(0xFF6EE7B7)
+                                    canAffordShield -> Color(0xFFFDE047)
+                                    else -> Color.White.copy(alpha = 0.55f)
+                                }
+                            )
+                        }
+                    }
+                }
 
                 // Season XP Banner
                 Surface(
@@ -499,8 +601,13 @@ fun ProfileTabRowSelector(
 fun ProfileStatsTab(
     stats: UserStats,
     user: UserEntity?,
-    dailyActivities: List<DailyActivityEntity> = emptyList()
+    dailyActivities: List<DailyActivityEntity> = emptyList(),
+    studyStats: com.example.data.model.StudyStatsEntity? = null,
+    badges: List<BadgeEntity> = emptyList(),
+    displayedCorisOverride: Int? = null,
+    onOpenBadges: () -> Unit = {}
 ) {
+    val effectiveCoris = (displayedCorisOverride ?: stats.corisBalance).coerceAtLeast(0)
     val regularity = remember(stats.activeStreakDays, dailyActivities, user?.createdAt) {
         computeRegularityStats(
             activeStreakDays = stats.activeStreakDays,
@@ -557,7 +664,7 @@ fun ProfileStatsTab(
                             maxLines = 1
                         )
                         Text(
-                            text = stats.corisBalance.toString(),
+                            text = effectiveCoris.toString(),
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -635,6 +742,220 @@ fun ProfileStatsTab(
             )
         }
 
+        // Cap Examen & Mention (CEP, BEPC, BAC, BEP, CAP) + Prochain badge mérité
+        val gradeText = user?.gradeLevel.orEmpty()
+        val examLabel = when {
+            gradeText.contains("CM2", ignoreCase = true) -> "CEP"
+            gradeText.contains("3e", ignoreCase = true) -> "BEPC"
+            gradeText.contains("Tle", ignoreCase = true) || gradeText.contains("Terminale", ignoreCase = true) -> "BAC"
+            gradeText.contains("BEP", ignoreCase = true) -> "BEP"
+            gradeText.contains("CAP", ignoreCase = true) -> "CAP"
+            else -> null
+        }
+        val quizCount = studyStats?.quizzesCompleted ?: 0
+        val totalAns = studyStats?.totalQuestionsAnswered ?: 0
+        val correctAns = studyStats?.correctAnswersCount ?: 0
+        val avgOn20 = if (totalAns > 0) (correctAns.toFloat() / totalAns.toFloat()) * 20f else null
+        val mentionPair = when {
+            avgOn20 == null -> "À lancer" to Color(0xFF6366F1)
+            avgOn20 >= 16f -> "Très Bien" to Color(0xFF10B981)
+            avgOn20 >= 14f -> "Bien" to Color(0xFF0EA5E9)
+            avgOn20 >= 12f -> "Assez Bien" to Color(0xFFF59E0B)
+            avgOn20 >= 10f -> "Passable" to Color(0xFFF97316)
+            else -> "À renforcer" to Color(0xFFEF4444)
+        }
+        val formattedAvg = avgOn20?.let { String.format(java.util.Locale.FRANCE, "%.1f/20", it) } ?: "—/20"
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_exam_mention_goal"),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, mentionPair.second.copy(alpha = 0.28f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(mentionPair.second.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.School,
+                                contentDescription = null,
+                                tint = mentionPair.second,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = if (examLabel != null) "CAP $examLabel • MENTION" else "OBJECTIF MENTION",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (examLabel != null) "Suivi de tes révisions" else "Progression des quiz",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = mentionPair.second.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = mentionPair.first,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = mentionPair.second,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { ((avgOn20 ?: 0f) / 20f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = mentionPair.second,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (quizCount > 0) "Moyenne quiz : $formattedAvg ($quizCount quiz)" else "Fais ton 1er quiz pour estimer ta mention",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (avgOn20 != null && avgOn20 < 16f) {
+                        val nextTarget = when {
+                            avgOn20 < 10f -> "10"
+                            avgOn20 < 12f -> "12"
+                            avgOn20 < 14f -> "14"
+                            else -> "16"
+                        }
+                        Text(
+                            text = "Cap $nextTarget/20",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = mentionPair.second
+                        )
+                    }
+                }
+            }
+        }
+
+        // Prochain badge mérité à portée de main
+        val nextBadge = remember(badges) {
+            badges
+                .filter { !it.isUnlocked && it.targetThreshold > 0 }
+                .maxByOrNull { it.currentProgress.toFloat() / it.targetThreshold.toFloat() }
+        }
+        if (nextBadge != null) {
+            val remaining = (nextBadge.targetThreshold - nextBadge.currentProgress).coerceAtLeast(1)
+            val badgeProgress = (nextBadge.currentProgress.toFloat() / nextBadge.targetThreshold.toFloat()).coerceIn(0f, 1f)
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenBadges() }
+                    .testTag("card_next_badge_goal"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MilitaryTech,
+                                contentDescription = null,
+                                tint = Color(0xFFD97706),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Prochain badge : ${nextBadge.title}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = nextBadge.description,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${nextBadge.currentProgress.coerceAtMost(nextBadge.targetThreshold)}/${nextBadge.targetThreshold}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFD97706)
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { badgeProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = Color(0xFFF59E0B),
+                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
+                    Text(
+                        text = "Encore $remaining pour décrocher ce badge",
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // Additional Real Statistics Summary
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -661,19 +982,25 @@ fun ProfileStatsTab(
                 ) {
                     StatSummaryRowItem(
                         icon = Icons.Filled.Timer,
-                        label = "Temps de lecture",
+                        label = "Lecture",
                         value = "${stats.readingTimeMinutes} min",
                         color = Color(0xFF3B82F6)
                     )
                     StatSummaryRowItem(
+                        icon = Icons.Filled.Quiz,
+                        label = "Quiz",
+                        value = "$quizCount",
+                        color = Color(0xFFF59E0B)
+                    )
+                    StatSummaryRowItem(
                         icon = Icons.Filled.CloudDownload,
-                        label = "Téléchargements",
+                        label = "Hors-ligne",
                         value = "${stats.documentsDownloadedCount}",
                         color = Color(0xFF10B981)
                     )
                     StatSummaryRowItem(
                         icon = Icons.Filled.CloudUpload,
-                        label = "Documents publiés",
+                        label = "Publiés",
                         value = "${stats.documentsPublishedCount}",
                         color = Color(0xFF8B5CF6)
                     )
@@ -1182,28 +1509,63 @@ fun ProfileLeagueTab(
                         }
                     }
 
-                    // Reset Timer Capsule
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.Black.copy(alpha = 0.25f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        // Reset Timer Capsule
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.25f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFDE047),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = leagueData.timeRemainingText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        // Icon-only share rank button
+                        val leagueShareContext = androidx.compose.ui.platform.LocalContext.current
+                        IconButton(
+                            onClick = {
+                                val scopeName = when (activeFilter) {
+                                    LeagueRankFilter.CLASS -> currentUser?.gradeLevel?.takeIf { it.isNotBlank() }?.let { "classe $it" } ?: "ma classe"
+                                    LeagueRankFilter.SCHOOL -> currentUser?.schoolName?.takeIf { it.isNotBlank() } ?: "mon école"
+                                    LeagueRankFilter.CITY -> currentUser?.city?.takeIf { it.isNotBlank() } ?: "ma ville"
+                                    LeagueRankFilter.GLOBAL -> "Burkina Faso"
+                                }
+                                com.example.util.StudyShareHelper.shareLeagueRank(
+                                    context = leagueShareContext,
+                                    rank = if (myPlayer != null && myPlayer.xp > 0) myDisplayRank else 0,
+                                    leagueName = leagueData.leagueName,
+                                    scopeLabel = scopeName,
+                                    weeklyXp = leagueData.userWeeklyXp
+                                )
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("btn_league_share_rank")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Timer,
-                                contentDescription = null,
-                                tint = Color(0xFFFDE047),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = leagueData.timeRemainingText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Partager mon classement",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -1345,7 +1707,56 @@ fun ProfileLeagueTab(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Peer competition motivator strip (XP gap to pass the classmate just ahead)
+                if (myPlayer != null && filteredPlayers.size >= 2) {
+                    val playerAbove = filteredPlayers.find { it.rank == myDisplayRank - 1 }
+                    val motivatorText = if (myDisplayRank == 1) {
+                        "1er de ce classement — garde ton avance cette semaine !"
+                    } else if (playerAbove != null) {
+                        val gapXp = (playerAbove.xp - myPlayer.xp).coerceAtLeast(0) + 1
+                        val firstNameAbove = playerAbove.fullName.trim().substringBefore(" ").ifBlank { "le #${playerAbove.rank}" }
+                        "Plus que $gapXp XP pour dépasser $firstNameAbove (#${playerAbove.rank})"
+                    } else {
+                        null
+                    }
+                    if (motivatorText != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (myDisplayRank == 1) {
+                                GreenPromotion.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .testTag("league_xp_gap_strip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (myDisplayRank == 1) Icons.Filled.EmojiEvents else Icons.Filled.TrendingUp,
+                                    contentDescription = null,
+                                    tint = if (myDisplayRank == 1) GreenPromotion else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = motivatorText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (myDisplayRank == 1) GreenPromotion else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (filteredPlayers.isEmpty()) {
                     Box(

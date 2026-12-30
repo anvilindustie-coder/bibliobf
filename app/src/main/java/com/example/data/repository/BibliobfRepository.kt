@@ -1430,9 +1430,10 @@ class BibliobfRepository(
                 else -> computedTitle to computedNextThreshold
             }
 
-            // Coris Calculation: 10 base signup + 15 per published doc + 5 per share
+            // Coris Calculation: 10 base signup + 15 per published doc + 5 per share, minus spent Coris (Streak Shield)
             val shares = maxOf(getSharesCount(userId), cloudSnap.sharesCount)
-            val coris = maxOf(10 + (publishedCount * 15) + (shares * 5), cloudSnap.corisBalance)
+            val spentCoris = context?.let { com.example.util.StreakFreezeManager.getSpentCoris(it, userId) } ?: 0
+            val coris = (maxOf(10 + (publishedCount * 15) + (shares * 5), cloudSnap.corisBalance) - spentCoris).coerceAtLeast(0)
 
             val motivational = when {
                 effectivePages >= 50 -> "Impressionnant ! Tu as déjà lu plus de $effectivePages pages. Ton examen est à portée de main."
@@ -1923,32 +1924,40 @@ class BibliobfRepository(
     suspend fun ensureBadgesCatalog() {
         badgeDao.deleteWelcomeBadge()
         val defaultBadges = listOf(
-            // Lectures
-            BadgeEntity(id = "badge_read_1", code = "FIRST_READ", title = "Premier Pas", description = "Consulter et lire votre 1er document", iconName = "auto_stories", targetThreshold = 1),
-            BadgeEntity(id = "badge_read_5", code = "READ_5", title = "Lecteur Curieux", description = "Lire 5 fiches ou devoirs différents", iconName = "menu_book", targetThreshold = 5),
-            BadgeEntity(id = "badge_read_15", code = "READ_15", title = "Lecteur Assidu", description = "Consulter 15 documents d'études", iconName = "school", targetThreshold = 15),
-            BadgeEntity(id = "badge_read_30", code = "READ_30", title = "Savant du Faso", description = "Maîtriser 30 fiches et annales officielles", iconName = "emoji_events", targetThreshold = 30),
+            // Lectures (paliers plus exigeants et gratifiants)
+            BadgeEntity(id = "badge_read_1", code = "FIRST_READ", title = "Premier Cap", description = "Consulter et lire 3 documents différents", iconName = "auto_stories", targetThreshold = 3),
+            BadgeEntity(id = "badge_read_5", code = "READ_5", title = "Lecteur Curieux", description = "Lire 10 fiches, cours ou devoirs différents", iconName = "menu_book", targetThreshold = 10),
+            BadgeEntity(id = "badge_read_15", code = "READ_15", title = "Lecteur Assidu", description = "Consulter 25 documents d'études", iconName = "school", targetThreshold = 25),
+            BadgeEntity(id = "badge_read_30", code = "READ_30", title = "Savant du Faso", description = "Maîtriser 50 fiches et annales officielles", iconName = "emoji_events", targetThreshold = 50),
+
+            // Quiz & Entraînement
+            BadgeEntity(id = "badge_quiz_5", code = "QUIZ_5", title = "Esprit Vif", description = "Terminer 5 quiz pour tester vos acquis", iconName = "quiz", targetThreshold = 5),
+            BadgeEntity(id = "badge_quiz_15", code = "QUIZ_15", title = "Compétiteur d'Élite", description = "Compléter 15 quiz de révision", iconName = "bolt", targetThreshold = 15),
+            BadgeEntity(id = "badge_quiz_30", code = "QUIZ_30", title = "Champion des Examens", description = "Réussir 30 quiz pour préparer vos épreuves", iconName = "workspace_premium", targetThreshold = 30),
 
             // Téléversements & Partages
-            BadgeEntity(id = "badge_upload_1", code = "FIRST_UPLOAD", title = "Premier Partage", description = "Partager 1 sujet ou document avec la communauté", iconName = "cloud_upload", targetThreshold = 1),
-            BadgeEntity(id = "badge_upload_3", code = "UPLOAD_3", title = "Contributeur Solidaire", description = "Téléverser 3 documents utiles pour vos camarades", iconName = "share", targetThreshold = 3),
-            BadgeEntity(id = "badge_upload_5", code = "UPLOAD_5", title = "Pilier Communautaire", description = "Partager 5 fiches ou corrigés d'excellence", iconName = "volunteer_activism", targetThreshold = 5),
+            BadgeEntity(id = "badge_upload_1", code = "FIRST_UPLOAD", title = "Premier Partage", description = "Partager 2 sujets ou documents avec la communauté", iconName = "cloud_upload", targetThreshold = 2),
+            BadgeEntity(id = "badge_upload_3", code = "UPLOAD_3", title = "Contributeur Solidaire", description = "Téléverser 5 documents utiles pour vos camarades", iconName = "share", targetThreshold = 5),
+            BadgeEntity(id = "badge_upload_5", code = "UPLOAD_5", title = "Pilier Communautaire", description = "Partager 10 fiches ou corrigés d'excellence", iconName = "volunteer_activism", targetThreshold = 10),
 
             // Temps passé sur l'application
-            BadgeEntity(id = "badge_time_15m", code = "TIME_15M", title = "Échauffement Studieux", description = "Passer au moins 15 minutes à réviser", iconName = "timer", targetThreshold = 15),
-            BadgeEntity(id = "badge_time_1h", code = "TIME_1H", title = "Concentration d'Or", description = "Cumuler 1 heure (60 min) d'apprentissage", iconName = "hourglass_bottom", targetThreshold = 60),
-            BadgeEntity(id = "badge_time_3h", code = "TIME_3H", title = "Marathonien de l'Étude", description = "Atteindre 3 heures (180 min) de révision", iconName = "psychology", targetThreshold = 180),
-            BadgeEntity(id = "badge_time_10h", code = "TIME_10H", title = "Maître du Savoir", description = "Accumuler 10 heures (600 min) d'étude sur l'app", iconName = "military_tech", targetThreshold = 600),
+            BadgeEntity(id = "badge_time_15m", code = "TIME_15M", title = "Échauffement Studieux", description = "Passer au moins 30 minutes à réviser", iconName = "timer", targetThreshold = 30),
+            BadgeEntity(id = "badge_time_1h", code = "TIME_1H", title = "Concentration d'Or", description = "Cumuler 2 heures (120 min) d'apprentissage", iconName = "hourglass_bottom", targetThreshold = 120),
+            BadgeEntity(id = "badge_time_3h", code = "TIME_3H", title = "Marathonien de l'Étude", description = "Atteindre 6 heures (360 min) de révision", iconName = "psychology", targetThreshold = 360),
+            BadgeEntity(id = "badge_time_10h", code = "TIME_10H", title = "Maître du Savoir", description = "Accumuler 15 heures (900 min) d'étude sur l'app", iconName = "military_tech", targetThreshold = 900),
 
             // Régularité & Séries
-            BadgeEntity(id = "badge_streak_3", code = "STREAK_3", title = "Discipline de Fer", description = "Étudier au moins 3 jours différents", iconName = "local_fire_department", targetThreshold = 3),
-            BadgeEntity(id = "badge_streak_7", code = "STREAK_7", title = "Flamme Olympique", description = "7 jours d'assiduité scolaire exemplaire", iconName = "whatshot", targetThreshold = 7),
+            BadgeEntity(id = "badge_streak_3", code = "STREAK_3", title = "Discipline de Fer", description = "Étudier au moins 5 jours différents", iconName = "local_fire_department", targetThreshold = 5),
+            BadgeEntity(id = "badge_streak_7", code = "STREAK_7", title = "Flamme Olympique", description = "14 jours d'assiduité scolaire exemplaire", iconName = "whatshot", targetThreshold = 14),
 
             // Favoris & Téléchargements
-            BadgeEntity(id = "badge_fav_1", code = "FIRST_FAV", title = "Coup de Cœur", description = "Ajouter 1 document dans vos favoris", iconName = "favorite", targetThreshold = 1),
-            BadgeEntity(id = "badge_dl_1", code = "FIRST_DOWNLOAD", title = "Mode Hors-Ligne", description = "Télécharger 1 document pour réviser sans connexion", iconName = "download", targetThreshold = 1)
+            BadgeEntity(id = "badge_fav_1", code = "FIRST_FAV", title = "Bibliothèque Choisie", description = "Ajouter 5 documents dans vos favoris", iconName = "favorite", targetThreshold = 5),
+            BadgeEntity(id = "badge_dl_1", code = "FIRST_DOWNLOAD", title = "Mode Hors-Ligne", description = "Télécharger 5 documents pour réviser sans connexion", iconName = "download", targetThreshold = 5)
         )
         badgeDao.insertBadgesIgnore(defaultBadges)
+        defaultBadges.forEach { badge ->
+            badgeDao.updateBadgeDefinition(badge.code, badge.targetThreshold, badge.title, badge.description)
+        }
     }
 
     suspend fun syncAndRefreshBadges(userId: String, emitCelebration: Boolean = true) = withContext(Dispatchers.IO) {
@@ -1982,6 +1991,29 @@ class BibliobfRepository(
             interactionDao.getUserDownloadsCountDirect(userId)
         } catch (_: Exception) { 0 }
 
+        val quizStats = try {
+            studyStatsDao?.getStatsForUserDirect(userId)
+        } catch (_: Exception) { null }
+        val snapQuizzes = UserStatsCloudPersistence.getSnapshot(context, userId).quizzesCompleted
+        val quizzesCompleted = maxOf(quizStats?.quizzesCompleted ?: 0, snapQuizzes)
+
+        // Activate Streak Shield automatically if yesterday was missed (power cut / no data bundle)
+        context?.let { ctx ->
+            try {
+                if (com.example.util.StreakFreezeManager.hasActiveShieldForStreak(ctx, userId)) {
+                    val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                    val activeDays = history.map { dayFmt.format(java.util.Date(it.lastReadTimestamp)) }.toSet()
+                    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+                    val twoDaysAgoCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -2) }
+                    val yesterdayKey = dayFmt.format(yesterdayCal.time)
+                    val twoDaysAgoKey = dayFmt.format(twoDaysAgoCal.time)
+                    if (yesterdayKey !in activeDays && twoDaysAgoKey in activeDays) {
+                        com.example.util.StreakFreezeManager.consumeOneChargeIfNeeded(ctx, userId)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
         // Lectures
         badgeDao.updateBadgeProgress("FIRST_READ", readCount)
         badgeDao.updateBadgeProgress("READ_5", readCount)
@@ -1989,6 +2021,11 @@ class BibliobfRepository(
         badgeDao.updateBadgeProgress("READ_15", readCount)
         badgeDao.updateBadgeProgress("READ_30", readCount)
         badgeDao.updateBadgeProgress("READ_50", readCount)
+
+        // Quiz & Entraînement
+        badgeDao.updateBadgeProgress("QUIZ_5", quizzesCompleted)
+        badgeDao.updateBadgeProgress("QUIZ_15", quizzesCompleted)
+        badgeDao.updateBadgeProgress("QUIZ_30", quizzesCompleted)
 
         // Téléversements & partages
         badgeDao.updateBadgeProgress("FIRST_UPLOAD", publishedCount)

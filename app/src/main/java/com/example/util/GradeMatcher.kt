@@ -735,11 +735,22 @@ object GradeMatcher {
             score += 35
         }
 
-        // Priorité aux sujets d'examens et annales officielles selon l'examen préparé
-        if (userLevel == "3e" && (doc.title.contains("BEPC", ignoreCase = true) || doc.category.contains("BEPC", ignoreCase = true))) {
-            score += 30
-        } else if (userLevel == "tle" && (doc.title.contains("BAC", ignoreCase = true) || doc.category.contains("BAC", ignoreCase = true))) {
-            score += 30
+        // Priorité aux sujets d'examens, devoirs, exercices et annales officielles
+        val isPracticeDoc = OfflinePackBuilder.isPracticeOrExamDoc(doc)
+        if (isPracticeDoc) {
+            score += 28
+            val dayOfWeek = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK)
+            if (dayOfWeek == java.util.Calendar.SATURDAY || dayOfWeek == java.util.Calendar.SUNDAY) {
+                score += 15
+            }
+        }
+        val combinedExamText = "${doc.title} ${doc.category}"
+        when {
+            userLevel == "cm2" && combinedExamText.contains("CEP", ignoreCase = true) -> score += 30
+            userLevel == "3e" && combinedExamText.contains("BEPC", ignoreCase = true) -> score += 30
+            userLevel == "tle" && combinedExamText.contains("BAC", ignoreCase = true) -> score += 30
+            userGrade?.contains("BEP", ignoreCase = true) == true && combinedExamText.contains("BEP", ignoreCase = true) -> score += 30
+            userGrade?.contains("CAP", ignoreCase = true) == true && combinedExamText.contains("CAP", ignoreCase = true) -> score += 30
         }
 
         // Popularité et note

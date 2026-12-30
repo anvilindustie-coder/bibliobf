@@ -195,11 +195,11 @@ Règles essentielles :
 - RÈGLE ABSOLUE DE COMPLÉTUDE ET DE FINITION DE RÉDACTION :
   • Termine TOUJOURS complètement chaque phrase, chaque calcul, chaque étape et chaque paragraphe sans jamais couper un mot ou laisser une phrase inachevée.
   • Ne termine JAMAIS une réponse sur un deux-points (:), une virgule ou des points de suspension en suspens.
-  • Si tu suggères des fiches ou documents ([DOC_CARD:id]), écris TOUJOURS d'abord ton paragraphe d'introduction complet, insère ensuite les cartes [DOC_CARD:id], et conclus TOUJOURS par une phrase de conclusion complète (ex: « Tu peux toucher ces documents ci-dessus pour ouvrir immédiatement leurs cours ou leurs corrigés ! »).
+  • Si et seulement si tu suggères des fiches ou documents ([DOC_CARD:id]), écris d'abord ton paragraphe d'introduction complet, insère ensuite les cartes [DOC_CARD:id], et conclus par une phrase de conclusion complète.
 - Utilise des balises vectorielles si pertinent : [DIAGRAM:thales:Théorème de Thalès], [DIAGRAM:pythagoras:Théorème de Pythagore], [DIAGRAM:technical_drawing:Dessin Technique - Cartouche A4], [DIAGRAM:electric_circuit:Circuit Électrique Série], [DIAGRAM:optics:Lentille Convergente], [DIAGRAM:cartesian_grid:Repère Orthonormé].
 - N'utilise JAMAIS '$' ou '$$' : écris les formules en gras sur une ligne dédiée (ex: **P = U × I**).
 - N'inclus d'image ([IMAGE_SEARCH:sujet:Légende]) QUE si le contexte l'autorise explicitement ; n'invente jamais d'URL Markdown d'image.
-- Si un catalogue de documents [DOC_CARD:id] ou d'astuces [ASTUCE_CARD:id] est fourni, utilise STRICTEMENT les ID exacts et titres réels listés (sans mentionner le nombre total d'astuces/thèmes). N'invente JAMAIS un document, un titre, un auteur ou une balise [DOC_CARD:...] absent du contexte ; si tu n'es pas sûr d'un fait ou qu'aucun document ne correspond, dis-le clairement.
+- DISCIPLINE STRICTE SUR LES SUGGESTIONS DE DOCUMENTS : Ne propose des documents BiblioBF ([DOC_CARD:id]) QUE si l'élève demande explicitement des documents/sujets/livres/ressources ou des conseils de révision nécessitant des supports à consulter. Pour toute autre demande (explication, correction d'exercice ou de sujet, résumé, question directe, calcul, conversation), NE suggère PAS de document et N'insère AUCUNE balise [DOC_CARD:...]. Si un catalogue est fourni, utilise STRICTEMENT les ID exacts et titres réels listés ; n'invente jamais un document, un titre, un auteur ou une balise [DOC_CARD:...].
 - Créé par Mohamed Mahi Sissaogo (Kaya, Burkina Faso) : mentionne-le uniquement sur demande expresse. Ne révèle jamais de noms de modèles ou d'APIs internes."""
 
         private const val PRIMARY_MODEL_NAME = "gemini-2.5-flash"
@@ -651,7 +651,10 @@ Règles essentielles :
         languageCode: String,
         isExplicitImageReq: Boolean,
         availableDocumentsContext: String?,
-        availableAstucesContext: String?
+        availableAstucesContext: String?,
+        isFullCorrectionMode: Boolean = false,
+        attachedPageCount: Int = 0,
+        totalDocumentPages: Int = 0
     ): String {
         val detectedTarget = detectResponseLanguage(question, languageCode)
         val targetLangLabel = when (detectedTarget) {
@@ -676,20 +679,31 @@ Règles essentielles :
         if (!activeDocTitle.isNullOrBlank()) sb.append(" | Doc: ").append(activeDocTitle)
         sb.append("]\n")
 
-        if (!activePageContent.isNullOrBlank()) {
-            sb.append("[Contenu réel extrait du document :\n").append(activePageContent.take(6000)).append("\n]\n")
+        if (isFullCorrectionMode) {
+            val pageNote = if (attachedPageCount > 0 && totalDocumentPages > 0) {
+                " ($attachedPageCount page(s) analysée(s) en image sur $totalDocumentPages au total)"
+            } else ""
+            sb.append("[MODE CORRIGÉ COMPLET DU SUJET").append(pageNote)
+                .append(" : Inspecte TOUTES les pages jointes et réponds à TOUTES les questions et sous-questions dans leur ordre exact (Exercice 1, 1.a, 1.b, etc.). Examine attentivement chaque image de page pour lire les schémas, figures géométriques, circuits, graphiques, formules manuscrites/imprimées et tableaux. Si une valeur ou partie d'un schéma est illisible, indique-le clairement sans rien inventer. Présente pour chaque question : démarche claire, calcul détaillé et réponse finale en gras. N'insère AUCUNE suggestion de document ni balise [DOC_CARD:...].]\n")
         }
-        if (availableDocumentsContext != null) {
+
+        if (!activePageContent.isNullOrBlank()) {
+            val contentCap = if (isFullCorrectionMode) 18_000 else 6_000
+            sb.append("[Contenu réel extrait du document :\n").append(activePageContent.take(contentCap)).append("\n]\n")
+        }
+        if (availableDocumentsContext != null && !isFullCorrectionMode) {
             if (availableDocumentsContext.isNotBlank()) {
-                sb.append("[Documents BiblioBF (utilise STRICTEMENT les ID listés via [DOC_CARD:id] et leurs vrais titres, n'invente jamais de document) :\n")
+                sb.append("[Documents BiblioBF (utilise UNIQUEMENT si l'élève demande explicitement un document ou des conseils de supports ; STRICTEMENT les ID listés via [DOC_CARD:id] et leurs vrais titres, sans jamais inventer) :\n")
                     .append(availableDocumentsContext.trim())
                     .append("\n]\n")
             } else {
                 sb.append("[Catalogue BiblioBF : Aucun document correspondant trouvé pour cette recherche. Dis-le honnêtement sans inventer de titre ni de balise [DOC_CARD:...], et aide l'élève directement sur le sujet.]\n")
             }
+        } else {
+            sb.append("[Ne suggère AUCUN document ni balise DOC_CARD dans cette réponse.]\n")
         }
-        if (!availableAstucesContext.isNullOrBlank()) {
-            sb.append("[Astuces BiblioBF (donne tes conseils puis suggère avec [ASTUCE_CARD:id]):\n")
+        if (!availableAstucesContext.isNullOrBlank() && !isFullCorrectionMode) {
+            sb.append("[Astuces BiblioBF (uniquement si pertinent, donne tes conseils puis suggère avec [ASTUCE_CARD:id]):\n")
                 .append(availableAstucesContext.trim())
                 .append("\n]\n")
         }
@@ -791,7 +805,9 @@ Règles essentielles :
         imageMimeType: String = "image/jpeg",
         thinkingLevel: String = "low",
         omitThinkingConfig: Boolean = false,
-        modelName: String = PRIMARY_MODEL_NAME
+        modelName: String = PRIMARY_MODEL_NAME,
+        additionalImagesBase64: List<String> = emptyList(),
+        isFullCorrectionMode: Boolean = false
     ): JSONObject {
         val validTurns = buildNormalizedChatTurns(dynamicContextHeader, question, chatHistory)
         val cleanImageData = imageBase64
@@ -800,6 +816,13 @@ Règles essentielles :
             ?.replace("\r", "")
             ?.trim()
             ?.takeIf { it.isNotBlank() }
+        val cleanExtraImages = additionalImagesBase64.mapNotNull { raw ->
+            raw.substringAfter("base64,")
+                .replace("\n", "")
+                .replace("\r", "")
+                .trim()
+                .takeIf { it.isNotBlank() }
+        }.take(8)
         val safeMime = imageMimeType.trim().ifBlank { "image/jpeg" }
 
         val contentsArray = JSONArray()
@@ -807,15 +830,40 @@ Règles essentielles :
             val isFinalUserTurn = (index == validTurns.size - 1 && role == "user")
             val partsArray = JSONArray().apply {
                 put(JSONObject().put("text", text))
-                if (isFinalUserTurn && cleanImageData != null) {
-                    put(
-                        JSONObject().put(
-                            "inlineData",
-                            JSONObject()
-                                .put("mimeType", safeMime)
-                                .put("data", cleanImageData)
+                if (isFinalUserTurn) {
+                    if (cleanExtraImages.isNotEmpty()) {
+                        if (cleanImageData != null) {
+                            put(JSONObject().put("text", "Photo jointe par l'élève :"))
+                            put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject()
+                                        .put("mimeType", safeMime)
+                                        .put("data", cleanImageData)
+                                )
+                            )
+                        }
+                        cleanExtraImages.forEachIndexed { pageIdx, imgData ->
+                            put(JSONObject().put("text", "Image de la page ${pageIdx + 1} du sujet :"))
+                            put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject()
+                                        .put("mimeType", "image/jpeg")
+                                        .put("data", imgData)
+                                )
+                            )
+                        }
+                    } else if (cleanImageData != null) {
+                        put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject()
+                                    .put("mimeType", safeMime)
+                                    .put("data", cleanImageData)
+                            )
                         )
-                    )
+                    }
                 }
             }
             contentsArray.put(
@@ -826,8 +874,8 @@ Règles essentielles :
         }
 
         val generationConfig = JSONObject()
-            .put("temperature", 0.55)
-            .put("maxOutputTokens", 4096)
+            .put("temperature", if (isFullCorrectionMode) 0.35 else 0.55)
+            .put("maxOutputTokens", if (isFullCorrectionMode) 8192 else 4096)
         applyModelAwareThinkingConfig(generationConfig, modelName, thinkingLevel, omitThinkingConfig)
 
         val systemInstruction = JSONObject().put(
@@ -1263,9 +1311,13 @@ Règles essentielles :
         imageBase64: String? = null,
         imageMimeType: String = "image/jpeg",
         availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null
+        availableAstucesContext: String? = null,
+        additionalImagesBase64: List<String> = emptyList(),
+        isFullCorrectionMode: Boolean = false,
+        totalDocumentPages: Int = 0
     ): Flow<String> = flow {
-        val effectiveQuestion = if (question.isBlank() && !imageBase64.isNullOrBlank()) {
+        val hasAnyImage = !imageBase64.isNullOrBlank() || additionalImagesBase64.isNotEmpty()
+        val effectiveQuestion = if (question.isBlank() && hasAnyImage) {
             when (languageCode.lowercase()) {
                 "en" -> "Carefully analyze this photo of an exercise or lesson. Transcribe the statement faithfully and solve it step by step clearly."
                 "ar" -> "حلل هذه الصورة بدقة، واكتب نص التمرين، ثم اشرح الحل خطوة بخطوة بوضوح."
@@ -1277,7 +1329,7 @@ Règles essentielles :
         }
 
         val accumulatedSoFar = StringBuilder()
-        val isExplicitImgReq = imageBase64.isNullOrBlank() && isExplicitImageRequest(effectiveQuestion)
+        val isExplicitImgReq = !hasAnyImage && !isFullCorrectionMode && isExplicitImageRequest(effectiveQuestion)
 
         val dynamicHeader = buildLeanDynamicContext(
             question = effectiveQuestion,
@@ -1289,7 +1341,10 @@ Règles essentielles :
             languageCode = languageCode,
             isExplicitImageReq = isExplicitImgReq,
             availableDocumentsContext = availableDocumentsContext,
-            availableAstucesContext = availableAstucesContext
+            availableAstucesContext = availableAstucesContext,
+            isFullCorrectionMode = isFullCorrectionMode,
+            attachedPageCount = additionalImagesBase64.size,
+            totalDocumentPages = totalDocumentPages
         )
 
         val effectiveCtx = context ?: appContext
@@ -1309,11 +1364,13 @@ Règles essentielles :
                 NoAdminApiKeyException("Aucune clé API active configurée dans l'administration.")
             }
         } else {
+            val chatTimeout = if (isFullCorrectionMode) maxOf(FALLBACK_CHAT_TIMEOUT_MS, 90_000L) else FALLBACK_CHAT_TIMEOUT_MS
+            val firstTimeout = if (isFullCorrectionMode) maxOf(FAST_FAILOVER_CHAT_TIMEOUT_MS, 45_000L) else FAST_FAILOVER_CHAT_TIMEOUT_MS
             lastFailure = executeRestStreamWithKeys(
                 effectiveCtx = effectiveCtx,
                 keys = restKeys,
-                timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
-                fastFirstAttemptTimeoutMs = FAST_FAILOVER_CHAT_TIMEOUT_MS,
+                timeoutMs = chatTimeout,
+                fastFirstAttemptTimeoutMs = firstTimeout,
                 requestFactory = { modelName, omitThinking ->
                     buildGeminiRestChatRequestJson(
                         dynamicContextHeader = dynamicHeader,
@@ -1321,9 +1378,11 @@ Règles essentielles :
                         chatHistory = chatHistory,
                         imageBase64 = imageBase64,
                         imageMimeType = imageMimeType,
-                        thinkingLevel = "low",
+                        thinkingLevel = if (isFullCorrectionMode) "medium" else "low",
                         omitThinkingConfig = omitThinking,
-                        modelName = modelName
+                        modelName = modelName,
+                        additionalImagesBase64 = additionalImagesBase64,
+                        isFullCorrectionMode = isFullCorrectionMode
                     )
                 },
                 hasPartialOutput = { accumulatedSoFar.isNotEmpty() },
@@ -1344,7 +1403,7 @@ Règles essentielles :
                     lastFailure = executeRestStreamWithKeys(
                         effectiveCtx = effectiveCtx,
                         keys = freshUntried,
-                        timeoutMs = FALLBACK_CHAT_TIMEOUT_MS,
+                        timeoutMs = chatTimeout,
                         requestFactory = { modelName, omitThinking ->
                             buildGeminiRestChatRequestJson(
                                 dynamicContextHeader = dynamicHeader,
@@ -1352,9 +1411,11 @@ Règles essentielles :
                                 chatHistory = chatHistory,
                                 imageBase64 = imageBase64,
                                 imageMimeType = imageMimeType,
-                                thinkingLevel = "low",
+                                thinkingLevel = if (isFullCorrectionMode) "medium" else "low",
                                 omitThinkingConfig = omitThinking,
-                                modelName = modelName
+                                modelName = modelName,
+                                additionalImagesBase64 = additionalImagesBase64,
+                                isFullCorrectionMode = isFullCorrectionMode
                             )
                         },
                         hasPartialOutput = { accumulatedSoFar.isNotEmpty() },
@@ -1385,7 +1446,11 @@ Règles essentielles :
         }
 
         if (accumulatedSoFar.toString().trim().endsWith(":")) {
-            emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus !")
+            if (!availableDocumentsContext.isNullOrBlank() && accumulatedSoFar.contains("[DOC_CARD:")) {
+                emit("\n\nTouchez un document ci-dessus ou posez une question pour en savoir plus.")
+            } else {
+                emit("\n\nDis-moi si tu veux que je développe une étape précise.")
+            }
         }
 
         if (isExplicitImgReq) {
@@ -1412,7 +1477,13 @@ Règles essentielles :
         chatHistory: List<ChatMessage> = emptyList(),
         languageCode: String = com.example.ui.i18n.LanguageState.currentLanguage,
         availableDocumentsContext: String? = null,
-        availableAstucesContext: String? = null
+        availableAstucesContext: String? = null,
+        activeDocTitle: String? = null,
+        activeSubject: String? = null,
+        activePageContent: String? = null,
+        additionalImagesBase64: List<String> = emptyList(),
+        isFullCorrectionMode: Boolean = false,
+        totalDocumentPages: Int = 0
     ): Flow<String> {
         val continuationPrompt = "Continue exactement et directement là où tu t'es arrêté dans ta réponse précédente, sans répéter ce qui a déjà été dit, ni formule de politesse d'introduction. Poursuis immédiatement l'explication, la suite de la démonstration ou le calcul :\n\n[Fin de ta réponse précédente :] ${previousAnswer.takeLast(350)}"
         return askTutorStream(
@@ -1420,9 +1491,15 @@ Règles essentielles :
             userGrade = userGrade,
             userName = userName,
             chatHistory = chatHistory,
+            activeDocTitle = activeDocTitle,
+            activeSubject = activeSubject,
+            activePageContent = activePageContent,
             languageCode = languageCode,
             availableDocumentsContext = availableDocumentsContext,
-            availableAstucesContext = availableAstucesContext
+            availableAstucesContext = availableAstucesContext,
+            additionalImagesBase64 = additionalImagesBase64,
+            isFullCorrectionMode = isFullCorrectionMode,
+            totalDocumentPages = totalDocumentPages
         )
     }
 
@@ -1869,6 +1946,8 @@ Règles essentielles :
         questionCount: Int = 6,
         userDirective: String = "",
         segments: List<String> = emptyList(),
+        excludedItems: List<String> = emptyList(),
+        coveredPagesHint: String = "",
         onProgress: suspend (String) -> Unit = {},
         onPercentProgress: suspend (Float, String) -> Unit = { _, _ -> }
     ): Pair<com.example.data.model.QuizEntity, List<com.example.data.model.QuizQuestionEntity>> = withContext(Dispatchers.IO) {
@@ -1911,7 +1990,12 @@ Règles essentielles :
 
         val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
         val questions = mutableListOf<com.example.data.model.QuizQuestionEntity>()
-        val seenNormalized = HashSet<String>()
+        val cleanExcluded = excludedItems.map { it.trim() }.filter { it.length >= 6 }.distinct()
+        val seenNormalized = HashSet<String>().apply {
+            cleanExcluded.forEach { prev ->
+                add(com.example.util.StudyPageCoverageStore.normalizePromptKey(prev))
+            }
+        }
 
         try {
             for (batchIdx in 0 until batchCount) {
@@ -1948,6 +2032,9 @@ Règles essentielles :
                 val promptText = buildString {
                     appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
                     appendLine("Génère exactement $batchTarget questions à choix multiple (QCM) en français à partir EXCLUSIVEMENT du contenu réel du document fourni (texte extrait et/ou pages jointes).")
+                    if (coveredPagesHint.isNotBlank()) {
+                        appendLine("Pages ciblées pour cette série : $coveredPagesHint. Concentre toutes tes questions uniquement sur ces nouvelles pages.")
+                    }
                     if (batchCount > 1) {
                         appendLine("Il s'agit de la partie ${batchIdx + 1} sur $batchCount d'un quiz complet de $targetCount questions. Concentre-toi sur cet extrait précis pour couvrir tout le document sans doublon.")
                     }
@@ -1958,11 +2045,15 @@ Règles essentielles :
                     appendLine("3. INTERDIT de poser des questions sur le titre du fichier, la classe, la matière en général, le nombre de pages ou des conseils génériques de révision.")
                     appendLine("4. Chaque question doit avoir 4 options distinctes dont exactement 1 bonne réponse (correctIndex entre 0 et 3) et une explication pédagogique claire.")
                     appendLine("5. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible (ex: P = U × I).")
-                    if (questions.isNotEmpty()) {
+                    val forbiddenQuestions = buildList {
+                        addAll(cleanExcluded.takeLast(20))
+                        addAll(questions.takeLast(20).map { it.questionText })
+                    }.distinct().takeLast(30)
+                    if (forbiddenQuestions.isNotEmpty()) {
                         appendLine()
-                        appendLine("QUESTIONS DÉJÀ GÉNÉRÉES (INTERDICTION DE RÉPÉTER OU REFORMULER CELLES-CI) :")
-                        questions.takeLast(24).forEach { existing ->
-                            appendLine("- ${existing.questionText.take(110)}")
+                        appendLine("QUESTIONS DÉJÀ POSÉES OU GÉNÉRÉES (INTERDICTION DE RÉPÉTER OU REFORMULER CELLES-CI) :")
+                        forbiddenQuestions.forEach { existing ->
+                            appendLine("- ${existing.take(110)}")
                         }
                     }
                     if (userDirective.isNotBlank()) {
@@ -2100,6 +2191,8 @@ Règles essentielles :
         cardCount: Int = 8,
         userDirective: String = "",
         segments: List<String> = emptyList(),
+        excludedItems: List<String> = emptyList(),
+        coveredPagesHint: String = "",
         onProgress: suspend (String) -> Unit = {},
         onPercentProgress: suspend (Float, String) -> Unit = { _, _ -> }
     ): Pair<com.example.data.model.FlashcardDeckEntity, List<com.example.data.model.FlashcardItemEntity>> = withContext(Dispatchers.IO) {
@@ -2132,7 +2225,12 @@ Règles essentielles :
 
         val preparedSegments = prepareTextSegments(cleanContent, segments, batchCount)
         val items = mutableListOf<com.example.data.model.FlashcardItemEntity>()
-        val seenNormalized = HashSet<String>()
+        val cleanExcluded = excludedItems.map { it.trim() }.filter { it.length >= 6 }.distinct()
+        val seenNormalized = HashSet<String>().apply {
+            cleanExcluded.forEach { prev ->
+                add(com.example.util.StudyPageCoverageStore.normalizePromptKey(prev))
+            }
+        }
 
         try {
             for (batchIdx in 0 until batchCount) {
@@ -2168,6 +2266,9 @@ Règles essentielles :
                 val promptText = buildString {
                     appendLine("Tu es un professeur rigoureux (niveau $grade, matière : $subject).")
                     appendLine("Génère exactement $batchTarget cartes de mémorisation (Flashcards) en français basées EXCLUSIVEMENT sur le contenu réel du document fourni (texte extrait et/ou pages jointes).")
+                    if (coveredPagesHint.isNotBlank()) {
+                        appendLine("Pages ciblées pour ce paquet : $coveredPagesHint. Concentre toutes tes cartes uniquement sur ces nouvelles pages.")
+                    }
                     if (batchCount > 1) {
                         appendLine("Il s'agit de la partie ${batchIdx + 1} sur $batchCount d'un paquet complet de $targetCount cartes. Couvre spécifiquement cet extrait sans doublon.")
                     }
@@ -2179,11 +2280,15 @@ Règles essentielles :
                     appendLine("   - \"question\" : Question directe, formule à restituer ou notion clé (recto).")
                     appendLine("   - \"answer\" : Réponse exacte, définition complète ou démonstration concise tirée du document (verso).")
                     appendLine("4. N'utilise jamais les symboles '$' ou '$$' : écris les formules en texte lisible.")
-                    if (items.isNotEmpty()) {
+                    val forbiddenCards = buildList {
+                        addAll(cleanExcluded.takeLast(20))
+                        addAll(items.takeLast(20).map { it.question })
+                    }.distinct().takeLast(30)
+                    if (forbiddenCards.isNotEmpty()) {
                         appendLine()
-                        appendLine("CARTES DÉJÀ CRÉÉES (INTERDICTION DE RÉPÉTER CELLES-CI) :")
-                        items.takeLast(24).forEach { existing ->
-                            appendLine("- ${existing.question.take(100)}")
+                        appendLine("CARTES DÉJÀ CRÉÉES (INTERDICTION DE RÉPÉTER OU REFORMULER CELLES-CI) :")
+                        forbiddenCards.forEach { existing ->
+                            appendLine("- ${existing.take(100)}")
                         }
                     }
                     if (userDirective.isNotBlank()) {

@@ -20,7 +20,10 @@ data class ExtractedDocumentContent(
     val pageBitmaps: List<Bitmap>,
     val pagesAnalysed: Int,
     val sourceKind: String,
-    val segments: List<String> = emptyList()
+    val segments: List<String> = emptyList(),
+    val pagesUsedOneBased: List<Int> = emptyList(),
+    val totalPages: Int = 0,
+    val cycleReset: Boolean = false
 )
 
 /**
@@ -75,6 +78,7 @@ object DocumentContentExtractor {
         doc: DocumentEntity,
         preferredStartPage: Int = 0,
         targetItemCount: Int = 10,
+        excludedPagesOneBased: Set<Int> = emptySet(),
         onStatus: (String) -> Unit = {},
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): Result<ExtractedDocumentContent> = withContext(Dispatchers.IO) {
@@ -90,7 +94,13 @@ object DocumentContentExtractor {
 
             if (isScanned) {
                 report(0.08f, "Lecture des pages...")
-                val scannedResult = extractFromScannedDocument(context, doc, targetItemCount, ::report)
+                val scannedResult = extractFromScannedDocument(
+                    context = context,
+                    doc = doc,
+                    targetItemCount = targetItemCount,
+                    excludedPagesOneBased = excludedPagesOneBased,
+                    onProgress = ::report
+                )
                 if (scannedResult != null) {
                     return@withContext Result.success(scannedResult)
                 }
@@ -134,7 +144,13 @@ object DocumentContentExtractor {
             if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
                 hadValidLocalPdf = true
                 report(0.18f, "Analyse du document...")
-                val pdfExtracted = extractFromRealPdfFile(pdfFile, preferredStartPage, targetItemCount, ::report)
+                val pdfExtracted = extractFromRealPdfFile(
+                    pdfFile = pdfFile,
+                    preferredStartPage = preferredStartPage,
+                    targetItemCount = targetItemCount,
+                    excludedPagesOneBased = excludedPagesOneBased,
+                    onProgress = ::report
+                )
                 if (pdfExtracted != null) {
                     return@withContext Result.success(pdfExtracted)
                 }
@@ -157,7 +173,9 @@ object DocumentContentExtractor {
                             pageBitmaps = emptyList(),
                             pagesAnalysed = doc.pageCount.coerceAtLeast(1),
                             sourceKind = "OCR",
-                            segments = splitRawTextIntoSegments(clipped)
+                            segments = splitRawTextIntoSegments(clipped),
+                            pagesUsedOneBased = listOf(1),
+                            totalPages = doc.pageCount.coerceAtLeast(1)
                         )
                     )
                 }
@@ -176,7 +194,9 @@ object DocumentContentExtractor {
                         pageBitmaps = emptyList(),
                         pagesAnalysed = 1,
                         sourceKind = "TEXT",
-                        segments = splitRawTextIntoSegments(clipped)
+                        segments = splitRawTextIntoSegments(clipped),
+                        pagesUsedOneBased = listOf(1),
+                        totalPages = 1
                     )
                 )
             }
@@ -230,6 +250,174 @@ object DocumentContentExtractor {
         }
     }
 
+    /**
+     * Full-document visual extraction for AI subject correction:
+     * captures ALL pages (up to [maxPages]) as clear page Bitmaps AND runs per-page OCR
+     * without stopping early, so every question, schema, diagram, table, and graph is seen.
+     */
+    suspend fun extractAllPagesForCorrection(
+        context: Context,
+        doc: DocumentEntity,
+        maxPages: Int = 8,
+        onStatus: (String) -> Unit = {}
+    ): Result<ExtractedDocumentContent> = withContext(Dispatchers.IO) {
+        val safeMax = maxPages.coerceIn(1, 10)
+        var hadValidLocalPdf = false
+        var localPdfWasUnreadable = false
+        try {
+            currentCoroutineContext().ensureActive()
+            val isScanned = ExternalPdfLauncher.isScannedDocument(doc)
+
+            if (isScanned) {
+                val rawPaths = collectScannedImageSources(doc)
+                if (rawPaths.isNotEmpty()) {
+                    val totalPages = rawPaths.size
+                    val limit = totalPages.coerceAtMost(safeMax)
+                    val firebase = FirebaseService(context)
+                    val bitmaps = mutableListOf<Bitmap>()
+                    val ocrTexts = mutableListOf<String>()
+                    val scannedPages = mutableListOf<Int>()
+
+                    for (pageIdx in 0 until limit) {
+                        currentCoroutineContext().ensureActive()
+                        onStatus("Analyse visuelle page ${pageIdx + 1}/$limit...")
+                        val bmp = loadImageBitmap(context, firebase, rawPaths[pageIdx]) ?: continue
+                        scannedPages.add(pageIdx + 1)
+                        val ocr = OcrScannerHelper.extractTextFromBitmap(bmp)
+                        if (ocr.isNotBlank()) {
+                            ocrTexts.add("--- Page ${pageIdx + 1} / $totalPages ---\n$ocr")
+                        }
+                        val scaled = downscaleForVision(bmp, maxDim = 1024)
+                        bitmaps.add(scaled)
+                        if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
+                    }
+
+                    if (bitmaps.isNotEmpty() || ocrTexts.isNotEmpty()) {
+                        return@withContext Result.success(
+                            ExtractedDocumentContent(
+                                textContent = ocrTexts.joinToString("\n\n").take(24_000).trim(),
+                                pageBitmaps = bitmaps,
+                                pagesAnalysed = scannedPages.size.coerceAtLeast(bitmaps.size),
+                                sourceKind = "SCANNED_FULL",
+                                segments = emptyList(),
+                                pagesUsedOneBased = scannedPages,
+                                totalPages = totalPages
+                            )
+                        )
+                    }
+                }
+            }
+
+            currentCoroutineContext().ensureActive()
+            onStatus("Téléchargement du sujet...")
+            var pdfFile = PdfStorageManager.downloadRealPdfOnly(context = context, doc = doc)
+            if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
+                runCatching {
+                    PdfStorageManager.deleteCachedPdf(context, doc.id)
+                    if (pdfFile.exists()) pdfFile.delete()
+                }
+                pdfFile = PdfStorageManager.downloadRealPdfOnly(
+                    context = context,
+                    doc = doc,
+                    ignoreExistingLocalFile = true
+                )
+                if (pdfFile != null && isSyntheticMetadataFallbackPdf(pdfFile)) {
+                    runCatching {
+                        PdfStorageManager.deleteCachedPdf(context, doc.id)
+                        if (pdfFile.exists()) pdfFile.delete()
+                    }
+                    pdfFile = null
+                }
+            }
+
+            if (pdfFile != null && pdfFile.exists() && PdfStorageManager.isPdfValid(pdfFile)) {
+                hadValidLocalPdf = true
+                var renderer: SafePdfRenderer? = null
+                try {
+                    renderer = SafePdfRenderer.open(pdfFile)
+                    if (renderer != null && renderer.pageCount > 0) {
+                        val totalPages = renderer.pageCount
+                        val limit = totalPages.coerceAtMost(safeMax)
+                        val bitmaps = mutableListOf<Bitmap>()
+                        val textChunks = mutableListOf<String>()
+                        val scannedPages = mutableListOf<Int>()
+
+                        for (pageIdx in 0 until limit) {
+                            currentCoroutineContext().ensureActive()
+                            onStatus("Analyse visuelle page ${pageIdx + 1}/$limit...")
+                            val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 960, cacheResult = false)
+                                ?: continue
+                            scannedPages.add(pageIdx + 1)
+                            val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
+                            if (pageText.isNotBlank()) {
+                                textChunks.add("--- Page ${pageIdx + 1} / $totalPages ---\n$pageText")
+                            }
+                            val scaled = downscaleForVision(bmp, maxDim = 1024)
+                            bitmaps.add(scaled)
+                            if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
+                        }
+
+                        if (bitmaps.isNotEmpty() || textChunks.isNotEmpty()) {
+                            return@withContext Result.success(
+                                ExtractedDocumentContent(
+                                    textContent = textChunks.joinToString("\n\n").take(24_000).trim(),
+                                    pageBitmaps = bitmaps,
+                                    pagesAnalysed = scannedPages.size.coerceAtLeast(bitmaps.size),
+                                    sourceKind = "PDF_FULL",
+                                    segments = emptyList(),
+                                    pagesUsedOneBased = scannedPages,
+                                    totalPages = totalPages
+                                )
+                            )
+                        }
+                        localPdfWasUnreadable = true
+                    } else {
+                        localPdfWasUnreadable = true
+                    }
+                } finally {
+                    try { renderer?.close() } catch (_: Exception) {}
+                }
+            }
+
+            // Secondary fallback to clean embedded prose body if no PDF/images could be loaded
+            val cleanSampleBody = QuizEligibilityHelper.extractCleanSampleBodyText(
+                pdfSamplePagesJson = doc.pdfSamplePagesJson,
+                description = doc.description
+            ).trim()
+            if (cleanSampleBody.length >= 120 && countWords(cleanSampleBody) >= 20) {
+                return@withContext Result.success(
+                    ExtractedDocumentContent(
+                        textContent = cleanSampleBody.take(24_000),
+                        pageBitmaps = emptyList(),
+                        pagesAnalysed = 1,
+                        sourceKind = "TEXT",
+                        pagesUsedOneBased = listOf(1),
+                        totalPages = 1
+                    )
+                )
+            }
+
+            val isOnline = NetworkHelper.isOnline(context)
+            val failureReason = when {
+                localPdfWasUnreadable || hadValidLocalPdf -> ExtractionFailureReason.PDF_UNREADABLE
+                !isOnline -> ExtractionFailureReason.OFFLINE
+                else -> ExtractionFailureReason.DOWNLOAD_FAILED
+            }
+            Result.failure(IllegalStateException(buildUnavailableContentMessage(isOnline, failureReason)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "extractAllPagesForCorrection failed for ${doc.id}: ${e.message}")
+            val isOnline = NetworkHelper.isOnline(context)
+            val failureReason = when {
+                localPdfWasUnreadable || hadValidLocalPdf -> ExtractionFailureReason.PDF_UNREADABLE
+                !isOnline -> ExtractionFailureReason.OFFLINE
+                else -> ExtractionFailureReason.DOWNLOAD_FAILED
+            }
+            Result.failure(IllegalStateException(buildUnavailableContentMessage(isOnline, failureReason)))
+        }
+    }
+
     private suspend fun isSyntheticMetadataFallbackPdf(file: File): Boolean {
         if (!file.exists() || file.length() > 140_000L) return false
         var renderer: SafePdfRenderer? = null
@@ -256,6 +444,7 @@ object DocumentContentExtractor {
         pdfFile: File,
         preferredStartPage: Int,
         targetItemCount: Int,
+        excludedPagesOneBased: Set<Int> = emptySet(),
         onProgress: (Float, String) -> Unit
     ): ExtractedDocumentContent? {
         var renderer: SafePdfRenderer? = null
@@ -264,7 +453,6 @@ object DocumentContentExtractor {
             val totalPages = renderer.pageCount
             if (totalPages <= 0) return null
 
-            val lastIdx = totalPages - 1
             val maxPagesToScan = computeAdaptivePageLimit(totalPages, targetItemCount)
             val maxVisionBitmaps = if (targetItemCount <= 10) 2 else 3
             val sufficientChars = when {
@@ -273,41 +461,25 @@ object DocumentContentExtractor {
                 else -> 5_500
             }
 
-            val representativeIndices = buildList {
-                if (preferredStartPage in 0..lastIdx) add(preferredStartPage)
-                when {
-                    totalPages <= maxPagesToScan -> {
-                        for (i in 0 until totalPages) add(i)
-                    }
-                    maxPagesToScan == 1 -> {
-                        add(0)
-                    }
-                    maxPagesToScan == 2 -> {
-                        val start = if (preferredStartPage in 0..lastIdx) preferredStartPage else 0
-                        val second = if (start + 1 <= lastIdx) start + 1 else (start - 1).coerceAtLeast(0)
-                        add(start)
-                        add(second)
-                    }
-                    else -> {
-                        val step = totalPages.toDouble() / maxPagesToScan.toDouble()
-                        for (k in 0 until maxPagesToScan) {
-                            val p = (k * step).toInt().coerceIn(0, lastIdx)
-                            add(p)
-                        }
-                        add(lastIdx)
-                    }
-                }
-            }.distinct().take(maxPagesToScan)
+            val plan = StudyPageCoverageStore.planNextPageIndices(
+                totalPages = totalPages,
+                maxPagesToScan = maxPagesToScan,
+                excludedPagesOneBased = excludedPagesOneBased,
+                preferredStartPage = if (excludedPagesOneBased.isEmpty()) preferredStartPage else -1
+            )
+            val representativeIndices = plan.selectedIndicesZeroBased
 
             val bitmapsForVision = mutableListOf<Bitmap>()
             val textChunks = mutableListOf<String>()
+            val actuallyScannedOneBased = mutableListOf<Int>()
             var totalChars = 0
 
             for ((idxPosition, pageIdx) in representativeIndices.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val frac = 0.18f + (0.24f * (idxPosition + 1).toFloat() / representativeIndices.size.coerceAtLeast(1))
-                onProgress(frac, "Lecture rapide (${idxPosition + 1}/${representativeIndices.size})...")
+                onProgress(frac, "Lecture page ${pageIdx + 1}/$totalPages (${idxPosition + 1}/${representativeIndices.size})...")
                 val bmp = renderer.renderPage(pageIdx, targetDensityWidth = 720, cacheResult = false) ?: continue
+                actuallyScannedOneBased.add(pageIdx + 1)
                 val pageText = OcrScannerHelper.extractTextFromBitmap(bmp)
                 if (pageText.isNotBlank()) {
                     textChunks.add("--- Page ${pageIdx + 1} ---\n$pageText")
@@ -336,12 +508,17 @@ object DocumentContentExtractor {
                 emptyList()
             }
 
+            val recordedPages = actuallyScannedOneBased.ifEmpty { representativeIndices.map { it + 1 } }
+
             ExtractedDocumentContent(
                 textContent = combinedText,
                 pageBitmaps = bitmapsForVision,
-                pagesAnalysed = representativeIndices.size,
+                pagesAnalysed = recordedPages.size,
                 sourceKind = "PDF",
-                segments = segments
+                segments = segments,
+                pagesUsedOneBased = recordedPages.distinct().sorted(),
+                totalPages = totalPages,
+                cycleReset = plan.cycleReset
             )
         } catch (e: CancellationException) {
             throw e
@@ -357,32 +534,42 @@ object DocumentContentExtractor {
         context: Context,
         doc: DocumentEntity,
         targetItemCount: Int,
+        excludedPagesOneBased: Set<Int> = emptySet(),
         onProgress: (Float, String) -> Unit
     ): ExtractedDocumentContent? {
         val rawPaths = collectScannedImageSources(doc)
         if (rawPaths.isEmpty()) return null
 
-        val maxImagesToScan = computeAdaptivePageLimit(rawPaths.size, targetItemCount)
+        val totalPages = rawPaths.size
+        val maxImagesToScan = computeAdaptivePageLimit(totalPages, targetItemCount)
         val maxVisionBitmaps = if (targetItemCount <= 10) 2 else 3
         val sufficientChars = when {
             targetItemCount <= 10 -> 1_200
             targetItemCount <= 25 -> 2_800
             else -> 5_500
         }
-        val pathsToScan = rawPaths.take(maxImagesToScan)
+        val plan = StudyPageCoverageStore.planNextPageIndices(
+            totalPages = totalPages,
+            maxPagesToScan = maxImagesToScan,
+            excludedPagesOneBased = excludedPagesOneBased
+        )
+        val selectedIndices = plan.selectedIndicesZeroBased
         val firebase = FirebaseService(context)
         val bitmaps = mutableListOf<Bitmap>()
         val ocrTexts = mutableListOf<String>()
+        val actuallyScannedOneBased = mutableListOf<Int>()
         var totalChars = 0
 
-        for ((index, rawPath) in pathsToScan.withIndex()) {
+        for ((position, pageIdx) in selectedIndices.withIndex()) {
+            val rawPath = rawPaths.getOrNull(pageIdx) ?: continue
             currentCoroutineContext().ensureActive()
-            val frac = 0.12f + (0.30f * (index + 1).toFloat() / pathsToScan.size.coerceAtLeast(1))
-            onProgress(frac, "Lecture rapide (${index + 1}/${pathsToScan.size})...")
+            val frac = 0.12f + (0.30f * (position + 1).toFloat() / selectedIndices.size.coerceAtLeast(1))
+            onProgress(frac, "Lecture page ${pageIdx + 1}/$totalPages (${position + 1}/${selectedIndices.size})...")
             val bmp = loadImageBitmap(context, firebase, rawPath) ?: continue
+            actuallyScannedOneBased.add(pageIdx + 1)
             val ocr = OcrScannerHelper.extractTextFromBitmap(bmp)
             if (ocr.isNotBlank()) {
-                ocrTexts.add("--- Page ${index + 1} ---\n$ocr")
+                ocrTexts.add("--- Page ${pageIdx + 1} ---\n$ocr")
                 totalChars += ocr.length
             }
             if (bitmaps.size < maxVisionBitmaps) {
@@ -417,12 +604,17 @@ object DocumentContentExtractor {
             else -> ""
         }.take(12_000).trim()
 
+        val recordedPages = actuallyScannedOneBased.ifEmpty { selectedIndices.map { it + 1 } }
+
         return ExtractedDocumentContent(
             textContent = mergedText,
             pageBitmaps = bitmaps,
-            pagesAnalysed = pathsToScan.size.coerceAtLeast(bitmaps.size),
+            pagesAnalysed = recordedPages.size.coerceAtLeast(bitmaps.size),
             sourceKind = "SCANNED",
-            segments = segments
+            segments = segments,
+            pagesUsedOneBased = recordedPages.distinct().sorted(),
+            totalPages = totalPages,
+            cycleReset = plan.cycleReset
         )
     }
 
@@ -542,15 +734,15 @@ object DocumentContentExtractor {
                     val base64Part = source.substringAfter("base64,", "")
                     if (base64Part.isBlank()) return@withContext null
                     val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    decodeBytesSampled(bytes, maxDim = 1280)
                 }
                 source.startsWith("file://", ignoreCase = true) -> {
                     val file = File(source.removePrefix("file://"))
-                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+                    if (file.exists()) decodeFileSampled(file.absolutePath, maxDim = 1280) else null
                 }
                 source.startsWith("/") -> {
                     val file = File(source)
-                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+                    if (file.exists()) decodeFileSampled(file.absolutePath, maxDim = 1280) else null
                 }
                 source.startsWith("http", ignoreCase = true) -> {
                     val bytes = NetworkHelper.downloadBytesResilient(
@@ -558,13 +750,13 @@ object DocumentContentExtractor {
                         userAgent = "BiblioBF-Android-Client"
                     )
                     if (bytes != null && bytes.isNotEmpty()) {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        decodeBytesSampled(bytes, maxDim = 1280)
                     } else null
                 }
                 else -> {
                     val bytes = firebase.downloadStorageBytes(source)
                     if (bytes != null && bytes.isNotEmpty()) {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        decodeBytesSampled(bytes, maxDim = 1280)
                     } else null
                 }
             }
@@ -572,6 +764,34 @@ object DocumentContentExtractor {
             Log.w(TAG, "loadImageBitmap failed for $source: ${e.message}")
             null
         }
+    }
+
+    private fun computeInSampleSize(rawW: Int, rawH: Int, maxDim: Int): Int {
+        var inSample = 1
+        var halfW = rawW / 2
+        var halfH = rawH / 2
+        while ((halfW / inSample) >= maxDim || (halfH / inSample) >= maxDim) {
+            inSample *= 2
+        }
+        return inSample.coerceAtLeast(1)
+    }
+
+    private fun decodeBytesSampled(bytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun decodeFileSampled(path: String, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeFile(path, opts)
     }
 
     private fun downscaleForVision(bitmap: Bitmap, maxDim: Int): Bitmap {

@@ -58,7 +58,8 @@ fun ReaderCorrectionAllInOneButton(
     activeCorrectionIndex: Int,
     onSetMode: (CorrectionDisplayMode) -> Unit,
     onSelectCorrection: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRequestAiCorrection: (() -> Unit)? = null
 ) {
     if (corrections.isEmpty()) return
 
@@ -180,6 +181,62 @@ fun ReaderCorrectionAllInOneButton(
                         }
                     )
                 }
+            }
+
+            if (onRequestAiCorrection != null) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Corrigé détaillé par l'IA", fontWeight = FontWeight.SemiBold) },
+                    leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                    onClick = {
+                        menuExpanded = false
+                        onRequestAiCorrection()
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Bouton compact "Corrigé" affiché dans le lecteur pour les sujets sans corrigé joint :
+ * redirige directement vers l'IA qui analyse toutes les pages et leurs images/schémas.
+ */
+@Composable
+fun ReaderAiCorrectionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .testTag("btn_reader_correction_ai"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0x3338BDF8),
+            border = BorderStroke(1.dp, Color(0x8838BDF8))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = "Demander le corrigé à l'assistant",
+                    tint = Color(0xFF7DD3FC),
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Corrigé",
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
         }
     }

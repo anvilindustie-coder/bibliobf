@@ -514,7 +514,30 @@ object SmartNotificationManager {
             val streakDaysVal = maxOf(statsSnapshot.activeStreakDays, regularityStats.effectiveEvolutionDays)
             val daysToNextVal = ((regularityStats.nextMilestone?.minDays ?: regularityStats.currentChallengeTargetDays) - regularityStats.effectiveEvolutionDays).coerceAtLeast(0)
 
+            val dayOfWeek = nowCal.get(Calendar.DAY_OF_WEEK)
+            val isWeekend = dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY
+            val studyStats = try {
+                db.studyStatsDao().getStatsForUserDirect(targetUserId)
+            } catch (_: Exception) {
+                null
+            }
+            val quizzesCompletedCount = maxOf(studyStats?.quizzesCompleted ?: 0, statsSnapshot.quizzesCompleted)
+
+            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val todayKey = dayFmt.format(nowCal.time)
+            val hasActivityToday = dailyActivities.any {
+                it.dayKey == todayKey && (it.minutesSpent > 0 || it.docsReadCount > 0 || it.quizzesCompleted > 0 || it.flashcardsReviewed > 0)
+            }
+            val currentHour = nowCal.get(Calendar.HOUR_OF_DAY)
+            val streakAtRisk = streakDaysVal >= 3 && !hasActivityToday && currentHour >= 15
+            val shieldActiveForUser = StreakFreezeManager.hasActiveShieldForStreak(context, targetUserId)
+
             val previousApproach = getLastPsychologicalApproach(context)
+            val dueErrorCount = try {
+                SpacedRepetitionStore.getTotalDueCount(context, targetUserId)
+            } catch (_: Throwable) {
+                0
+            }
             val chosenCategory = forcedCategory ?: selectPersonalizedCategory(
                 settings = settings,
                 hasNewDocs = matchingNewDocs.isNotEmpty(),
@@ -522,7 +545,10 @@ object SmartNotificationManager {
                 streakDays = streakDaysVal,
                 daysToNextMilestone = daysToNextVal,
                 inactivityHours = inactivityHours,
-                previousApproach = previousApproach
+                isWeekend = isWeekend,
+                streakAtRisk = streakAtRisk,
+                previousApproach = previousApproach,
+                dueErrorCount = dueErrorCount
             ) ?: return@withContext SmartEvalResult(
                 sent = false,
                 reason = "Toutes les catégories de notifications sont désactivées."
@@ -533,14 +559,18 @@ object SmartNotificationManager {
             val generatedContent = buildPersonalizedContent(
                 category = chosenCategory,
                 user = user,
-                currentHour = nowCal.get(Calendar.HOUR_OF_DAY),
+                currentHour = currentHour,
                 inactivityHours = inactivityHours,
                 matchingNewDocs = matchingNewDocs,
                 unfinishedDoc = unfinishedDoc,
                 unfinishedProgress = latestUnfinishedProgress,
                 statsSnapshot = statsSnapshot,
+                quizzesCompleted = quizzesCompletedCount,
+                isWeekend = isWeekend,
+                shieldActive = shieldActiveForUser,
                 regularityStats = regularityStats,
-                docDao = docDao
+                docDao = docDao,
+                dueErrorCount = dueErrorCount
             )
 
             if (chosenCategory == "NEW_DOCUMENT" && matchingNewDocs.isNotEmpty()) {
@@ -647,13 +677,28 @@ object SmartNotificationManager {
         streakDays: Int,
         daysToNextMilestone: Int,
         inactivityHours: Float,
-        previousApproach: String?
+        isWeekend: Boolean,
+        streakAtRisk: Boolean,
+        previousApproach: String?,
+        dueErrorCount: Int = 0
     ): String? {
         if (hasNewDocs && (settings.recommendationsEnabled || settings.importantEnabled)) {
             return "NEW_DOCUMENT"
         }
 
         val candidates = mutableListOf<String>()
+        if (dueErrorCount > 0 && (settings.studyRemindersEnabled || settings.motivationEnabled)) {
+            candidates.add("ERROR_REVIEW")
+            candidates.add("ERROR_REVIEW")
+        }
+        if (streakAtRisk && (settings.motivationEnabled || settings.studyRemindersEnabled)) {
+            candidates.add("STREAK_PROTECT")
+            candidates.add("STREAK_PROTECT")
+        }
+        if (isWeekend && (settings.recommendationsEnabled || settings.studyRemindersEnabled || settings.goalsEnabled)) {
+            candidates.add("WEEKEND_PRACTICE")
+            candidates.add("WEEKEND_PRACTICE")
+        }
         if (settings.studyRemindersEnabled) {
             candidates.add("STUDY_REMINDER")
             if (hasUnfinishedDoc) candidates.add("STUDY_REMINDER")
@@ -691,11 +736,23 @@ object SmartNotificationManager {
         unfinishedDoc: DocumentEntity?,
         unfinishedProgress: ReadingProgressEntity?,
         statsSnapshot: CloudUserStatsSnapshot,
+        quizzesCompleted: Int,
+        isWeekend: Boolean,
+        shieldActive: Boolean,
         regularityStats: com.example.ui.components.RegularityStats,
-        docDao: com.example.data.local.DocumentDao
+        docDao: com.example.data.local.DocumentDao,
+        dueErrorCount: Int = 0
     ): GeneratedMessage {
         val firstName = user.firstName
         val grade = user.gradeLevel.ifBlank { "3e" }
+        val examMilestone = when {
+            grade.contains("CM2", ignoreCase = true) -> "CEP"
+            grade.contains("3e", ignoreCase = true) -> "BEPC"
+            grade.contains("Tle", ignoreCase = true) || grade.contains("Terminale", ignoreCase = true) -> "BAC"
+            grade.contains("BEP", ignoreCase = true) -> "BEP"
+            grade.contains("CAP", ignoreCase = true) -> "CAP"
+            else -> null
+        }
         val greeting = when (currentHour) {
             in 5..12 -> "Bonjour $firstName"
             in 13..17 -> "$firstName"
@@ -714,20 +771,38 @@ object SmartNotificationManager {
             emptyList()
         }
 
-        val recommendedDoc = candidateDocs.firstOrNull { doc ->
+        val practiceDocs = candidateDocs.filter { OfflinePackBuilder.isPracticeOrExamDoc(it) }
+        val recommendedPracticeDoc = practiceDocs.firstOrNull { doc ->
             preferredSubjects.any { doc.subject.contains(it, ignoreCase = true) } &&
                 doc.id != unfinishedDoc?.id
-        } ?: candidateDocs.firstOrNull { it.id != unfinishedDoc?.id }
+        } ?: practiceDocs.firstOrNull { it.id != unfinishedDoc?.id }
+            ?: practiceDocs.firstOrNull()
+
+        val recommendedDoc = recommendedPracticeDoc
+            ?: candidateDocs.firstOrNull { doc ->
+                preferredSubjects.any { doc.subject.contains(it, ignoreCase = true) } &&
+                    doc.id != unfinishedDoc?.id
+            } ?: candidateDocs.firstOrNull { it.id != unfinishedDoc?.id }
             ?: candidateDocs.firstOrNull()
 
         return when (category) {
+            "ERROR_REVIEW" -> {
+                val count = dueErrorCount.coerceAtLeast(1)
+                GeneratedMessage(
+                    title = "$count erreur${if (count > 1) "s" else ""} à consolider",
+                    body = "$firstName, 3 minutes suffisent pour revoir tes points à risque et les ancrer durablement.",
+                    targetDocId = null
+                )
+            }
+
             "NEW_DOCUMENT" -> {
                 val topDoc = matchingNewDocs.firstOrNull() ?: recommendedDoc
                 val count = matchingNewDocs.size.coerceAtLeast(1)
                 if (count == 1 && topDoc != null) {
+                    val subjectLabel = topDoc.subject.ifBlank { "ton programme" }
                     GeneratedMessage(
-                        title = "Nouveau ${topDoc.docType.lowercase(Locale.FRENCH)} en ${topDoc.subject}",
-                        body = "$firstName, « ${topDoc.title} » vient d'être ajouté pour la classe de $grade.",
+                        title = "Nouveau ${topDoc.docType.lowercase(Locale.FRENCH)} en $subjectLabel",
+                        body = "$firstName, « ${topDoc.title} » est disponible dès maintenant.",
                         targetDocId = topDoc.id
                     )
                 } else {
@@ -739,8 +814,8 @@ object SmartNotificationManager {
                         .joinToString(" et ")
                     val suffix = if (subjectsText.isNotBlank()) " en $subjectsText" else ""
                     GeneratedMessage(
-                        title = "$count nouveaux documents en $grade",
-                        body = "$firstName, découvre ${topDoc?.title ?: "les dernières ressources"}$suffix ajoutées pour ta classe.",
+                        title = "$count nouveautés disponibles",
+                        body = "$firstName, découvre ${topDoc?.title ?: "les dernières ressources"}$suffix.",
                         targetDocId = topDoc?.id
                     )
                 }
@@ -750,22 +825,59 @@ object SmartNotificationManager {
                 if (unfinishedDoc != null && unfinishedProgress != null) {
                     GeneratedMessage(
                         title = "$greeting, poursuis ta lecture",
-                        body = "Tu étais à la page ${unfinishedProgress.lastPageRead}/${unfinishedProgress.totalPages} de « ${unfinishedDoc.title} » (${unfinishedDoc.subject}).",
+                        body = "Tu étais à la page ${unfinishedProgress.lastPageRead}/${unfinishedProgress.totalPages} de « ${unfinishedDoc.title} ».",
                         targetDocId = unfinishedDoc.id
                     )
                 } else if (recommendedDoc != null) {
                     GeneratedMessage(
                         title = "$greeting, révise ${recommendedDoc.subject}",
-                        body = "Prends 5 minutes pour consulter « ${recommendedDoc.title} » (${recommendedDoc.gradeLevel}).",
+                        body = "5 minutes sur « ${recommendedDoc.title} » suffisent pour garder le rythme.",
                         targetDocId = recommendedDoc.id
                     )
                 } else {
                     GeneratedMessage(
                         title = "$greeting, moment de révision",
-                        body = "Un court passage sur tes cours de $grade aujourd'hui consolide ta progression.",
+                        body = "Un court passage sur tes cours aujourd'hui consolide ta progression.",
                         targetDocId = null
                     )
                 }
+            }
+
+            "WEEKEND_PRACTICE" -> {
+                val targetDoc = recommendedPracticeDoc ?: recommendedDoc
+                val goalText = if (examMilestone != null) "ton $examMilestone" else "ta réussite"
+                val progressSnippet = when {
+                    quizzesCompleted > 0 -> "$quizzesCompleted quiz déjà bouclés. "
+                    statsSnapshot.pagesReadCount > 0 -> "${statsSnapshot.pagesReadCount} pages déjà lues. "
+                    else -> ""
+                }
+                if (targetDoc != null) {
+                    GeneratedMessage(
+                        title = "Week-end d'entraînement • ${targetDoc.subject}",
+                        body = "$firstName, ${progressSnippet}essaie « ${targetDoc.title} » pour avancer vers $goalText.",
+                        targetDocId = targetDoc.id
+                    )
+                } else {
+                    GeneratedMessage(
+                        title = "Week-end d'entraînement",
+                        body = "$firstName, ${progressSnippet}un sujet ou un quiz suffit pour garder l'avance vers $goalText.",
+                        targetDocId = null
+                    )
+                }
+            }
+
+            "STREAK_PROTECT" -> {
+                val streak = maxOf(statsSnapshot.activeStreakDays, regularityStats.effectiveEvolutionDays)
+                val shieldNote = if (shieldActive) {
+                    "Ton bouclier est prêt, mais 5 minutes gardent ton rythme intact."
+                } else {
+                    "5 minutes de révision ou un quiz gardent ta série active."
+                }
+                GeneratedMessage(
+                    title = "Protège ta série de $streak jours",
+                    body = "$firstName, $shieldNote",
+                    targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
+                )
             }
 
             "MOTIVATION" -> {
@@ -773,26 +885,41 @@ object SmartNotificationManager {
                 val daysLeft = ((regularityStats.nextMilestone?.minDays ?: regularityStats.currentChallengeTargetDays) - regularityStats.effectiveEvolutionDays).coerceAtLeast(0)
                 val nextTitle = regularityStats.nextMilestone?.shortTitle
                 val regPct = regularityStats.regularityPercent
+                val mentionHint = when {
+                    quizzesCompleted >= 15 || statsSnapshot.totalXp >= 2500 -> "cap sur la mention Très Bien"
+                    quizzesCompleted >= 5 || statsSnapshot.totalXp >= 1000 -> "cap sur la mention Bien"
+                    streak >= 3 -> "cap sur la mention Assez Bien"
+                    else -> "chaque effort compte"
+                }
                 when {
                     streak > 0 && nextTitle != null && daysLeft in 1..3 -> {
                         GeneratedMessage(
                             title = "Série de $streak jours — Cap sur $nextTitle",
-                            body = "$firstName, plus que $daysLeft jour(s) pour atteindre le palier ${regularityStats.nextMilestone?.badgeLabel ?: ""} ! Régularité actuelle : $regPct%.",
+                            body = "$firstName, plus que $daysLeft jour(s) pour le palier ${regularityStats.nextMilestone?.badgeLabel ?: ""}. Régularité : $regPct%.",
                             targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
+                        )
+                    }
+                    quizzesCompleted >= 3 -> {
+                        val examPart = if (examMilestone != null) " vers le $examMilestone" else ""
+                        GeneratedMessage(
+                            title = "$quizzesCompleted quiz terminés — Continue !",
+                            body = "Bravo $firstName, $mentionHint$examPart. Un nouveau quiz consolide tes acquis.",
+                            targetDocId = recommendedDoc?.id
                         )
                     }
                     streak >= 3 -> {
                         GeneratedMessage(
                             title = "$streak jours de série active",
-                            body = "Bravo $firstName ! Tu maintiens $regPct% de régularité (${statsSnapshot.totalXp} XP). Une courte lecture aujourd'hui garde ton rythme.",
+                            body = "Bravo $firstName, $regPct% de régularité (${statsSnapshot.totalXp} XP) — $mentionHint.",
                             targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
                         )
                     }
                     else -> {
-                        val subjectHint = preferredSubjects.firstOrNull() ?: "tes matières clés"
+                        val subjectHint = preferredSubjects.firstOrNull() ?: "une matière clé"
+                        val weekendNote = if (isWeekend) " Idéal ce week-end pour un sujet rapide." else ""
                         GeneratedMessage(
                             title = "$greeting, garde l'élan",
-                            body = "Commence une nouvelle série aujourd'hui en $subjectHint ($grade). Chaque page lue compte.",
+                            body = "Lance une courte révision en $subjectHint.$weekendNote",
                             targetDocId = recommendedDoc?.id
                         )
                     }
@@ -803,49 +930,44 @@ object SmartNotificationManager {
                 val weeklyGoal = user.readingGoalPagesPerWeek.coerceAtLeast(10)
                 val pagesDone = statsSnapshot.pagesReadCount
                 GeneratedMessage(
-                    title = "Objectif hebdomadaire ($grade)",
-                    body = "$firstName, tu as lu $pagesDone pages au total (objectif : $weeklyGoal pages/semaine). Fais avancer ton compteur aujourd'hui.",
+                    title = "Objectif de la semaine",
+                    body = "$firstName, $pagesDone pages lues au total (cap : $weeklyGoal pages/semaine). Fais avancer ton compteur aujourd'hui.",
                     targetDocId = unfinishedDoc?.id ?: recommendedDoc?.id
                 )
             }
 
             "COMMUNITY" -> {
                 GeneratedMessage(
-                    title = "Ressources partagées en $grade",
-                    body = "Des élèves et enseignants partagent de nouveaux sujets et corrigés pour ta filière (${user.seriesOrOption}).",
+                    title = "Nouveaux sujets partagés",
+                    body = "$firstName, de nouveaux sujets et corrigés viennent d'être publiés par la communauté.",
                     targetDocId = recommendedDoc?.id
                 )
             }
 
             "IMPORTANT" -> {
-                val targetName = if (grade in listOf("3e", "Terminale", "CAP", "BEP", "BAC")) {
-                    "préparation d'examen ($grade)"
-                } else {
-                    "programme de $grade"
-                }
                 GeneratedMessage(
-                    title = "Cap sur ta réussite en $grade",
+                    title = if (examMilestone != null) "Cap sur le $examMilestone" else "Cap sur ta réussite",
                     body = if (inactivityHours >= 48f) {
-                        "$firstName, tes documents de $targetName t'attendent pour reprendre à ton rythme."
+                        "$firstName, tes sujets et corrigés t'attendent. Reprends à ton rythme, même hors connexion."
                     } else {
-                        "Révise une notion essentielle du $targetName dès que tu as 5 minutes."
+                        "Révise une notion essentielle dès que tu as 5 minutes."
                     },
                     targetDocId = recommendedDoc?.id
                 )
             }
 
             else -> { // RECOMMENDATION
-                val subjectFocus = preferredSubjects.firstOrNull() ?: recommendedDoc?.subject ?: grade
+                val subjectFocus = preferredSubjects.firstOrNull() ?: recommendedDoc?.subject ?: "tes matières"
                 if (recommendedDoc != null) {
                     GeneratedMessage(
-                        title = "Sélection pour toi en ${recommendedDoc.subject}",
-                        body = "$firstName, découvre « ${recommendedDoc.title} » adapté à ton profil $grade (${user.seriesOrOption}).",
+                        title = "Sujet conseillé en ${recommendedDoc.subject}",
+                        body = "$firstName, entraîne-toi sur « ${recommendedDoc.title} » et vise la meilleure note.",
                         targetDocId = recommendedDoc.id
                     )
                 } else {
                     GeneratedMessage(
-                        title = "Suggestions $subjectFocus ($grade)",
-                        body = "$firstName, consulte les fiches et exercices disponibles pour progresser dans ta classe.",
+                        title = "À réviser en $subjectFocus",
+                        body = "$firstName, consulte les derniers sujets, exercices et quiz sélectionnés pour toi.",
                         targetDocId = null
                     )
                 }
@@ -855,8 +977,8 @@ object SmartNotificationManager {
 
     private fun mapToUiNotificationType(category: String): String {
         return when (category) {
-            "NEW_DOCUMENT", "RECOMMENDATION" -> "RECOMMENDATION"
-            "MOTIVATION", "GOALS" -> "STREAK"
+            "NEW_DOCUMENT", "RECOMMENDATION", "WEEKEND_PRACTICE", "ERROR_REVIEW" -> "RECOMMENDATION"
+            "MOTIVATION", "GOALS", "STREAK_PROTECT" -> "STREAK"
             "IMPORTANT" -> "LEVEL_UPDATE"
             else -> "SYSTEM"
         }

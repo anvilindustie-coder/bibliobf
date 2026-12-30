@@ -195,7 +195,23 @@ fun ImageDocumentViewerScreen(
                             onSelectCorrection = { idx ->
                                 activeCorrectionIndex = idx.coerceIn(0, corrections.lastIndex)
                             },
+                            onRequestAiCorrection = {
+                                onOpenAiAssistant(
+                                    document.id,
+                                    com.example.util.AiCorrectionPromptHelper.buildFullCorrectionPrompt(document)
+                                )
+                            },
                             modifier = Modifier.padding(end = 4.dp)
+                        )
+                    } else if (com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(document)) {
+                        ReaderAiCorrectionButton(
+                            onClick = {
+                                onOpenAiAssistant(
+                                    document.id,
+                                    com.example.util.AiCorrectionPromptHelper.buildFullCorrectionPrompt(document)
+                                )
+                            },
+                            modifier = Modifier.padding(end = 2.dp)
                         )
                     }
                     if (repository != null) {
@@ -683,6 +699,7 @@ fun ImageDocumentViewerScreen(
             initialTarget = directTransformTarget,
             preferredStartPage = pagerState.currentPage,
             repository = repository,
+            userId = userId,
             onDismiss = { showDirectTransformSheet = false },
             onQuizCreatedWithQuestions = { quiz, questions ->
                 showDirectTransformSheet = false
@@ -711,22 +728,23 @@ fun ImageDocumentViewerScreen(
     if (currentQuiz != null && activeQuestions.isNotEmpty() && repository != null) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { activeQuiz = null },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth(0.95f)
-                    .wrapContentHeight(),
-                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.surface
             ) {
-                com.example.ui.components.InteractiveQuizView(
+                com.example.ui.screens.learn.DocumentQuizSessionContent(
                     quiz = currentQuiz,
                     questions = activeQuestions,
-                    onQuizCompleted = { score, total ->
-                        coroutineScope.launch {
-                            repository.recordQuizAttempt(userId, currentQuiz.id, score, total)
-                        }
+                    repository = repository,
+                    userId = userId,
+                    onQuizUpdated = { newQuiz, newQuestions ->
+                        activeQuiz = newQuiz
+                        activeQuestions = newQuestions
                     },
                     onClose = { activeQuiz = null }
                 )
@@ -738,49 +756,27 @@ fun ImageDocumentViewerScreen(
     if (currentFlashcardDeck != null && activeFlashcardItems.isNotEmpty() && repository != null) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { activeFlashcardDeck = null },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.surface
             ) {
-                FlashcardStudySessionView(
+                com.example.ui.screens.learn.DocumentFlashcardSessionContent(
                     deck = currentFlashcardDeck,
                     cards = activeFlashcardItems,
-                    currentIndex = flashcardIndex.coerceIn(0, activeFlashcardItems.lastIndex),
-                    isAnswerRevealed = isFlashcardRevealed,
-                    onToggleAnswer = {
-                        HapticHelper.performClick(context)
-                        isFlashcardRevealed = !isFlashcardRevealed
+                    repository = repository,
+                    userId = userId,
+                    onDeckUpdated = { newDeck, newItems ->
+                        activeFlashcardDeck = newDeck
+                        activeFlashcardItems = newItems
+                        flashcardIndex = 0
+                        isFlashcardRevealed = false
                     },
-                    onPrevCard = {
-                        if (flashcardIndex > 0) {
-                            HapticHelper.performClick(context)
-                            flashcardIndex--
-                            isFlashcardRevealed = false
-                        }
-                    },
-                    onNextCard = {
-                        if (flashcardIndex + 1 < activeFlashcardItems.size) {
-                            HapticHelper.performClick(context)
-                            flashcardIndex++
-                            isFlashcardRevealed = false
-                        }
-                    },
-                    onMarkMastery = { isMastered ->
-                        HapticHelper.performClick(context)
-                        val card = activeFlashcardItems.getOrNull(flashcardIndex)
-                        if (card != null) {
-                            coroutineScope.launch {
-                                repository.updateFlashcardMastery(userId, currentFlashcardDeck.id, card.id, isMastered)
-                            }
-                        }
-                        if (flashcardIndex + 1 < activeFlashcardItems.size) {
-                            flashcardIndex++
-                            isFlashcardRevealed = false
-                        }
-                    },
-                    onBackToCatalog = { activeFlashcardDeck = null },
+                    onClose = { activeFlashcardDeck = null },
                     backButtonLabel = "Fermer"
                 )
             }

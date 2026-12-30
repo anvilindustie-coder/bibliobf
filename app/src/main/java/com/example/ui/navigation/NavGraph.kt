@@ -2,13 +2,18 @@ package com.example.ui.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +69,10 @@ fun BibliobfNavGraph(
 
     val updateInfo by com.example.util.AppUpdateChecker.liveUpdateInfo.collectAsStateWithLifecycle()
     val pendingAdminPopup by com.example.util.AdminPopupManager.currentPopup.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        com.example.util.AudioHapticFeedbackHelper.ensureInitialized(context)
+    }
 
     LaunchedEffect(currentUser?.id) {
         try {
@@ -272,25 +281,41 @@ fun BibliobfNavGraph(
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = if (ThemeState.isDarkMode) DarkBackground else LightBackground,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            if (shouldShowBottomBar) {
-                BibliobfBottomBar(
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (ThemeState.isDarkMode) DarkBackground else LightBackground)
+    ) {
+        val useNavigationRail = shouldShowBottomBar && maxWidth >= 700.dp
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useNavigationRail) {
+                com.example.ui.components.BibliobfNavigationRail(
                     currentRoute = currentRoute,
                     onNavigate = { route -> navigateToTopLevel(route) }
                 )
             }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-        ) {
+
+            Scaffold(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                containerColor = if (ThemeState.isDarkMode) DarkBackground else LightBackground,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    if (shouldShowBottomBar && !useNavigationRail) {
+                        BibliobfBottomBar(
+                            currentRoute = currentRoute,
+                            onNavigate = { route -> navigateToTopLevel(route) }
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                ) {
             val reduceAnim = ThemeState.reduceAnimations
             NavHost(
                 navController = navController,
@@ -321,6 +346,8 @@ fun BibliobfNavGraph(
                                         Screen.Welcome.route
                                     } else if (!user.isProfileCompleted) {
                                         Screen.ProfileSetup.route
+                                    } else if (!com.example.util.NetworkHelper.isOnline(context)) {
+                                        Screen.Library.route
                                     } else {
                                         Screen.Home.route
                                     }
@@ -835,6 +862,43 @@ fun BibliobfNavGraph(
                 }
             }
 
+            val routeLower = currentRoute?.lowercase().orEmpty()
+            val isReadingOrExcludedRoute = routeLower.isBlank() ||
+                routeLower == Screen.Home.route.lowercase() ||
+                routeLower.startsWith("home") ||
+                routeLower.startsWith("ai_assistant") ||
+                routeLower.startsWith("admin") ||
+                routeLower.startsWith("settings") ||
+                routeLower.startsWith("about") ||
+                routeLower.startsWith("notifications") ||
+                routeLower.contains("reader") ||
+                routeLower.contains("viewer") ||
+                routeLower.contains("correction") ||
+                routeLower.contains("pdf")
+
+            val showFloatingAiBubble = !isAuthOrOnboardingRoute &&
+                !isAdminRoute &&
+                !isHomePopupActive &&
+                sharedUris.isEmpty() &&
+                !showGradePicker &&
+                !isReadingOrExcludedRoute
+
+            if (showFloatingAiBubble) {
+                com.example.ui.components.FloatingAiBubbleOverlay(
+                    currentRoute = currentRoute,
+                    onOpenAssistant = { contextPrompt ->
+                        navController.navigate(
+                            Screen.AiAssistant.createRoute(
+                                docId = null,
+                                question = contextPrompt
+                            )
+                        ) {
+                            launchSingleTop = true
+                        }
+                    }
+                )
+            }
+
             com.example.ui.components.InAppNotificationBannerOverlay(
                 visibleOnCurrentRoute = !isAuthOrOnboardingRoute && !isHomePopupActive && sharedUris.isEmpty(),
                 isAdminUser = currentUser?.role.equals("ADMIN", ignoreCase = true),
@@ -851,6 +915,8 @@ fun BibliobfNavGraph(
                     }
                 }
             )
+        }
+            }
         }
     }
 

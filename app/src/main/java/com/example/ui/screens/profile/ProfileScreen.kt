@@ -105,6 +105,8 @@ fun ProfileScreen(
     var selectedBadgeCategory by remember { mutableStateOf("ALL") }
 
     var selectedTab by remember { mutableStateOf(ProfileTab.STATS) }
+    var sessionCorisDelta by remember(currentUserId, userStats.corisBalance) { mutableIntStateOf(0) }
+    val liveCorisBalance = (userStats.corisBalance - sessionCorisDelta).coerceAtLeast(0)
     var leagueData by remember { mutableStateOf(com.example.data.model.LeagueLeaderboardData()) }
 
     LaunchedEffect(currentUser, userStats, selectedTab) {
@@ -143,6 +145,8 @@ fun ProfileScreen(
                         HeroProfileHeaderCard(
                             user = currentUser,
                             stats = userStats,
+                            displayedCorisOverride = liveCorisBalance,
+                            onCorisSpent = { delta -> sessionCorisDelta += delta },
                             onNavigateToSettings = onNavigateToSettings,
                             onChangePhoto = { imagePickerLauncher.launch("image/*") }
                         )
@@ -167,7 +171,11 @@ fun ProfileScreen(
                                 ProfileStatsTab(
                                     stats = userStats,
                                     user = currentUser,
-                                    dailyActivities = dailyActivities
+                                    dailyActivities = dailyActivities,
+                                    studyStats = studyStats,
+                                    badges = badges,
+                                    displayedCorisOverride = liveCorisBalance,
+                                    onOpenBadges = { selectedTab = ProfileTab.BADGES }
                                 )
                             }
                             ProfileTab.BADGES -> {
@@ -185,7 +193,7 @@ fun ProfileScreen(
                             ProfileTab.INVITE -> {
                                 ProfileInviteTab(
                                     userId = currentUserId,
-                                    corisBalance = userStats.corisBalance,
+                                    corisBalance = liveCorisBalance,
                                     onInviteShared = {
                                         repository.recordShareAction(currentUserId)
                                         coroutineScope.launch {

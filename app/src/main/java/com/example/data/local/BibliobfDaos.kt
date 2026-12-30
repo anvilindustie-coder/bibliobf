@@ -458,6 +458,9 @@ interface BadgeDao {
     @Query("UPDATE badges SET currentProgress = :progress, isUnlocked = CASE WHEN :progress >= targetThreshold THEN 1 ELSE isUnlocked END, unlockedAt = CASE WHEN :progress >= targetThreshold AND isUnlocked = 0 THEN :now ELSE unlockedAt END WHERE code = :code")
     suspend fun updateBadgeProgress(code: String, progress: Int, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE badges SET targetThreshold = :threshold, title = :title, description = :description WHERE code = :code")
+    suspend fun updateBadgeDefinition(code: String, threshold: Int, title: String, description: String)
+
     @Query("SELECT * FROM badges")
     suspend fun getAllBadgesDirect(): List<BadgeEntity>
 

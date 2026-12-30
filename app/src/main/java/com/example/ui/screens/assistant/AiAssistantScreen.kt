@@ -444,10 +444,67 @@ fun AiAssistantScreen(
     var cachedDocExtractedText by remember(docId) { mutableStateOf<String?>(null) }
     var cachedDocFallbackImageBase64 by remember(docId) { mutableStateOf<String?>(null) }
     var cachedDocExtractionDone by remember(docId) { mutableStateOf(false) }
+    var cachedFullDocText by remember(docId) { mutableStateOf<String?>(null) }
+    var cachedFullDocImages by remember(docId) { mutableStateOf<List<String>>(emptyList()) }
+    var cachedFullDocTotalPages by remember(docId) { mutableIntStateOf(0) }
+    var cachedFullDocDone by remember(docId) { mutableStateOf(false) }
 
-    suspend fun resolveRealDocumentContext(targetDoc: DocumentEntity?): Pair<String?, String?> {
-        if (targetDoc == null) return null to null
-        if (cachedDocExtractionDone) return cachedDocExtractedText to cachedDocFallbackImageBase64
+    suspend fun resolveRealDocumentContext(
+        targetDoc: DocumentEntity?,
+        fullCorrectionMode: Boolean = false
+    ): Triple<String?, List<String>, Int> {
+        if (targetDoc == null) return Triple(null, emptyList(), 0)
+
+        if (fullCorrectionMode) {
+            if (cachedFullDocDone) {
+                return Triple(cachedFullDocText, cachedFullDocImages, cachedFullDocTotalPages)
+            }
+            val extractedFull = runCatching {
+                com.example.util.DocumentContentExtractor.extractAllPagesForCorrection(
+                    context = context,
+                    doc = targetDoc,
+                    maxPages = 8,
+                    onStatus = { status -> streamingResponse = status }
+                ).getOrNull()
+            }.getOrNull()
+
+            val fullText = extractedFull?.textContent?.trim().orEmpty()
+            val fullBitmaps = extractedFull?.pageBitmaps.orEmpty()
+            val encodedPages = mutableListOf<String>()
+            try {
+                for (bmp in fullBitmaps) {
+                    if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                        val b64 = withContext(Dispatchers.Default) {
+                            val baos = ByteArrayOutputStream()
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+                            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                        }
+                        encodedPages.add(b64)
+                    }
+                }
+            } finally {
+                fullBitmaps.forEach { bmp ->
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+
+            val resolvedText = when {
+                fullText.length >= 20 -> fullText.take(18_000)
+                else -> parseSamplePagesTextForTutor(targetDoc.pdfSamplePagesJson).take(18_000)
+                    .ifBlank { null }
+            }
+            val totalP = (extractedFull?.totalPages ?: targetDoc.pageCount).coerceAtLeast(encodedPages.size)
+            cachedFullDocText = resolvedText
+            cachedFullDocImages = encodedPages
+            cachedFullDocTotalPages = totalP
+            cachedFullDocDone = true
+            return Triple(resolvedText, encodedPages, totalP)
+        }
+
+        if (cachedDocExtractionDone) {
+            val singleList = cachedDocFallbackImageBase64?.let { listOf(it) } ?: emptyList()
+            return Triple(cachedDocExtractedText, singleList, targetDoc.pageCount.coerceAtLeast(singleList.size))
+        }
 
         // 1. Try real PDF / scanned-page extraction first (adaptive 1–2 pages, ultra-fast)
         val extractedContent = runCatching {
@@ -464,12 +521,15 @@ fun AiAssistantScreen(
         val bitmaps = extractedContent?.pageBitmaps.orEmpty()
         if (bitmaps.isNotEmpty()) {
             try {
-                if (extractedText.length < 150) {
+                // Capture page 1 image for scanned docs OR practice/exam docs that may contain schemas
+                val shouldKeepImage = extractedText.length < 150 ||
+                    com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(targetDoc)
+                if (shouldKeepImage) {
                     val bmp = bitmaps.first()
                     if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
                         fallbackImage = withContext(Dispatchers.Default) {
                             val baos = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 78, baos)
                             Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                         }
                     }
@@ -486,7 +546,7 @@ fun AiAssistantScreen(
             cachedDocExtractedText = capped
             cachedDocFallbackImageBase64 = fallbackImage
             cachedDocExtractionDone = true
-            return capped to fallbackImage
+            return Triple(capped, fallbackImage?.let { listOf(it) } ?: emptyList(), extractedContent?.totalPages ?: targetDoc.pageCount)
         }
 
         // 2. Properly parse pdfSamplePagesJson (both plain text AND JSON array of page objects)
@@ -496,7 +556,7 @@ fun AiAssistantScreen(
             cachedDocExtractedText = capped
             cachedDocFallbackImageBase64 = fallbackImage
             cachedDocExtractionDone = true
-            return capped to fallbackImage
+            return Triple(capped, fallbackImage?.let { listOf(it) } ?: emptyList(), targetDoc.pageCount)
         }
 
         // 3. Last-resort metadata fallback only when neither PDF nor sample text is available
@@ -507,7 +567,7 @@ fun AiAssistantScreen(
         cachedDocExtractedText = meta
         cachedDocFallbackImageBase64 = fallbackImage
         cachedDocExtractionDone = true
-        return meta to fallbackImage
+        return Triple(meta, fallbackImage?.let { listOf(it) } ?: emptyList(), targetDoc.pageCount)
     }
 
     // Auto-send initial question reliably without cancelling on async Room/Flow emissions
@@ -537,7 +597,12 @@ fun AiAssistantScreen(
                         runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
                             ?: repository.getDocumentByIdDirect(docId)
                     } else null
-                    val (transcription, docFallbackImg) = resolveRealDocumentContext(targetDoc)
+                    val isFullCorrection = targetDoc != null &&
+                        com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(initialQuestion)
+                    val (transcription, docPageImages, totalDocPages) = resolveRealDocumentContext(
+                        targetDoc = targetDoc,
+                        fullCorrectionMode = isFullCorrection
+                    )
                     if (streamingResponse?.let {
                             it.startsWith("Lecture") || it.startsWith("Téléchargement") || it.startsWith("Analyse")
                         } == true
@@ -545,8 +610,8 @@ fun AiAssistantScreen(
                         streamingResponse = ""
                     }
 
-                    val needsLibraryCatalog = shouldQueryLibraryCatalogForAi(initialQuestion)
-                    val needsAstucesCatalog = shouldQueryAstucesCatalogForAi(initialQuestion)
+                    val needsLibraryCatalog = !isFullCorrection && shouldQueryLibraryCatalogForAi(initialQuestion)
+                    val needsAstucesCatalog = !isFullCorrection && shouldQueryAstucesCatalogForAi(initialQuestion)
                     val catalogContext = if (needsLibraryCatalog) {
                         runCatching {
                             repository.buildAiLibraryCatalogContext(
@@ -576,7 +641,10 @@ fun AiAssistantScreen(
                             activeSubject = targetDoc?.subject ?: activeDocument?.subject,
                             activePageContent = transcription,
                             languageCode = currentLang,
-                            imageBase64 = docFallbackImg,
+                            imageBase64 = if (isFullCorrection) null else docPageImages.firstOrNull(),
+                            additionalImagesBase64 = if (isFullCorrection) docPageImages else emptyList(),
+                            isFullCorrectionMode = isFullCorrection,
+                            totalDocumentPages = totalDocPages,
                             availableDocumentsContext = catalogContext,
                             availableAstucesContext = astucesContext
                         ).collect { token ->
@@ -600,7 +668,12 @@ fun AiAssistantScreen(
                     try {
                         saveUserMsgJob.join()
                         val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
-                        val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                        val rawToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                        val textToSave = if (catalogContext.isNullOrBlank()) {
+                            stripUnsolicitedDocCardTags(rawToSave)
+                        } else {
+                            rawToSave
+                        }
                         if (textToSave.isNotBlank()) {
                             repository.saveChatMessageInSession(
                                 userId = resolvedUserId,
@@ -670,7 +743,13 @@ fun AiAssistantScreen(
                     runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
                         ?: repository.getDocumentByIdDirect(docId)
                 } else null
-                val (transcription, docFallbackImg) = resolveRealDocumentContext(targetDoc)
+                val effectiveQuery = q.ifBlank { questionToSave }
+                val isFullCorrection = targetDoc != null &&
+                    com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(effectiveQuery)
+                val (transcription, docPageImages, totalDocPages) = resolveRealDocumentContext(
+                    targetDoc = targetDoc,
+                    fullCorrectionMode = isFullCorrection
+                )
                 if (streamingResponse?.let {
                         it.startsWith("Lecture") || it.startsWith("Téléchargement") || it.startsWith("Analyse")
                     } == true
@@ -678,8 +757,7 @@ fun AiAssistantScreen(
                     streamingResponse = ""
                 }
 
-                val effectiveQuery = q.ifBlank { questionToSave }
-                val catalogContext = if (shouldQueryLibraryCatalogForAi(effectiveQuery)) {
+                val catalogContext = if (!isFullCorrection && shouldQueryLibraryCatalogForAi(effectiveQuery)) {
                     runCatching {
                         repository.buildAiLibraryCatalogContext(
                             query = effectiveQuery,
@@ -687,7 +765,7 @@ fun AiAssistantScreen(
                         ).first
                     }.getOrNull()
                 } else null
-                val astucesContext = if (shouldQueryAstucesCatalogForAi(effectiveQuery)) {
+                val astucesContext = if (!isFullCorrection && shouldQueryAstucesCatalogForAi(effectiveQuery)) {
                     runCatching {
                         repository.buildAiAstucesCatalogContext(
                             query = effectiveQuery,
@@ -708,7 +786,10 @@ fun AiAssistantScreen(
                         activeSubject = targetDoc?.subject ?: activeDocument?.subject,
                         activePageContent = transcription,
                         languageCode = currentLang,
-                        imageBase64 = sentImageBase64 ?: docFallbackImg,
+                        imageBase64 = sentImageBase64 ?: (if (isFullCorrection) null else docPageImages.firstOrNull()),
+                        additionalImagesBase64 = if (isFullCorrection) docPageImages else emptyList(),
+                        isFullCorrectionMode = isFullCorrection,
+                        totalDocumentPages = totalDocPages,
                         availableDocumentsContext = catalogContext,
                         availableAstucesContext = astucesContext
                     ).collect { token ->
@@ -731,7 +812,12 @@ fun AiAssistantScreen(
                     try {
                         saveUserMsgJob?.join()
                         val (cleanFinalText, wasCut) = com.example.util.ResponseTextSanitizer.sanitizeEndOfResponse(accumulated.toString())
-                        val textToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                        val rawToSave = if (cleanFinalText.isNotBlank()) cleanFinalText else accumulated.toString().trim()
+                        val textToSave = if (catalogContext.isNullOrBlank()) {
+                            stripUnsolicitedDocCardTags(rawToSave)
+                        } else {
+                            rawToSave
+                        }
                         if (textToSave.isNotBlank() && userId.isNotEmpty()) {
                             repository.saveChatMessageInSession(
                                 userId = userId,
@@ -1279,7 +1365,21 @@ fun AiAssistantScreen(
 
                                     try {
                                         val lastUserQ = messages.lastOrNull { it.isUser }?.text ?: baseText.take(200)
-                                        val catalogContext = if (shouldQueryLibraryCatalogForAi(lastUserQ)) {
+                                        val continueTargetDoc = activeDocument ?: if (!docId.isNullOrBlank()) {
+                                            runCatching { repository.ensureDocumentHydrated(docId) }.getOrNull()
+                                                ?: repository.getDocumentByIdDirect(docId)
+                                        } else null
+                                        val isContinueFullCorrection = continueTargetDoc != null &&
+                                            com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(lastUserQ)
+                                        val (contText, contImages, contTotalPages) = if (continueTargetDoc != null) {
+                                            resolveRealDocumentContext(
+                                                targetDoc = continueTargetDoc,
+                                                fullCorrectionMode = isContinueFullCorrection
+                                            )
+                                        } else {
+                                            Triple(null, emptyList(), 0)
+                                        }
+                                        val catalogContext = if (!isContinueFullCorrection && shouldQueryLibraryCatalogForAi(lastUserQ)) {
                                             runCatching {
                                                 repository.buildAiLibraryCatalogContext(
                                                     query = lastUserQ,
@@ -1287,7 +1387,7 @@ fun AiAssistantScreen(
                                                 ).first
                                             }.getOrNull()
                                         } else null
-                                        val astucesContext = if (shouldQueryAstucesCatalogForAi(lastUserQ)) {
+                                        val astucesContext = if (!isContinueFullCorrection && shouldQueryAstucesCatalogForAi(lastUserQ)) {
                                             runCatching {
                                                 repository.buildAiAstucesCatalogContext(
                                                     query = lastUserQ,
@@ -1302,7 +1402,13 @@ fun AiAssistantScreen(
                                             chatHistory = messages,
                                             languageCode = currentLang,
                                             availableDocumentsContext = catalogContext,
-                                            availableAstucesContext = astucesContext
+                                            availableAstucesContext = astucesContext,
+                                            activeDocTitle = continueTargetDoc?.title,
+                                            activeSubject = continueTargetDoc?.subject,
+                                            activePageContent = contText,
+                                            additionalImagesBase64 = if (isContinueFullCorrection) contImages else emptyList(),
+                                            isFullCorrectionMode = isContinueFullCorrection,
+                                            totalDocumentPages = contTotalPages
                                         ).collect { token ->
                                             accumulated.append(token)
                                             streamingResponse = accumulated.toString()
@@ -3921,29 +4027,55 @@ private fun RichAiTextContent(
     }
 }
 
+/**
+ * Only query the BiblioBF library catalog when the student explicitly asks for
+ * documents/subjects/books/resources OR asks for study advice requesting materials.
+ * Never trigger on ordinary questions, corrections, explanations, or generic words like "donne"/"montre"/"cours".
+ */
 private fun shouldQueryLibraryCatalogForAi(query: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isBlank()) return false
-    val docKeywords = listOf(
-        "document", "sujet", "annale", "devoir", "corrigé", "corrige",
-        "composition", "livre", "roman", "pdf", "fiche", "cours",
-        "exercice", "exercices", "manuel", "manuels", "matière", "matiere",
-        "révision", "revision", "bibliothèque", "bibliotheque", "catalogue",
-        "cherche", "trouve", "propose", "suggère", "suggere", "donne",
-        "montre", "recommande", "disponible", "disponibles", "liste",
-        "télécharge", "telecharge", "bepc", "bac", "bep", "cap", "bacpro"
+    if (com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(q)) return false
+
+    val explicitCatalogIntents = listOf(
+        "bibliothèque", "bibliotheque", "catalogue",
+        "quel document", "quels documents", "des documents", "un document",
+        "trouve-moi un", "trouve moi un", "trouve-moi des", "trouve moi des",
+        "cherche un ", "cherche des ", "je cherche un", "je cherche des",
+        "propose-moi un", "propose moi un", "propose-moi des", "propose moi des",
+        "suggère-moi", "suggere-moi", "suggère moi", "suggere moi",
+        "recommande-moi", "recommande moi", "recommande un", "recommande des",
+        "quel livre", "quels livres", "un livre sur", "des livres", "un roman", "des romans",
+        "quels sujets", "quel sujet", "des sujets", "un sujet d", "des annales", "une annale",
+        "un pdf", "des pdf", "documents disponibles", "sujets disponibles", "exercices disponibles",
+        "fiches disponibles", "à télécharger", "a telecharger",
+        "où trouver", "ou trouver", "as-tu un ", "as-tu des ", "y a-t-il un ", "y a-t-il des "
     )
-    return docKeywords.any { q.contains(it) }
+    if (explicitCatalogIntents.any { q.contains(it) }) return true
+
+    val asksAdvice = listOf("conseil", "conseils", "comment réviser", "comment reviser", "comment préparer", "comment preparer", "par où commencer", "par ou commencer")
+        .any { q.contains(it) }
+    val mentionsResourceType = listOf("sujet", "annale", "livre", "fiche", "document", "exercice", "pdf", "cours")
+        .any { q.contains(it) }
+    return asksAdvice && mentionsResourceType
+}
+
+private fun stripUnsolicitedDocCardTags(text: String): String {
+    if (!text.contains("[DOC_CARD:")) return text
+    return text
+        .replace(Regex("""\[DOC_CARD:[^\]]+\]"""), "")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
 }
 
 private fun shouldQueryAstucesCatalogForAi(query: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isBlank()) return false
+    if (com.example.util.AiCorrectionPromptHelper.isFullCorrectionRequest(q)) return false
     val astuceKeywords = listOf(
         "astuce", "astuces", "conseil", "conseils", "méthode", "methode",
-        "réviser", "reviser", "révision", "revision", "mémoriser", "memoriser",
-        "pomodoro", "organisation", "planning", "concentration", "examen",
-        "procrastin", "atelier", "orientation", "application"
+        "mémoriser", "memoriser", "pomodoro", "organisation", "planning",
+        "concentration", "procrastin", "orientation"
     )
     return astuceKeywords.any { q.contains(it) }
 }

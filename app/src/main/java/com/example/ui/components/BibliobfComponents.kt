@@ -252,6 +252,122 @@ fun BibliobfBottomBar(
 }
 
 @Composable
+fun BibliobfNavigationRail(
+    currentRoute: String?,
+    onNavigate: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = ThemeState.isDarkMode
+    val context = LocalContext.current
+    val isHome = currentRoute == "home" || currentRoute == null
+    val isLib = currentRoute == "library" || currentRoute?.startsWith("library") == true
+    val isLearn = currentRoute == "learn" || currentRoute?.startsWith("learn") == true
+    val isProf = currentRoute == "profile" || currentRoute?.startsWith("profile") == true
+
+    Surface(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(84.dp)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 10.dp, top = 12.dp, bottom = 12.dp)
+            .testTag("bibliobf_navigation_rail"),
+        shape = RoundedCornerShape(24.dp),
+        color = if (isDark) Color(0xEE1E293B) else Color(0xF7FFFFFF),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDark) Color(0x3338BDF8) else Color(0x220284C7)
+        ),
+        shadowElevation = 10.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 14.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
+        ) {
+            BottomNavGlassItem(
+                title = AppStrings.t("nav_home"),
+                icon = Icons.Filled.Home,
+                unselectedIcon = Icons.Outlined.Home,
+                isSelected = isHome,
+                onClick = {
+                    HapticHelper.performClick(context)
+                    onNavigate("home")
+                },
+                testTag = "rail_nav_home",
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            BottomNavGlassItem(
+                title = AppStrings.t("nav_library"),
+                icon = Icons.Filled.CollectionsBookmark,
+                unselectedIcon = Icons.Outlined.CollectionsBookmark,
+                isSelected = isLib,
+                onClick = {
+                    HapticHelper.performClick(context)
+                    onNavigate("library")
+                },
+                testTag = "rail_nav_library",
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF38BDF8), Color(0xFF0EA5E9))
+                        )
+                    )
+                    .clickable {
+                        HapticHelper.performClick(context)
+                        onNavigate("upload")
+                    }
+                    .testTag("rail_nav_add_document"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = AppStrings.t("action_share"),
+                    tint = Color.White,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
+
+            BottomNavGlassItem(
+                title = AppStrings.t("nav_learn"),
+                icon = Icons.Filled.School,
+                unselectedIcon = Icons.Outlined.School,
+                isSelected = isLearn,
+                onClick = {
+                    HapticHelper.performClick(context)
+                    onNavigate("learn")
+                },
+                testTag = "rail_nav_learn",
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            BottomNavGlassItem(
+                title = AppStrings.t("nav_profile"),
+                icon = Icons.Filled.Person,
+                unselectedIcon = Icons.Outlined.Person,
+                isSelected = isProf,
+                onClick = {
+                    HapticHelper.performClick(context)
+                    onNavigate("profile")
+                },
+                testTag = "rail_nav_profile",
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
 private fun BottomNavGlassItem(
     title: String,
     icon: ImageVector,

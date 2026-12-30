@@ -1,94 +1,53 @@
 package com.example.util
 
 import android.content.Context
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import android.view.HapticFeedbackConstants
-import android.view.View
 
 /**
- * Centralized helper for tasteful, tactile vibrations and sensory feedback across the application.
+ * Centralized sensory feedback helper.
+ * Delegates to [AudioHapticFeedbackHelper] so quizzes and flashcards get
+ * crisp harmonic sound cues paired with ultra-gentle, non-annoying vibrations.
  */
 object HapticHelper {
 
-    private fun getVibrator(context: Context): Vibrator? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vibratorManager?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-    }
-
     /**
-     * Subtle tick when tapping buttons or interactive cards.
+     * Ultra-light tick when tapping buttons or interactive cards.
      */
     fun click(context: Context) {
-        try {
-            val v = getVibrator(context) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(20L)
-            }
-        } catch (_: Exception) {}
+        AudioHapticFeedbackHelper.vibrateTick(context)
     }
 
     /**
-     * Tactile feedback when a 3D flashcard is flipped.
+     * Gentle tactile tick + subtle airy click when a flashcard flips.
      */
     fun flip(context: Context) {
-        try {
-            val v = getVibrator(context) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(25L)
-            }
-        } catch (_: Exception) {}
+        AudioHapticFeedbackHelper.playFlip(context, withHaptic = true)
     }
 
     /**
-     * Positive celebratory double-tap vibration for correct quiz answers or mastery.
+     * Bright positive harmonic chime + gentle micro-pulse for correct answers or mastery.
      */
     fun success(context: Context) {
-        try {
-            val v = getVibrator(context) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val timings = longArrayOf(0, 35, 60, 45)
-                val amplitudes = intArrayOf(0, 180, 0, 255)
-                v.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(longArrayOf(0, 35, 60, 45), -1)
-            }
-        } catch (_: Exception) {}
+        AudioHapticFeedbackHelper.playSuccess(context, withHaptic = true)
     }
 
     /**
-     * Gentle warning buzz for incorrect quiz choices.
+     * Soft muted low tone + gentle micro-pulse for incorrect choices.
      */
     fun error(context: Context) {
-        try {
-            val v = getVibrator(context) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createOneShot(70L, 160))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(70L)
-            }
-        } catch (_: Exception) {}
+        AudioHapticFeedbackHelper.playError(context, withHaptic = true)
     }
 
-    // Convenience aliases for intuitive call sites
+    /**
+     * Warm celebratory arpeggio + gentle double tick on quiz/deck completion.
+     */
+    fun reward(context: Context) {
+        AudioHapticFeedbackHelper.playReward(context, withHaptic = true)
+    }
+
+    // Convenience aliases for existing call sites
     fun performClick(context: Context) = click(context)
     fun performCardFlip(context: Context) = flip(context)
     fun performSuccess(context: Context) = success(context)
     fun performError(context: Context) = error(context)
+    fun performReward(context: Context) = reward(context)
 }
-

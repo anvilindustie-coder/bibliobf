@@ -41,6 +41,8 @@ import com.example.util.AppErrorReporter
 import com.example.util.DocumentContentExtractor
 import com.example.util.DocumentTitleResolver
 import com.example.util.HapticHelper
+import com.example.util.StudyCoverageMode
+import com.example.util.StudyPageCoverageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -56,7 +58,8 @@ fun DocumentDirectTransformSheet(
     onQuizCreated: (QuizEntity) -> Unit = {},
     onQuizCreatedWithQuestions: (QuizEntity, List<QuizQuestionEntity>) -> Unit = { _, _ -> },
     onDeckCreated: (FlashcardDeckEntity) -> Unit = {},
-    onDeckCreatedWithItems: (FlashcardDeckEntity, List<FlashcardItemEntity>) -> Unit = { _, _ -> }
+    onDeckCreatedWithItems: (FlashcardDeckEntity, List<FlashcardItemEntity>) -> Unit = { _, _ -> },
+    userId: String = "default"
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -129,11 +132,29 @@ fun DocumentDirectTransformSheet(
             val tutor = AiEducationalTutor(context)
             try {
                 val hydratedDoc = repository.ensureDocumentHydrated(doc.id) ?: doc
+                val coverageMode = if (currentTarget == DocumentGeneratorTarget.QUIZ) {
+                    StudyCoverageMode.QUIZ
+                } else {
+                    StudyCoverageMode.FLASHCARDS
+                }
+                val excludedPages = StudyPageCoverageStore.getUsedPagesOneBased(
+                    context = context,
+                    userId = userId,
+                    sourceId = hydratedDoc.id,
+                    mode = coverageMode
+                )
+                val excludedPrompts = StudyPageCoverageStore.getSeenPrompts(
+                    context = context,
+                    userId = userId,
+                    sourceId = hydratedDoc.id,
+                    mode = coverageMode
+                )
                 val extractedResult = DocumentContentExtractor.extractRealContent(
                     context = context,
                     doc = hydratedDoc,
                     preferredStartPage = preferredStartPage,
                     targetItemCount = effectiveCount,
+                    excludedPagesOneBased = excludedPages,
                     onProgress = { progress, label ->
                         generationProgress = progress.coerceIn(0.05f, 0.44f)
                         statusText = label
@@ -144,9 +165,19 @@ fun DocumentDirectTransformSheet(
                     throw IllegalStateException(err.message ?: "Contenu du document inaccessible.")
                 }
 
+                val pagesLabel = StudyPageCoverageStore.formatPagesLabel(
+                    pagesOneBased = extracted.pagesUsedOneBased,
+                    totalPages = extracted.totalPages
+                )
+                val pageHint = if (extracted.cycleReset && pagesLabel.isNotBlank()) {
+                    "$pagesLabel (nouveau cycle : privilégie des éléments inédits)"
+                } else {
+                    pagesLabel
+                }
+
                 if (currentTarget == DocumentGeneratorTarget.QUIZ) {
                     generationProgress = 0.45f
-                    statusText = "Création des questions..."
+                    statusText = if (pagesLabel.isNotBlank()) "Création ($pagesLabel)..." else "Création des questions..."
                     val (quiz, questions) = tutor.generateQuiz(
                         sourceId = hydratedDoc.id,
                         sourceType = extracted.sourceKind,
@@ -158,22 +189,38 @@ fun DocumentDirectTransformSheet(
                         questionCount = effectiveCount,
                         userDirective = userDirective,
                         segments = extracted.segments,
+                        excludedItems = excludedPrompts,
+                        coveredPagesHint = pageHint,
                         onPercentProgress = { progress, label ->
                             generationProgress = progress.coerceIn(0.45f, 0.98f)
                             statusText = label
                         }
                     )
                     repository.saveQuizWithQuestions(quiz, questions)
+                    StudyPageCoverageStore.recordCoverage(
+                        context = context,
+                        userId = userId,
+                        sourceId = hydratedDoc.id,
+                        mode = StudyCoverageMode.QUIZ,
+                        pagesUsedOneBased = extracted.pagesUsedOneBased,
+                        totalPages = extracted.totalPages,
+                        newPrompts = questions.map { it.questionText },
+                        cycleReset = extracted.cycleReset
+                    )
                     generationProgress = 1f
                     HapticHelper.performSuccess(context)
                     isGenerating = false
                     generationJob = null
-                    successMessage = "Quiz de ${questions.size} questions créé avec succès !"
+                    successMessage = if (pagesLabel.isNotBlank()) {
+                        "Quiz de ${questions.size} questions créé ($pagesLabel) !"
+                    } else {
+                        "Quiz de ${questions.size} questions créé avec succès !"
+                    }
                     onQuizCreated(quiz)
                     onQuizCreatedWithQuestions(quiz, questions)
                 } else {
                     generationProgress = 0.45f
-                    statusText = "Création des cartes..."
+                    statusText = if (pagesLabel.isNotBlank()) "Création ($pagesLabel)..." else "Création des cartes..."
                     val (deck, items) = tutor.generateFlashcards(
                         sourceId = hydratedDoc.id,
                         title = displayTitle,
@@ -184,17 +231,33 @@ fun DocumentDirectTransformSheet(
                         cardCount = effectiveCount,
                         userDirective = userDirective,
                         segments = extracted.segments,
+                        excludedItems = excludedPrompts,
+                        coveredPagesHint = pageHint,
                         onPercentProgress = { progress, label ->
                             generationProgress = progress.coerceIn(0.45f, 0.98f)
                             statusText = label
                         }
                     )
                     repository.saveDeckWithItems(deck, items)
+                    StudyPageCoverageStore.recordCoverage(
+                        context = context,
+                        userId = userId,
+                        sourceId = hydratedDoc.id,
+                        mode = StudyCoverageMode.FLASHCARDS,
+                        pagesUsedOneBased = extracted.pagesUsedOneBased,
+                        totalPages = extracted.totalPages,
+                        newPrompts = items.map { it.question },
+                        cycleReset = extracted.cycleReset
+                    )
                     generationProgress = 1f
                     HapticHelper.performSuccess(context)
                     isGenerating = false
                     generationJob = null
-                    successMessage = "Paquet de ${items.size} cartes créé avec succès !"
+                    successMessage = if (pagesLabel.isNotBlank()) {
+                        "Paquet de ${items.size} cartes créé ($pagesLabel) !"
+                    } else {
+                        "Paquet de ${items.size} cartes créé avec succès !"
+                    }
                     onDeckCreated(deck)
                     onDeckCreatedWithItems(deck, items)
                 }

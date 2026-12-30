@@ -48,6 +48,8 @@ import com.example.util.GradeMatcher
 import com.example.util.HapticHelper
 import com.example.util.NetworkHelper
 import com.example.util.PdfStorageManager
+import com.example.util.StudyCoverageMode
+import com.example.util.StudyPageCoverageStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -412,10 +414,28 @@ fun DocumentGeneratorPickerSheet(
             val tutor = AiEducationalTutor(context)
             try {
                 val hydratedDoc = repository.ensureDocumentHydrated(doc.id) ?: doc
+                val coverageMode = if (targetType == DocumentGeneratorTarget.QUIZ) {
+                    StudyCoverageMode.QUIZ
+                } else {
+                    StudyCoverageMode.FLASHCARDS
+                }
+                val excludedPages = StudyPageCoverageStore.getUsedPagesOneBased(
+                    context = context,
+                    userId = userId,
+                    sourceId = hydratedDoc.id,
+                    mode = coverageMode
+                )
+                val excludedPrompts = StudyPageCoverageStore.getSeenPrompts(
+                    context = context,
+                    userId = userId,
+                    sourceId = hydratedDoc.id,
+                    mode = coverageMode
+                )
                 val extractedResult = DocumentContentExtractor.extractRealContent(
                     context = context,
                     doc = hydratedDoc,
                     targetItemCount = effectiveItemCount,
+                    excludedPagesOneBased = excludedPages,
                     onProgress = { progress, status ->
                         generationProgress = progress.coerceIn(0.05f, 0.44f)
                         generationStatus = status
@@ -428,9 +448,19 @@ fun DocumentGeneratorPickerSheet(
                     )
                 }
 
+                val pagesLabel = StudyPageCoverageStore.formatPagesLabel(
+                    pagesOneBased = extracted.pagesUsedOneBased,
+                    totalPages = extracted.totalPages
+                )
+                val pageHint = if (extracted.cycleReset && pagesLabel.isNotBlank()) {
+                    "$pagesLabel (nouveau cycle : privilégie des éléments inédits)"
+                } else {
+                    pagesLabel
+                }
+
                 if (targetType == DocumentGeneratorTarget.QUIZ) {
                     generationProgress = 0.45f
-                    generationStatus = "Création des questions..."
+                    generationStatus = if (pagesLabel.isNotBlank()) "Création ($pagesLabel)..." else "Création des questions..."
                     val (quiz, questions) = tutor.generateQuiz(
                         sourceId = hydratedDoc.id,
                         sourceType = extracted.sourceKind,
@@ -442,12 +472,24 @@ fun DocumentGeneratorPickerSheet(
                         questionCount = effectiveItemCount,
                         userDirective = userDirective,
                         segments = extracted.segments,
+                        excludedItems = excludedPrompts,
+                        coveredPagesHint = pageHint,
                         onPercentProgress = { progress, label ->
                             generationProgress = progress.coerceIn(0.45f, 0.98f)
                             generationStatus = label
                         }
                     )
                     repository.saveQuizWithQuestions(quiz, questions)
+                    StudyPageCoverageStore.recordCoverage(
+                        context = context,
+                        userId = userId,
+                        sourceId = hydratedDoc.id,
+                        mode = StudyCoverageMode.QUIZ,
+                        pagesUsedOneBased = extracted.pagesUsedOneBased,
+                        totalPages = extracted.totalPages,
+                        newPrompts = questions.map { it.questionText },
+                        cycleReset = extracted.cycleReset
+                    )
                     generationProgress = 1f
                     HapticHelper.performSuccess(context)
                     isGenerating = false
@@ -455,7 +497,7 @@ fun DocumentGeneratorPickerSheet(
                     onQuizGenerated(quiz, questions)
                 } else {
                     generationProgress = 0.45f
-                    generationStatus = "Création des cartes..."
+                    generationStatus = if (pagesLabel.isNotBlank()) "Création ($pagesLabel)..." else "Création des cartes..."
                     val (deck, items) = tutor.generateFlashcards(
                         sourceId = hydratedDoc.id,
                         title = displayTitle,
@@ -466,12 +508,24 @@ fun DocumentGeneratorPickerSheet(
                         cardCount = effectiveItemCount,
                         userDirective = userDirective,
                         segments = extracted.segments,
+                        excludedItems = excludedPrompts,
+                        coveredPagesHint = pageHint,
                         onPercentProgress = { progress, label ->
                             generationProgress = progress.coerceIn(0.45f, 0.98f)
                             generationStatus = label
                         }
                     )
                     repository.saveDeckWithItems(deck, items)
+                    StudyPageCoverageStore.recordCoverage(
+                        context = context,
+                        userId = userId,
+                        sourceId = hydratedDoc.id,
+                        mode = StudyCoverageMode.FLASHCARDS,
+                        pagesUsedOneBased = extracted.pagesUsedOneBased,
+                        totalPages = extracted.totalPages,
+                        newPrompts = items.map { it.question },
+                        cycleReset = extracted.cycleReset
+                    )
                     generationProgress = 1f
                     HapticHelper.performSuccess(context)
                     isGenerating = false

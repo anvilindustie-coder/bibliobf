@@ -37,7 +37,13 @@ import com.example.data.model.QuizEntity
 import com.example.data.model.QuizQuestionEntity
 import com.example.data.repository.BibliobfRepository
 import com.example.ui.theme.*
+import com.example.util.DocumentStudyRegenerator
 import com.example.util.HapticHelper
+import com.example.util.StudyCoverageMode
+import com.example.util.StudyPageCoverageStore
+import com.example.util.StudyShareHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -105,13 +111,42 @@ fun LearnQuizView(
     var examDurationSeconds by remember { mutableIntStateOf(90) }
     var timeLeftSeconds by remember { mutableIntStateOf(90) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
-    var isSoundMuted by remember { mutableStateOf(com.example.util.AudioHapticFeedbackHelper.isSoundMuted) }
+    var isSoundMuted by remember { mutableStateOf(com.example.util.AudioHapticFeedbackHelper.isMuted(context)) }
+    LaunchedEffect(Unit) {
+        com.example.util.AudioHapticFeedbackHelper.ensureInitialized(context)
+    }
+
+    // Page-rotating quiz regeneration state
+    var isRegeneratingQuiz by remember { mutableStateOf(false) }
+    var regenQuizProgress by remember { mutableFloatStateOf(0f) }
+    var regenQuizStatus by remember { mutableStateOf("") }
+    var regenQuizError by remember { mutableStateOf<String?>(null) }
+    var regenQuizJob by remember { mutableStateOf<Job?>(null) }
+    var regenCoverageVersion by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            regenQuizJob?.cancel()
+        }
+    }
+
+    var srsVersion by remember { mutableIntStateOf(0) }
 
     fun finishQuizSession(finalAnswers: Map<Int, Int>) {
         val quiz = activeQuizForPlay ?: return
         val computedScore = activeQuestions.indices.count { idx ->
             finalAnswers[idx] == activeQuestions[idx].correctOptionIndex
         }
+        activeQuestions.forEachIndexed { idx, q ->
+            if (finalAnswers[idx] == q.correctOptionIndex) {
+                com.example.util.SpacedRepetitionStore.recordQuizHit(context, userId, q.questionText)
+            } else {
+                com.example.util.SpacedRepetitionStore.recordQuizMiss(
+                    context, userId, quiz.title, quiz.subject, q
+                )
+            }
+        }
+        srsVersion++
         correctScore = computedScore
         isQuizFinished = true
         com.example.util.AudioHapticFeedbackHelper.playReward(context)
@@ -141,6 +176,60 @@ fun LearnQuizView(
         elapsedSeconds = 0
         pendingQuizForModeChoice = null
         pendingQuestionsForModeChoice = emptyList()
+        regenQuizError = null
+        regenQuizStatus = ""
+        regenQuizProgress = 0f
+    }
+
+    fun triggerRegenerateNextPages(quiz: QuizEntity, currentQs: List<QuizQuestionEntity>) {
+        val docId = quiz.sourceId?.takeIf { it.isNotBlank() } ?: return
+        if (isRegeneratingQuiz) return
+        HapticHelper.performClick(context)
+        isRegeneratingQuiz = true
+        regenQuizProgress = 0.06f
+        regenQuizStatus = "Recherche d'autres pages..."
+        regenQuizError = null
+
+        regenQuizJob = coroutineScope.launch {
+            try {
+                val res = DocumentStudyRegenerator.regenerateQuizFromNextPages(
+                    context = context,
+                    repository = repository,
+                    userId = userId,
+                    sourceId = docId,
+                    fallbackGrade = quiz.gradeLevel.ifBlank { initialGrade },
+                    fallbackSubject = quiz.subject.ifBlank { "Général" },
+                    targetCount = currentQs.size.coerceIn(3, 50),
+                    currentQuestions = currentQs,
+                    onProgress = { progress, status ->
+                        regenQuizProgress = progress.coerceIn(0f, 1f)
+                        regenQuizStatus = status
+                    }
+                )
+                isRegeneratingQuiz = false
+                regenQuizJob = null
+                res.onSuccess { generated ->
+                    regenCoverageVersion++
+                    HapticHelper.performSuccess(context)
+                    val toastMsg = when {
+                        generated.cycleReset && generated.pagesLabel.isNotBlank() ->
+                            "Nouveau cycle : ${generated.pagesLabel}"
+                        generated.pagesLabel.isNotBlank() ->
+                            "Nouvelles questions (${generated.pagesLabel})"
+                        else -> "Nouvelles questions prêtes !"
+                    }
+                    Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
+                    startQuizSession(generated.quiz, generated.questions, playMode)
+                }.onFailure { err ->
+                    HapticHelper.performError(context)
+                    regenQuizError = err.message ?: "Impossible de régénérer le quiz pour le moment."
+                }
+            } catch (e: CancellationException) {
+                isRegeneratingQuiz = false
+                regenQuizJob = null
+                throw e
+            }
+        }
     }
 
     LaunchedEffect(activeQuizForPlay, isQuizFinished, playMode) {
@@ -181,8 +270,15 @@ fun LearnQuizView(
     }
 
     // Intercept Back button for open modal or active quiz
-    BackHandler(enabled = showDocGeneratorSheet || pendingQuizForModeChoice != null || activeQuizForPlay != null) {
+    BackHandler(enabled = isRegeneratingQuiz || showDocGeneratorSheet || pendingQuizForModeChoice != null || activeQuizForPlay != null) {
         when {
+            isRegeneratingQuiz -> {
+                regenQuizJob?.cancel()
+                regenQuizJob = null
+                isRegeneratingQuiz = false
+                regenQuizStatus = ""
+                regenQuizProgress = 0f
+            }
             showDocGeneratorSheet -> showDocGeneratorSheet = false
             pendingQuizForModeChoice != null -> pendingQuizForModeChoice = null
             activeQuizForPlay != null -> activeQuizForPlay = null
@@ -191,12 +287,19 @@ fun LearnQuizView(
 
     val currentActiveQuiz = activeQuizForPlay
     if (currentActiveQuiz != null && activeQuestions.isNotEmpty()) {
-        // Active Quiz Play Screen
+        // Active Quiz Play Screen (full-screen, tablet-centered)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgColor)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .background(bgColor)
+                .widthIn(max = 720.dp)
                 .padding(horizontal = 16.dp)
                 .padding(top = 12.dp, bottom = 16.dp)
         ) {
@@ -208,7 +311,7 @@ fun LearnQuizView(
                 IconButton(
                     onClick = { activeQuizForPlay = null },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9))
                 ) {
@@ -232,7 +335,7 @@ fun LearnQuizView(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${currentActiveQuiz.gradeLevel} • ${currentActiveQuiz.subject} • ${if (playMode == QuizPlayMode.EXAM) "Examen chrono" else "Entraînement"}",
+                        text = "${currentActiveQuiz.subject} • ${if (playMode == QuizPlayMode.EXAM) "Examen chrono" else "Entraînement"}",
                         style = MaterialTheme.typography.bodySmall.copy(color = secondaryTextColor),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -279,23 +382,24 @@ fun LearnQuizView(
                     }
                 }
 
-                // Sound Toggle Button
+                // Sound Toggle Button (48dp touch target, persisted)
                 IconButton(
                     onClick = {
                         isSoundMuted = !isSoundMuted
-                        com.example.util.AudioHapticFeedbackHelper.isSoundMuted = isSoundMuted
-                        HapticHelper.performClick(context)
+                        com.example.util.AudioHapticFeedbackHelper.setMuted(context, isSoundMuted)
+                        if (!isSoundMuted) HapticHelper.performClick(context)
                     },
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (isDark) Color(0xFF334155) else Color(0xFFF1F5F9))
+                        .testTag("learn_quiz_sound_toggle")
                 ) {
                     Icon(
                         imageVector = if (isSoundMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        contentDescription = "Son",
+                        contentDescription = if (isSoundMuted) "Activer le son" else "Couper le son",
                         tint = if (isSoundMuted) Color(0xFF94A3B8) else Color(0xFF0284C7),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -421,28 +525,283 @@ fun LearnQuizView(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                val missedIndexedLearn = remember(activeQuestions, userAnswersMap) {
+                                    activeQuestions.mapIndexedNotNull { idx, q ->
+                                        if (userAnswersMap[idx] != q.correctOptionIndex) idx to q else null
+                                    }
+                                }
+                                if (missedIndexedLearn.isEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xFF10B981).copy(alpha = if (isDark) 0.16f else 0.10f),
+                                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = Color(0xFF10B981),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Toutes les notions testées sont maîtrisées.",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF065F46)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xFFEF4444).copy(alpha = if (isDark) 0.14f else 0.08f),
+                                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.28f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("learn_quiz_weak_points_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(13.dp),
+                                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Lightbulb,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFFEF4444),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Points à renforcer",
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color(0xFFEF4444)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${missedIndexedLearn.size} à revoir",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = secondaryTextColor
+                                                )
+                                            }
+                                            missedIndexedLearn.take(4).forEach { (idx, q) ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFFEF4444))
+                                                    )
+                                                    Text(
+                                                        text = "Q${idx + 1} · ${com.example.ui.components.extractQuizFocusLabel(q.questionText)}",
+                                                        fontSize = 12.sp,
+                                                        color = primaryTextColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                val sourceDocId = currentActiveQuiz.sourceId?.takeIf { it.isNotBlank() }
+                                val coverageSummary = remember(sourceDocId, userId, regenCoverageVersion, isQuizFinished) {
+                                    if (sourceDocId != null) {
+                                        StudyPageCoverageStore.getCoverageSummary(
+                                            context = context,
+                                            userId = userId,
+                                            sourceId = sourceDocId,
+                                            mode = StudyCoverageMode.QUIZ
+                                        )
+                                    } else null
+                                }
+                                val coverageBadgeText = coverageSummary?.formatBadgeText()
+
+                                if (sourceDocId != null) {
+                                    if (coverageBadgeText != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (coverageSummary.allPagesCovered) {
+                                                Color(0xFF10B981).copy(alpha = 0.14f)
+                                            } else {
+                                                Color(0xFF0284C7).copy(alpha = 0.12f)
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 10.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (coverageSummary.allPagesCovered) Icons.Default.CheckCircle else Icons.Default.AutoStories,
+                                                    contentDescription = null,
+                                                    tint = if (coverageSummary.allPagesCovered) Color(0xFF10B981) else Color(0xFF0284C7),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = coverageBadgeText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (coverageSummary.allPagesCovered) Color(0xFF10B981) else Color(0xFF0284C7),
+                                                    maxLines = 2,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (isRegeneratingQuiz) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0xFF0284C7).copy(alpha = if (isDark) 0.16f else 0.08f),
+                                            border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 10.dp)
+                                                .testTag("quiz_regen_progress_card")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = Color(0xFF0284C7)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = regenQuizStatus.ifBlank { "Préparation d'autres pages..." },
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = primaryTextColor,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "${(regenQuizProgress * 100).toInt().coerceIn(0, 100)}%",
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF0284C7)
+                                                    )
+                                                }
+                                                LinearProgressIndicator(
+                                                    progress = { regenQuizProgress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(3.dp)),
+                                                    color = Color(0xFF0284C7),
+                                                    trackColor = borderColorDefault
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        if (!regenQuizError.isNullOrBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = Color(0xFFEF4444).copy(alpha = 0.12f),
+                                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.35f)),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = regenQuizError.orEmpty(),
+                                                    fontSize = 12.sp,
+                                                    color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
+                                                    modifier = Modifier.padding(10.dp)
+                                                )
+                                            }
+                                        }
+
+                                        val regenLabel = if (coverageSummary?.allPagesCovered == true) {
+                                            "Nouveau cycle de questions"
+                                        } else {
+                                            "Nouvelles questions (autres pages)"
+                                        }
+                                        Button(
+                                            onClick = { triggerRegenerateNextPages(currentActiveQuiz, activeQuestions) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 10.dp)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("quiz_regenerate_next_pages_button")
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = regenLabel,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Button(
+                                    OutlinedButton(
                                         onClick = {
                                             HapticHelper.performClick(context)
                                             startQuizSession(currentActiveQuiz, activeQuestions, playMode)
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                        enabled = !isRegeneratingQuiz,
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
+                                            .testTag("quiz_restart_same_button")
                                     ) {
                                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             "Recommencer",
-                                            fontWeight = FontWeight.Bold,
+                                            color = primaryTextColor,
+                                            fontWeight = FontWeight.SemiBold,
                                             fontSize = 13.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -454,6 +813,7 @@ fun LearnQuizView(
                                             HapticHelper.performClick(context)
                                             activeQuizForPlay = null
                                         },
+                                        enabled = !isRegeneratingQuiz,
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
@@ -466,6 +826,34 @@ fun LearnQuizView(
                                             fontSize = 13.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    OutlinedIconButton(
+                                        onClick = {
+                                            HapticHelper.performClick(context)
+                                            StudyShareHelper.shareQuizScore(
+                                                context = context,
+                                                quizTitle = currentActiveQuiz.title,
+                                                scoreOn20Text = formattedNote,
+                                                mentionText = mentionText,
+                                                correctCount = correctScore,
+                                                totalQuestions = totalQ,
+                                                gradeLevel = currentActiveQuiz.gradeLevel
+                                            )
+                                        },
+                                        enabled = !isRegeneratingQuiz,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, borderColorDefault),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("quiz_share_score_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = "Partager mon score",
+                                            tint = primaryTextColor,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
@@ -874,6 +1262,7 @@ fun LearnQuizView(
                 }
             }
         }
+        }
     } else {
         // Quiz Catalog List Screen
         Column(
@@ -1054,6 +1443,95 @@ fun LearnQuizView(
                     }
                 }
 
+                // Spaced-repetition error review card (J+1 -> J+3 -> J+7)
+                item {
+                    val srsAll = remember(userId, srsVersion, activeQuizForPlay) {
+                        com.example.util.SpacedRepetitionStore.loadQuizEntries(context, userId)
+                    }
+                    val srsDue = remember(srsAll) {
+                        val now = System.currentTimeMillis()
+                        srsAll.filter { it.nextReviewAt <= now }
+                    }
+                    if (srsAll.isNotEmpty()) {
+                        val isDue = srsDue.isNotEmpty()
+                        val accent = if (isDue) Color(0xFFF59E0B) else Color(0xFF0284C7)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = accent.copy(alpha = if (isDark) 0.16f else 0.10f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("srs_quiz_review_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Replay,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isDue) {
+                                            "${srsDue.size} erreur${if (srsDue.size > 1) "s" else ""} à revoir aujourd'hui"
+                                        } else {
+                                            "Révision espacée (${srsAll.size})"
+                                        },
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = primaryTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isDue) "Rappel J+1 / J+3 / J+7 pour ancrer tes acquis"
+                                        else "Prochaine révision programmée (tu peux anticiper)",
+                                        fontSize = 11.5.sp,
+                                        color = secondaryTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val session = com.example.util.SpacedRepetitionStore.buildQuizReviewSession(
+                                            context = context,
+                                            userId = userId,
+                                            gradeLevel = initialGrade,
+                                            includeUpcoming = true
+                                        )
+                                        if (session != null) {
+                                            HapticHelper.performClick(context)
+                                            startQuizSession(session.first, session.second, QuizPlayMode.TRAINING)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Réviser", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Filter chips (Matières uniquement, plus de restriction de classe)
                 item {
                     LazyRow(
@@ -1228,7 +1706,7 @@ fun LearnQuizView(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "${quiz.gradeLevel} • ${quiz.subject} • ${quiz.totalQuestions} questions",
+                                        text = "${quiz.subject} • ${quiz.totalQuestions} questions",
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             color = secondaryTextColor,
                                             fontSize = 12.sp

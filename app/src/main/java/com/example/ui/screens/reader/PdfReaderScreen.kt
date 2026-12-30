@@ -128,6 +128,8 @@ fun PdfReaderScreen(
     val currentUser by (authRepository?.getCurrentUserFlow() ?: kotlinx.coroutines.flow.flowOf(null))
         .collectAsStateWithLifecycle(initialValue = null)
     val userId = currentUser?.id ?: "student_mohamed_1"
+    val privateUserId = currentUser?.id?.takeIf { it.isNotBlank() }
+        ?: if (authRepository == null) "local" else null
 
     // Documents scannés (images) -> visionneuse d'images dédiée
     val isScannedDoc = remember(document) {
@@ -207,6 +209,21 @@ fun PdfReaderScreen(
     var isFlashcardRevealed by remember { mutableStateOf(false) }
     var showDirectTransformSheet by remember { mutableStateOf(false) }
     var directTransformTarget by remember { mutableStateOf(DocumentGeneratorTarget.QUIZ) }
+
+    // Private per-user reader preferences & annotations (NEVER synced to other users)
+    var isWarmNightMode by remember {
+        mutableStateOf(com.example.util.ReaderPrivateStore.isWarmNightMode(context))
+    }
+    var privateAnnotations by remember(privateUserId, docId) {
+        mutableStateOf(
+            if (privateUserId != null) {
+                com.example.util.ReaderPrivateStore.getAllAnnotations(context, privateUserId, docId)
+            } else {
+                emptyMap()
+            }
+        )
+    }
+    var showNotesSheetForPage by remember { mutableStateOf<Int?>(null) }
 
     fun launchExternalChooser(file: File) {
         ExternalPdfLauncher.launchChooser(context, file, document?.title, document)
@@ -406,12 +423,36 @@ fun PdfReaderScreen(
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (initialPage - 1).coerceAtLeast(0)
     )
+    var hasRestoredPosition by remember(docId, privateUserId) { mutableStateOf(false) }
 
-    // Assurer le saut vers initialPage lorsque le moteur est prêt
-    LaunchedEffect(readyState) {
-        if (readyState != null && initialPage > 1) {
-            val targetIdx = (initialPage - 1).coerceIn(0, readyState.pageCount - 1)
+    // Restore exact saved page & scroll offset (or explicit initialPage > 1) BEFORE recording new progress
+    LaunchedEffect(readyState, privateUserId) {
+        val ready = readyState ?: return@LaunchedEffect
+        val effectiveUid = privateUserId ?: return@LaunchedEffect
+        if (hasRestoredPosition) return@LaunchedEffect
+        if (initialPage > 1) {
+            val targetIdx = (initialPage - 1).coerceIn(0, ready.pageCount - 1)
             listState.scrollToItem(targetIdx)
+            hasRestoredPosition = true
+        } else {
+            val saved = com.example.util.ReaderPrivateStore.getPosition(context, effectiveUid, docId)
+            if (saved != null && (saved.pageIndex > 0 || saved.scrollOffsetPx > 0)) {
+                val safeIdx = saved.pageIndex.coerceIn(0, ready.pageCount - 1)
+                listState.scrollToItem(safeIdx, saved.scrollOffsetPx.coerceAtLeast(0))
+                hasRestoredPosition = true
+                if (safeIdx > 0) {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Repris à la page ${safeIdx + 1}",
+                        actionLabel = "Page 1",
+                        duration = SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        listState.animateScrollToItem(0)
+                    }
+                }
+            } else {
+                hasRestoredPosition = true
+            }
         }
     }
 
@@ -433,10 +474,44 @@ fun PdfReaderScreen(
         }
     }
 
-    // Enregistrement automatique de la progression de lecture
-    LaunchedEffect(document?.id, totalPages, userId) {
+    // Persist exact position privately after scroll settles (avoids 60Hz SharedPreferences writes) and immediately on exit
+    LaunchedEffect(docId, privateUserId, hasRestoredPosition, totalPages) {
+        val effectiveUid = privateUserId ?: return@LaunchedEffect
+        if (!hasRestoredPosition || totalPages <= 0) return@LaunchedEffect
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collectLatest { (idx, offset) ->
+            delay(350L)
+            com.example.util.ReaderPrivateStore.savePosition(
+                context = context,
+                userId = effectiveUid,
+                docId = docId,
+                pageIndex = idx.coerceIn(0, totalPages - 1),
+                scrollOffsetPx = offset
+            )
+        }
+    }
+
+    DisposableEffect(docId, privateUserId, totalPages) {
+        onDispose {
+            val effectiveUid = privateUserId
+            if (effectiveUid != null && hasRestoredPosition && totalPages > 0) {
+                com.example.util.ReaderPrivateStore.savePosition(
+                    context = context,
+                    userId = effectiveUid,
+                    docId = docId,
+                    pageIndex = listState.firstVisibleItemIndex.coerceIn(0, totalPages - 1),
+                    scrollOffsetPx = listState.firstVisibleItemScrollOffset
+                )
+            }
+        }
+    }
+
+    // Enregistrement automatique de la progression de lecture (après restauration uniquement)
+    LaunchedEffect(document?.id, totalPages, userId, hasRestoredPosition) {
         val doc = document ?: return@LaunchedEffect
-        if (totalPages <= 0) return@LaunchedEffect
+        if (totalPages <= 0 || !hasRestoredPosition) return@LaunchedEffect
+        delay(800L)
         repository.recordReadingSession(
             userId = userId,
             docId = doc.id,
@@ -456,7 +531,26 @@ fun PdfReaderScreen(
         }
     }
 
-    val readerBgColor = if (isDark) Color(0xFF0B1120) else Color(0xFFE2E8F0)
+    val readerBgColor = when {
+        isWarmNightMode -> Color(0xFF1F1812)
+        isDark -> Color(0xFF0B1120)
+        else -> Color(0xFFE2E8F0)
+    }
+    val warmColorFilter = remember(isWarmNightMode) {
+        if (!isWarmNightMode) null
+        else {
+            androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                androidx.compose.ui.graphics.ColorMatrix(
+                    floatArrayOf(
+                        0.93f, 0f, 0f, 0f, 10f,
+                        0f, 0.84f, 0f, 0f, 4f,
+                        0f, 0f, 0.68f, 0f, -6f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -715,6 +809,11 @@ fun PdfReaderScreen(
                                 val bitmap = renderedBitmaps[pageIndex]
                                     ?: renderer.getCachedBitmap(pageIndex)
 
+                                val pageAnn = privateAnnotations[pageIndex]
+                                val hasHighlight = pageAnn != null &&
+                                    pageAnn.highlight != com.example.util.ReaderPrivateStore.HighlightColor.NONE
+                                val notesCount = pageAnn?.notes?.size ?: 0
+
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -722,7 +821,9 @@ fun PdfReaderScreen(
                                         .aspectRatio(aspectRatio),
                                     shape = RoundedCornerShape(10.dp),
                                     elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-                                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isWarmNightMode) Color(0xFFF3E5CF) else Color.White
+                                    )
                                 ) {
                                     Box(modifier = Modifier.fillMaxSize()) {
                                         if (bitmap != null && !bitmap.isRecycled) {
@@ -730,7 +831,8 @@ fun PdfReaderScreen(
                                                 bitmap = bitmap.asImageBitmap(),
                                                 contentDescription = "Page ${pageIndex + 1} sur $pageCount",
                                                 modifier = Modifier.fillMaxSize(),
-                                                contentScale = ContentScale.Fit
+                                                contentScale = ContentScale.Fit,
+                                                colorFilter = warmColorFilter
                                             )
                                         } else {
                                             Column(
@@ -750,6 +852,57 @@ fun PdfReaderScreen(
                                                     fontSize = 12.sp,
                                                     color = Color(0xFF64748B)
                                                 )
+                                            }
+                                        }
+
+                                        // Private highlight strip along the left edge (strictly local to this user)
+                                        if (hasHighlight && pageAnn != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .fillMaxHeight()
+                                                    .width(6.dp)
+                                                    .background(pageAnn.highlight.color.copy(alpha = 0.92f))
+                                            )
+                                        }
+
+                                        // Private note/highlight pill badge on top-left
+                                        if (hasHighlight || notesCount > 0) {
+                                            val badgeAccent = if (hasHighlight && pageAnn != null) {
+                                                pageAnn.highlight.color
+                                            } else {
+                                                Color(0xFF38BDF8)
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color(0xCC0F172A),
+                                                border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.7f)),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(8.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { showNotesSheetForPage = pageIndex }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Bookmark,
+                                                        contentDescription = "Note privée sur cette page",
+                                                        tint = badgeAccent,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    if (notesCount > 0) {
+                                                        Text(
+                                                            text = "$notesCount note${if (notesCount > 1) "s" else ""}",
+                                                            color = Color.White,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -971,7 +1124,7 @@ fun PdfReaderScreen(
                         }
                     }
 
-                    // Petit bouton tout-en-un pour le(s) corrigé(s)
+                    // Petit bouton tout-en-un pour le(s) corrigé(s), ou redirection vers l'IA pour les sujets sans corrigé
                     if (corrections.isNotEmpty()) {
                         ReaderCorrectionAllInOneButton(
                             corrections = corrections,
@@ -984,7 +1137,26 @@ fun PdfReaderScreen(
                             onSelectCorrection = { idx ->
                                 activeCorrectionIndex = idx.coerceIn(0, corrections.lastIndex)
                             },
+                            onRequestAiCorrection = document?.let { doc ->
+                                {
+                                    onOpenAiAssistant(
+                                        doc.id,
+                                        com.example.util.AiCorrectionPromptHelper.buildFullCorrectionPrompt(doc)
+                                    )
+                                }
+                            },
                             modifier = Modifier.padding(end = 4.dp)
+                        )
+                    } else if (document != null && com.example.util.OfflinePackBuilder.isPracticeOrExamDoc(document!!)) {
+                        val docRef = document!!
+                        ReaderAiCorrectionButton(
+                            onClick = {
+                                onOpenAiAssistant(
+                                    docRef.id,
+                                    com.example.util.AiCorrectionPromptHelper.buildFullCorrectionPrompt(docRef)
+                                )
+                            },
+                            modifier = Modifier.padding(end = 2.dp)
                         )
                     }
 
@@ -1163,6 +1335,45 @@ fun PdfReaderScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+
+                    VerticalDivider(
+                        modifier = Modifier.height(22.dp),
+                        color = Color.White.copy(alpha = 0.18f)
+                    )
+
+                    // Private Notes & Highlight button for current page
+                    val curPageHasAnnotation = privateAnnotations[currentPageIndex]?.hasContent == true
+                    IconButton(
+                        onClick = { showNotesSheetForPage = currentPageIndex },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_reader_private_notes")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmark,
+                            contentDescription = "Notes et surlignage privés",
+                            tint = if (curPageHasAnnotation) Color(0xFFFACC15) else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Warm Night Mode toggle
+                    IconButton(
+                        onClick = {
+                            isWarmNightMode = !isWarmNightMode
+                            com.example.util.ReaderPrivateStore.setWarmNightMode(context, isWarmNightMode)
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_reader_warm_mode")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WbSunny,
+                            contentDescription = if (isWarmNightMode) "Désactiver le confort chaud" else "Activer le confort chaud",
+                            tint = if (isWarmNightMode) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1288,22 +1499,23 @@ fun PdfReaderScreen(
         if (currentQuiz != null && activeQuestions.isNotEmpty()) {
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = { activeQuiz = null },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
             ) {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxWidth(0.95f)
-                        .wrapContentHeight(),
-                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.surface
                 ) {
-                    com.example.ui.components.InteractiveQuizView(
+                    com.example.ui.screens.learn.DocumentQuizSessionContent(
                         quiz = currentQuiz,
                         questions = activeQuestions,
-                        onQuizCompleted = { score, total ->
-                            coroutineScope.launch {
-                                repository.recordQuizAttempt(userId, currentQuiz.id, score, total)
-                            }
+                        repository = repository,
+                        userId = userId,
+                        onQuizUpdated = { newQuiz, newQuestions ->
+                            activeQuiz = newQuiz
+                            activeQuestions = newQuestions
                         },
                         onClose = { activeQuiz = null }
                     )
@@ -1315,49 +1527,27 @@ fun PdfReaderScreen(
         if (currentFlashcardDeck != null && activeFlashcardItems.isNotEmpty()) {
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = { activeFlashcardDeck = null },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.surface
                 ) {
-                    FlashcardStudySessionView(
+                    com.example.ui.screens.learn.DocumentFlashcardSessionContent(
                         deck = currentFlashcardDeck,
                         cards = activeFlashcardItems,
-                        currentIndex = flashcardIndex.coerceIn(0, activeFlashcardItems.lastIndex),
-                        isAnswerRevealed = isFlashcardRevealed,
-                        onToggleAnswer = {
-                            HapticHelper.performClick(context)
-                            isFlashcardRevealed = !isFlashcardRevealed
+                        repository = repository,
+                        userId = userId,
+                        onDeckUpdated = { newDeck, newItems ->
+                            activeFlashcardDeck = newDeck
+                            activeFlashcardItems = newItems
+                            flashcardIndex = 0
+                            isFlashcardRevealed = false
                         },
-                        onPrevCard = {
-                            if (flashcardIndex > 0) {
-                                HapticHelper.performClick(context)
-                                flashcardIndex--
-                                isFlashcardRevealed = false
-                            }
-                        },
-                        onNextCard = {
-                            if (flashcardIndex + 1 < activeFlashcardItems.size) {
-                                HapticHelper.performClick(context)
-                                flashcardIndex++
-                                isFlashcardRevealed = false
-                            }
-                        },
-                        onMarkMastery = { isMastered ->
-                            HapticHelper.performClick(context)
-                            val card = activeFlashcardItems.getOrNull(flashcardIndex)
-                            if (card != null) {
-                                coroutineScope.launch {
-                                    repository.updateFlashcardMastery(userId, currentFlashcardDeck.id, card.id, isMastered)
-                                }
-                            }
-                            if (flashcardIndex + 1 < activeFlashcardItems.size) {
-                                flashcardIndex++
-                                isFlashcardRevealed = false
-                            }
-                        },
-                        onBackToCatalog = { activeFlashcardDeck = null },
+                        onClose = { activeFlashcardDeck = null },
                         backButtonLabel = "Fermer"
                     )
                 }
@@ -1373,6 +1563,7 @@ fun PdfReaderScreen(
                 initialTarget = directTransformTarget,
                 preferredStartPage = currentPageIndex,
                 repository = repository,
+                userId = userId,
                 onDismiss = { showDirectTransformSheet = false },
                 onQuizCreatedWithQuestions = { quiz, questions ->
                     showDirectTransformSheet = false
@@ -1394,6 +1585,53 @@ fun PdfReaderScreen(
                         }
                     }
                 }
+            )
+        }
+
+        // -----------------------------------------------------------------
+        // 8. NOTES & SURLIGNAGE PRIVÉS PAR PAGE
+        // -----------------------------------------------------------------
+        val notesPage = showNotesSheetForPage
+        val effectiveNotesUid = privateUserId
+        if (notesPage != null && effectiveNotesUid != null && totalPages > 0) {
+            val safeNotesPage = notesPage.coerceIn(0, totalPages - 1)
+            ReaderPrivateNotesBottomSheet(
+                pageIndex = safeNotesPage,
+                totalPages = totalPages,
+                allAnnotations = privateAnnotations,
+                onSelectHighlight = { color ->
+                    privateAnnotations = com.example.util.ReaderPrivateStore.setPageHighlight(
+                        context = context,
+                        userId = effectiveNotesUid,
+                        docId = docId,
+                        pageIndex = safeNotesPage,
+                        highlight = color
+                    )
+                },
+                onAddNote = { text ->
+                    privateAnnotations = com.example.util.ReaderPrivateStore.addPageNote(
+                        context = context,
+                        userId = effectiveNotesUid,
+                        docId = docId,
+                        pageIndex = safeNotesPage,
+                        noteText = text
+                    )
+                },
+                onDeleteNote = { noteId ->
+                    privateAnnotations = com.example.util.ReaderPrivateStore.deletePageNote(
+                        context = context,
+                        userId = effectiveNotesUid,
+                        docId = docId,
+                        pageIndex = safeNotesPage,
+                        noteId = noteId
+                    )
+                },
+                onJumpToPage = { pIdx ->
+                    coroutineScope.launch {
+                        listState.animateScrollToItem(pIdx.coerceIn(0, totalPages - 1))
+                    }
+                },
+                onDismiss = { showNotesSheetForPage = null }
             )
         }
     }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -47,7 +49,10 @@ import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.*
 import com.example.util.DocumentExportHelper
 import com.example.util.GradeMatcher
+import com.example.util.AdaptiveOfflinePack
 import com.example.util.NetworkHelper
+import com.example.util.OfflinePackBuilder
+import com.example.util.OfflineStorageHelper
 import com.example.util.PdfStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -813,12 +818,48 @@ fun LibraryScreen(
                 }
 
                 "downloads" -> {
-                    // Downloads (Offline)
+                    // Downloads (Offline) + Adaptive Offline Packs when online
                     val activeDownloads = downloadStates.filter { it.value !is DownloadStatus.Idle && it.value !is DownloadStatus.Completed }
+                    val downloadedIdSet = remember(downloadedDocs) {
+                        buildSet {
+                            downloadedDocs.forEach { d ->
+                                add(d.id)
+                                add(d.id.removePrefix("doc_"))
+                            }
+                        }
+                    }
+                    val adaptivePacks = remember(allDocs, downloadedIdSet, userGrade, userSeries, isOnline) {
+                        if (!isOnline) {
+                            emptyList()
+                        } else {
+                            OfflinePackBuilder.buildPacks(
+                                allDocs = allDocs,
+                                downloadedDocIds = downloadedIdSet,
+                                userGrade = userGrade,
+                                userSeries = userSeries
+                            )
+                        }
+                    }
+                    var wifiOnlyPacks by remember { mutableStateOf(OfflineStorageHelper.isWifiOnlyPacks(context)) }
+                    var storageVersion by remember { mutableIntStateOf(0) }
+                    val storageStats by produceState(
+                        initialValue = 0L to 0L,
+                        storageVersion,
+                        downloadedIdSet,
+                        activeDownloads.size
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            val total = OfflineStorageHelper.computeTotalOfflineBytes(context)
+                            val temp = OfflineStorageHelper.computeTemporaryCacheBytes(context, downloadedIdSet)
+                            total to temp
+                        }
+                    }
+                    val totalOfflineBytes = storageStats.first
+                    val tempCacheBytes = storageStats.second
 
-                    if ((isDownloadedLoading || isDownloadsFilteredLoading) && downloadedDocsFiltered.isEmpty() && activeDownloads.isEmpty()) {
+                    if ((isDownloadedLoading || isDownloadsFilteredLoading) && downloadedDocsFiltered.isEmpty() && activeDownloads.isEmpty() && adaptivePacks.isEmpty()) {
                         SkeletonLibraryGrid(isDark = isDark)
-                    } else if (downloadedDocsFiltered.isEmpty() && activeDownloads.isEmpty()) {
+                    } else if (downloadedDocsFiltered.isEmpty() && activeDownloads.isEmpty() && adaptivePacks.isEmpty() && totalOfflineBytes == 0L) {
                         EmptyStateView(
                             icon = Icons.Filled.CloudDownload,
                             title = AppStrings.t("library_empty_downloads"),
@@ -832,6 +873,216 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            // Adaptive Offline Packs section (online only)
+                            if (isOnline && adaptivePacks.isNotEmpty()) {
+                                item(span = { GridItemSpan(2) }) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.OfflineBolt,
+                                                    contentDescription = null,
+                                                    tint = SlateBluePrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "Packs hors-ligne",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    color = MaterialTheme.colorScheme.onBackground
+                                                )
+                                            }
+                                            Text(
+                                                text = "Selon ton programme",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            lazyRowItems(adaptivePacks, key = { it.id }) { pack ->
+                                                AdaptiveOfflinePackCard(
+                                                    pack = pack,
+                                                    isDark = isDark,
+                                                    onDownloadPack = {
+                                                        if (wifiOnlyPacks && !OfflineStorageHelper.isOnWifi(context)) {
+                                                            coroutineScope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    "Connecte-toi en Wi-Fi ou désactive « Wi-Fi uniquement »."
+                                                                )
+                                                            }
+                                                            return@AdaptiveOfflinePackCard
+                                                        }
+                                                        pack.docsToDownload.forEach { doc ->
+                                                            AppDownloadManager.startDownload(context, userId, doc)
+                                                        }
+                                                        storageVersion++
+                                                        val count = pack.docsToDownload.size
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                "$count document${if (count > 1) "s" else ""} ajouté${if (count > 1) "s" else ""} aux téléchargements."
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Offline storage hygiene & Wi-Fi-only pack control
+                            item(span = { GridItemSpan(2) }) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("offline_storage_card"),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isDark) DarkGlassSurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Storage,
+                                                    contentDescription = null,
+                                                    tint = SlateBluePrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Column {
+                                                    Text(
+                                                        text = "Stockage hors-ligne",
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = buildString {
+                                                            append(OfflineStorageHelper.formatBytes(totalOfflineBytes))
+                                                            append(" utilisés")
+                                                            if (tempCacheBytes > 0L) {
+                                                                append(" · ")
+                                                                append(OfflineStorageHelper.formatBytes(tempCacheBytes))
+                                                                append(" en cache")
+                                                            }
+                                                        },
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    coroutineScope.launch {
+                                                        val freed = withContext(Dispatchers.IO) {
+                                                            OfflineStorageHelper.clearTemporaryCache(context, downloadedIdSet)
+                                                        }
+                                                        storageVersion++
+                                                        snackbarHostState.showSnackbar(
+                                                            if (freed > 0L) {
+                                                                "${OfflineStorageHelper.formatBytes(freed)} libérés (documents enregistrés conservés)."
+                                                            } else {
+                                                                "Aucun cache temporaire à nettoyer."
+                                                            }
+                                                        )
+                                                    }
+                                                },
+                                                enabled = tempCacheBytes > 0L && !isDownloadedLoading,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("btn_clean_temp_cache")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteSweep,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Nettoyer",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Wifi,
+                                                    contentDescription = null,
+                                                    tint = if (wifiOnlyPacks) SlateBluePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Column {
+                                                    Text(
+                                                        text = "Packs en Wi-Fi uniquement",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = "Protège ton forfait mobile",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Switch(
+                                                checked = wifiOnlyPacks,
+                                                onCheckedChange = { checked ->
+                                                    wifiOnlyPacks = checked
+                                                    OfflineStorageHelper.setWifiOnlyPacks(context, checked)
+                                                },
+                                                modifier = Modifier.testTag("switch_wifi_only_packs")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             // Active downloads section
                             if (activeDownloads.isNotEmpty()) {
                                 item(span = { GridItemSpan(2) }) {
@@ -941,14 +1192,45 @@ fun LibraryScreen(
                                         ) {
                                             Icon(Icons.Filled.OfflinePin, contentDescription = null, tint = SlateBluePrimary)
                                             Spacer(modifier = Modifier.width(10.dp))
-                                            Text(
-                                                text = "Documents enregistrés hors ligne",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SlateBluePrimary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Column {
+                                                val totalGradePractice = remember(allDocs, userGrade, userSeries) {
+                                                    allDocs.count {
+                                                        !it.isHidden &&
+                                                            OfflinePackBuilder.isPracticeOrExamDoc(it) &&
+                                                            GradeMatcher.isGradeStrictlyMatching(it, userGrade, userSeries)
+                                                    }
+                                                }
+                                                val savedGradePractice = remember(downloadedDocs, userGrade, userSeries) {
+                                                    downloadedDocs.count {
+                                                        OfflinePackBuilder.isPracticeOrExamDoc(it) &&
+                                                            GradeMatcher.isGradeStrictlyMatching(it, userGrade, userSeries)
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "Documents enregistrés hors ligne",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SlateBluePrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val readinessText = if (totalGradePractice > 0 && isOnline) {
+                                                    "$savedGradePractice/$totalGradePractice sujets prêts hors-ligne"
+                                                } else if (downloadedDocs.isNotEmpty()) {
+                                                    "${downloadedDocs.size} document${if (downloadedDocs.size > 1) "s" else ""} prêt${if (downloadedDocs.size > 1) "s" else ""} sans Internet"
+                                                } else {
+                                                    null
+                                                }
+                                                if (readinessText != null) {
+                                                    Text(
+                                                        text = readinessText,
+                                                        fontSize = 10.5.sp,
+                                                        color = SlateBluePrimary.copy(alpha = 0.85f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
 
                                         if (!isSelectionMode && downloadedDocs.isNotEmpty()) {
@@ -1150,3 +1432,113 @@ fun LibraryScreen(
         )
     }
 }
+
+@Composable
+private fun AdaptiveOfflinePackCard(
+    pack: AdaptiveOfflinePack,
+    isDark: Boolean,
+    onDownloadPack: () -> Unit
+) {
+    val containerColor = if (pack.isPriority) {
+        if (isDark) SlateBluePrimary.copy(alpha = 0.2f) else SlateBlueContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.55f else 0.7f)
+    }
+    val borderColor = if (pack.isPriority) {
+        SlateBluePrimary.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    }
+
+    Card(
+        modifier = Modifier
+            .width(220.dp)
+            .testTag("offline_pack_card_${pack.id}"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = pack.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (pack.isPriority) SlateBluePrimary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = pack.subtitle,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (pack.newDocsCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF10B981).copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "+${pack.newDocsCount}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = pack.estimatedSizeLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                FilledTonalButton(
+                    onClick = onDownloadPack,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_download_pack_${pack.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Tout (${pack.docsToDownload.size})",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+

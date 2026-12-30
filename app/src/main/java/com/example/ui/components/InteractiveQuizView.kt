@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
@@ -27,6 +29,9 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,7 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.QuizEntity
 import com.example.data.model.QuizQuestionEntity
+import com.example.util.AudioHapticFeedbackHelper
 import com.example.util.HapticHelper
+import com.example.util.StudyShareHelper
 
 private enum class QuizReviewFilter { ALL, WRONG, RIGHT }
 
@@ -56,7 +63,15 @@ fun InteractiveQuizView(
     questions: List<QuizQuestionEntity>,
     onQuizCompleted: (score: Int, total: Int) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRegenerateNextPages: (() -> Unit)? = null,
+    isRegenerating: Boolean = false,
+    regenerateLabel: String? = null,
+    coverageInfo: String? = null,
+    regenerateProgress: Float = 0f,
+    regenerateStatus: String? = null,
+    regenerateError: String? = null,
+    userId: String = ""
 ) {
     val context = LocalContext.current
     // Match the app's actual active theme instead of the device system theme
@@ -111,10 +126,20 @@ fun InteractiveQuizView(
     var bestStreak by remember(activeDeck) { mutableIntStateOf(0) }
     var isFinished by remember(activeDeck) { mutableStateOf(false) }
     var reviewFilter by remember(activeDeck) { mutableStateOf(QuizReviewFilter.ALL) }
+    var isSoundMuted by remember { mutableStateOf(AudioHapticFeedbackHelper.isMuted(context)) }
 
     val scrollState = rememberScrollState()
+    LaunchedEffect(Unit) {
+        AudioHapticFeedbackHelper.ensureInitialized(context)
+    }
     LaunchedEffect(isFinished, currentIndex) {
         scrollState.scrollTo(0)
+    }
+    LaunchedEffect(hasAnswered) {
+        if (hasAnswered) {
+            kotlinx.coroutines.delay(140L)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
     }
 
     val safeIndex = currentIndex.coerceIn(0, activeDeck.lastIndex)
@@ -125,61 +150,85 @@ fun InteractiveQuizView(
         }
     }
 
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 660.dp)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            if (!isFinished) {
-                // Header: Quiz title + close button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) {
-                        Text(
-                            text = quiz.title.ifBlank { "Quiz de révision" },
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    IconButton(
-                        onClick = {
-                            HapticHelper.performClick(context)
-                            onClose()
-                        },
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp)
+            ) {
+                if (!isFinished) {
+                    // FIXED TOP HEADER
+                    Column(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("quiz_close_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fermer le quiz",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                modifier = Modifier.weight(1f, fill = false)
+                            ) {
+                                Text(
+                                    text = quiz.title.ifBlank { "Quiz de révision" },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        isSoundMuted = !isSoundMuted
+                                        AudioHapticFeedbackHelper.setMuted(context, isSoundMuted)
+                                        if (!isSoundMuted) HapticHelper.performClick(context)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("quiz_sound_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSoundMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                        contentDescription = if (isSoundMuted) "Activer le son" else "Couper le son",
+                                        tint = if (isSoundMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        HapticHelper.performClick(context)
+                                        onClose()
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("quiz_close_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Fermer le quiz",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
                 // Live progress stats row (Question counter, score, streak)
                 Row(
@@ -277,8 +326,17 @@ fun InteractiveQuizView(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                } // end fixed top header
 
+                // SCROLLABLE MIDDLE CONTENT (Options + explanation never push buttons off-screen)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                ) {
                 // Question Statement Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -454,64 +512,91 @@ fun InteractiveQuizView(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+                } // end scrollable middle area
 
-                if (!hasAnswered) {
-                    Button(
-                        onClick = {
-                            val chosen = selectedOptionIndex
-                            if (chosen != null) {
-                                hasAnswered = true
-                                answersByIndex = answersByIndex + (safeIndex to chosen)
-                                val isCorrect = chosen == currentQuestion.correctOptionIndex
-                                if (isCorrect) {
-                                    currentStreak++
-                                    if (currentStreak > bestStreak) bestStreak = currentStreak
-                                    HapticHelper.performSuccess(context)
-                                } else {
-                                    currentStreak = 0
-                                    HapticHelper.performError(context)
-                                }
-                            }
-                        },
-                        enabled = selectedOptionIndex != null,
+                // PINNED BOTTOM ACTION BAR (always visible regardless of explanation height)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp
+                ) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("quiz_validate_button"),
-                        shape = RoundedCornerShape(14.dp)
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
                     ) {
-                        Text(
-                            text = "Valider ma réponse",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            HapticHelper.performClick(context)
-                            if (safeIndex + 1 < activeDeck.size) {
-                                currentIndex = safeIndex + 1
-                            } else {
-                                isFinished = true
-                                val finalScore = activeDeck.indices.count { idx ->
-                                    answersByIndex[idx] == activeDeck[idx].correctOptionIndex
-                                }
-                                onQuizCompleted(finalScore, activeDeck.size)
+                        if (!hasAnswered) {
+                            Button(
+                                onClick = {
+                                    val chosen = selectedOptionIndex
+                                    if (chosen != null) {
+                                        hasAnswered = true
+                                        answersByIndex = answersByIndex + (safeIndex to chosen)
+                                        val isCorrect = chosen == currentQuestion.correctOptionIndex
+                                        if (userId.isNotBlank()) {
+                                            if (isCorrect) {
+                                                com.example.util.SpacedRepetitionStore.recordQuizHit(
+                                                    context, userId, currentQuestion.questionText
+                                                )
+                                            } else {
+                                                com.example.util.SpacedRepetitionStore.recordQuizMiss(
+                                                    context, userId, quiz.title, quiz.subject, currentQuestion
+                                                )
+                                            }
+                                        }
+                                        if (isCorrect) {
+                                            currentStreak++
+                                            if (currentStreak > bestStreak) bestStreak = currentStreak
+                                            HapticHelper.performSuccess(context)
+                                        } else {
+                                            currentStreak = 0
+                                            HapticHelper.performError(context)
+                                        }
+                                    }
+                                },
+                                enabled = selectedOptionIndex != null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .testTag("quiz_validate_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = "Valider ma réponse",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("quiz_next_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(
-                            text = if (safeIndex + 1 < activeDeck.size) "Question suivante" else "Voir le bilan",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        } else {
+                            Button(
+                                onClick = {
+                                    if (safeIndex + 1 < activeDeck.size) {
+                                        HapticHelper.performClick(context)
+                                        currentIndex = safeIndex + 1
+                                    } else {
+                                        isFinished = true
+                                        AudioHapticFeedbackHelper.playReward(context)
+                                        val finalScore = activeDeck.indices.count { idx ->
+                                            answersByIndex[idx] == activeDeck[idx].correctOptionIndex
+                                        }
+                                        onQuizCompleted(finalScore, activeDeck.size)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .testTag("quiz_next_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = if (safeIndex + 1 < activeDeck.size) "Question suivante" else "Voir le bilan",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -543,9 +628,11 @@ fun InteractiveQuizView(
                     }
                 }
 
-                // Header row
+                // Header row (pinned at top of summary)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -554,21 +641,53 @@ fun InteractiveQuizView(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    IconButton(
-                        onClick = {
-                            HapticHelper.performClick(context)
-                            onClose()
-                        },
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fermer le bilan",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                HapticHelper.performClick(context)
+                                StudyShareHelper.shareQuizPercentScore(
+                                    context = context,
+                                    quizTitle = quiz.title,
+                                    percent = pct,
+                                    correctCount = correctCount,
+                                    totalQuestions = total,
+                                    gradeLevel = quiz.gradeLevel
+                                )
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("interactive_quiz_share_score_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Partager mon score",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                HapticHelper.performClick(context)
+                                onClose()
+                            },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Fermer le bilan",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
+                // Scrollable summary body
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                ) {
                 // Circular Score Gauge
                 Column(
                     modifier = Modifier
@@ -669,7 +788,106 @@ fun InteractiveQuizView(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                // Weak-point focus recap (or mastery praise at 100%)
+                Spacer(modifier = Modifier.height(14.dp))
+                val missedIndexed = remember(activeDeck, answersByIndex) {
+                    activeDeck.mapIndexedNotNull { idx, q ->
+                        if (answersByIndex[idx] != q.correctOptionIndex) idx to q else null
+                    }
+                }
+                if (missedIndexed.isEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = successContainer,
+                        border = BorderStroke(1.dp, successColor.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = successColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Toutes les notions testées sont maîtrisées.",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = onSuccessContainer
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("quiz_weak_points_card"),
+                        shape = RoundedCornerShape(16.dp),
+                        color = errorContainer.copy(alpha = if (isDark) 0.55f else 0.65f),
+                        border = BorderStroke(1.dp, errorColor.copy(alpha = 0.30f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lightbulb,
+                                        contentDescription = null,
+                                        tint = errorColor,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = "Points à renforcer",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = errorColor
+                                    )
+                                }
+                                Text(
+                                    text = "${missedIndexed.size} à revoir",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = onErrorContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                            missedIndexed.take(4).forEach { (idx, q) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(errorColor)
+                                    )
+                                    Text(
+                                        text = "Q${idx + 1} · ${extractQuizFocusLabel(q.questionText)}",
+                                        fontSize = 12.sp,
+                                        color = onErrorContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // Filter chips for the Question-by-Question Review
                 Row(
@@ -836,56 +1054,201 @@ fun InteractiveQuizView(
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            HapticHelper.performClick(context)
-                            if (activeDeck !== questions) {
-                                activeDeck = questions
-                            } else {
-                                currentIndex = 0
-                                selectedOptionIndex = null
-                                hasAnswered = false
-                                answersByIndex = emptyMap()
-                                currentStreak = 0
-                                bestStreak = 0
-                                reviewFilter = QuizReviewFilter.ALL
-                                isFinished = false
+                // Optional regeneration from other pages of the same source document
+                if (onRegenerateNextPages != null) {
+                    if (!coverageInfo.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoStories,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = coverageInfo,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 2
+                                )
                             }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("quiz_replay_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Rejouer", fontWeight = FontWeight.SemiBold)
+                        }
                     }
+                    if (isRegenerating) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("interactive_quiz_regen_progress")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = regenerateStatus?.takeIf { it.isNotBlank() } ?: "Préparation d'autres pages...",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${(regenerateProgress * 100).toInt().coerceIn(0, 100)}%",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { regenerateProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                            }
+                        }
+                    } else {
+                        if (!regenerateError.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = errorContainer,
+                                border = BorderStroke(1.dp, errorColor.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            ) {
+                                Text(
+                                    text = regenerateError,
+                                    fontSize = 12.sp,
+                                    color = onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                HapticHelper.performClick(context)
+                                onRegenerateNextPages()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("interactive_quiz_regenerate_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = regenerateLabel ?: "Nouvelles questions (autres pages)",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                }
 
-                    Button(
-                        onClick = {
-                            HapticHelper.performClick(context)
-                            onClose()
-                        },
+                Spacer(modifier = Modifier.height(12.dp))
+                } // end scrollable summary body
+
+                // Pinned bottom Replay / Terminer row
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp
+                ) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("quiz_finish_button"),
-                        shape = RoundedCornerShape(14.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Terminer", fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = {
+                                HapticHelper.performClick(context)
+                                if (activeDeck !== questions) {
+                                    activeDeck = questions
+                                } else {
+                                    currentIndex = 0
+                                    selectedOptionIndex = null
+                                    hasAnswered = false
+                                    answersByIndex = emptyMap()
+                                    currentStreak = 0
+                                    bestStreak = 0
+                                    reviewFilter = QuizReviewFilter.ALL
+                                    isFinished = false
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("quiz_replay_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Rejouer", fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Button(
+                            onClick = {
+                                HapticHelper.performClick(context)
+                                onClose()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("quiz_finish_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Terminer", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
+        }
         }
     }
 }
@@ -922,5 +1285,19 @@ private fun QuizSummaryStatPill(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+internal fun extractQuizFocusLabel(questionText: String): String {
+    val cleaned = questionText
+        .replace(Regex("^(Quelle est|Quel est|Quels sont|Quelles sont|Que vaut|Que signifie|Comment|Pourquoi|Parmi les|Dans quel|Dans quelle|Laquelle|Lequel)\\s+", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("[?？:!]+$"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    val candidate = cleaned.ifBlank { questionText.trim() }
+    return if (candidate.length > 46) {
+        candidate.take(45).substringBeforeLast(' ', candidate.take(45)).trimEnd(',', ';', ':') + "…"
+    } else {
+        candidate
     }
 }
